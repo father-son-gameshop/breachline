@@ -19,17 +19,22 @@ Owner decision 2026-12-11: this file was split. M0 to M5 have one file each; the
 |---|---|
 | [m0-walk.md](./requirements/m0-walk.md) | M0: grey-box walk: BL-1, BL-2, BL-3, BL-4, BL-5, BL-6, BL-7, BL-8, BL-9, BL-10, BL-11, BL-12, BL-13, BL-14 |
 | [m1-shoot.md](./requirements/m1-shoot.md) | M1: shoot: BL-15, BL-16, BL-17, BL-18, BL-19, BL-20, BL-21, BL-22, BL-23, BL-24, BL-25, BL-26, BL-27, BL-28, BL-29, BL-30 |
-| [m2-bots.md](./requirements/m2-bots.md) | M2: bots: BL-31, BL-32, BL-33, BL-34, BL-35, BL-36, BL-37, BL-38, BL-39, BL-40, BL-41 |
-| [m3-match.md](./requirements/m3-match.md) | M3: match, and the robot test (BL-75): BL-42, BL-43, BL-44, BL-45, BL-46, BL-47, BL-48, BL-49, BL-50, BL-51, BL-75 |
+| [m2-bots.md](./requirements/m2-bots.md) | M2: bots: BL-31, BL-32, BL-33, BL-34, BL-35, BL-36, BL-37, BL-38, BL-39, BL-40, BL-41, and, since 2026-12-18, the spatial index and the bot sight limit for the big battle: BL-135, BL-136 |
+| [m3-match.md](./requirements/m3-match.md) | M3: match, and the robot test (BL-75): BL-42, BL-43, BL-44, BL-45, BL-46, BL-47, BL-48, BL-49, BL-50, BL-51, BL-75, and, since 2026-12-18, the big battle's team size, match pace and robot: BL-134, BL-139, BL-141, and, since 2026-12-19, the headcount of 25 against 20: BL-146 |
 | [m4-depth.md](./requirements/m4-depth.md) | M4: depth: BL-52, BL-53, BL-54, BL-55, BL-56, BL-57, BL-58, BL-59, BL-60, BL-61, BL-62, BL-63, BL-64, BL-65, BL-66 |
 | [m5-polish.md](./requirements/m5-polish.md) | M5: polish: BL-67, BL-68, BL-69, BL-70, BL-71, BL-72, BL-73, BL-74 |
-| [guns.md](./requirements/guns.md) | Guns, aim and missiles (gameplay pass): BL-76, BL-78, BL-79, BL-80, BL-81, BL-82, BL-83, BL-84, BL-89, BL-90 |
-| [hud.md](./requirements/hud.md) | Health bar, map box, radar and map choice (gameplay pass): BL-77, BL-95, BL-96, BL-97 |
-| [maps.md](./requirements/maps.md) | Glass, windows, Longshore and stairs (gameplay pass): BL-85, BL-86, BL-87, BL-92, BL-93 |
-| [bots.md](./requirements/bots.md) | Bodyguard and bots on several floors (gameplay pass): BL-91, BL-94, BL-101 |
-| [figures.md](./requirements/figures.md) | People, gun models and their look (gameplay pass): BL-88, BL-98, BL-99, BL-100, BL-103, BL-104, BL-107, BL-115 |
+| [guns.md](./requirements/guns.md) | Guns, aim and missiles (gameplay pass): BL-76, BL-78, BL-79, BL-80, BL-81, BL-82, BL-83, BL-84, BL-89, BL-90, BL-118, BL-125, BL-126, BL-127, BL-128, BL-129, BL-130, BL-131, BL-176 |
+| [combat-rules.md](./requirements/combat-rules.md) | Armour, spray patterns, reserve ammo and reload, reload animation, ammo pickups (gameplay pass, 2026-12-17): BL-119, BL-120, BL-121, BL-122, BL-123, BL-132, BL-133 (the hit zones are in m1-shoot.md) |
+| [hud.md](./requirements/hud.md) | Health bar, map box, radar and map choice (gameplay pass): BL-77, BL-95, BL-96, BL-97, and, since 2026-12-24, the grenade countdown: BL-183 |
+| [maps.md](./requirements/maps.md) | Glass, windows, Longshore, stairs, Ridgeline and the animals (gameplay pass): BL-85, BL-86, BL-87, BL-92, BL-93, BL-138, BL-140, and, since 2026-12-19, the two roaming animals: BL-147, BL-148, and, since 2026-12-25, the Foundry factory map: BL-185, BL-186, BL-187, BL-188, BL-189 |
+| [bots.md](./requirements/bots.md) | Bodyguard and bots on several floors (gameplay pass): BL-91, BL-94, BL-101, and, since 2026-12-19, the five bodyguards: BL-142, BL-143, BL-144, BL-145, and, since 2026-12-21, the smarter bodyguards: BL-172, BL-173, BL-174, BL-175, and, since 2026-12-22, the smarter enemy bots: BL-177, BL-178, BL-179, BL-180, BL-181, BL-182 |
+| [figures.md](./requirements/figures.md) | People, gun models and their look (gameplay pass): BL-88, BL-98, BL-99, BL-100, BL-103, BL-104, BL-107, BL-115, BL-124, BL-137 (the render budget for 45 actors) |
 | [world.md](./requirements/world.md) | World look: daylight, textures, sky, walls and ground (gameplay pass): BL-102, BL-105, BL-106, BL-108, BL-109, BL-110, BL-111, BL-117 |
-| [sound-feel.md](./requirements/sound-feel.md) | Sound, shot visuals, gun motion and camera feel (gameplay pass): BL-112, BL-113, BL-114, BL-116 |
+| [economy.md](./requirements/economy.md) | The gun economy (gameplay pass, since 2026-12-25): buy the guns with the money of your kills: BL-190, BL-191, BL-192, BL-193, BL-194, BL-195 |
+| [sound-feel.md](./requirements/sound-feel.md) | Sound, shot visuals, gun motion and camera feel (gameplay pass): BL-112, BL-113, BL-114, BL-116, and, since 2026-12-24, blood on a hit: BL-184 |
+| [reload.md](./requirements/reload.md) | The reload pass (first-person reload animation per gun class and reload sounds, gameplay pass, 2026-12-19): BL-149, BL-150, BL-151, BL-152, BL-153, BL-154, BL-155, BL-156, BL-157 (the ids it amends stay in their own files) |
+| [bolt-cycle.md](./requirements/bolt-cycle.md) | The bolt cycle (first-person bolt-action snipers after a shot: the scope drops, the bolt is worked, a casing flies, the player re-aims; the last-round auto-reload; gameplay pass, 2026-12-19): BL-158, BL-159, BL-160, BL-161, BL-162, BL-163, BL-164, BL-165 (the ids it amends stay in their own files) |
+| [reload-sound.md](./requirements/reload-sound.md) | Reload sounds that sound real (code-made: a modal layer, recorded-layer fields, seeded variation, new recipes, a level table; gameplay pass, 2026-12-20): BL-166, BL-167, BL-168, BL-169, BL-170, BL-171 (the ids it amends stay in their own files) |
 | [multiplayer.md](./requirements/multiplayer.md) | Multiplayer-ready rules: BL-R1, BL-R2, BL-R3, BL-R4, BL-R5, BL-R6, BL-R7 |
 | [open-questions.md](./requirements/open-questions.md) | Owner answers of 2026-12-02, review notes and design changes |
 
@@ -132,7 +137,7 @@ Added 2026-12-03 from the owner's requests: more realistic people, more guns, wi
 | BL-86 | Glass: sight, bullets, missiles, blast, hearing, navigation | [maps.md](./requirements/maps.md) |
 | BL-87 | Windows in Saltworks | [maps.md](./requirements/maps.md) |
 | BL-88 | Humanoid people | [figures.md](./requirements/figures.md) |
-| BL-89 | Hailstone: one-hit machine gun | [guns.md](./requirements/guns.md) |
+| BL-89 | Hailstone: the strongest machine gun, no longer a one-hit kill on an unarmoured body | [guns.md](./requirements/guns.md) |
 | BL-90 | Three guns: two main guns and a secondary | [guns.md](./requirements/guns.md) |
 | BL-91 | Bodyguard: a teammate who follows the player and dies with them | [bots.md](./requirements/bots.md) |
 | BL-92 | Longshore map | [maps.md](./requirements/maps.md) |
@@ -161,6 +166,84 @@ Added 2026-12-03 from the owner's requests: more realistic people, more guns, wi
 | BL-115 | Soldier aim pose and gait | [figures.md](./requirements/figures.md) |
 | BL-116 | Camera feel | [sound-feel.md](./requirements/sound-feel.md) |
 | BL-117 | Windows: sky reflection, tint and dirt | [world.md](./requirements/world.md) |
+| BL-118 | AK-47: a stamped rifle with wooden furniture and its real look (the Jackdaw until 2026-12-17) | [guns.md](./requirements/guns.md) |
+| BL-119 | Armour and helmet | [combat-rules.md](./requirements/combat-rules.md) |
+| BL-120 | Armour on the HUD | [combat-rules.md](./requirements/combat-rules.md) |
+| BL-121 | Spray patterns | [combat-rules.md](./requirements/combat-rules.md) |
+| BL-122 | Reserve ammo and reload | [combat-rules.md](./requirements/combat-rules.md) |
+| BL-123 | Reload animation (first person, drawn only) | [combat-rules.md](./requirements/combat-rules.md) |
+| BL-124 | Wood: a material kind and one CC0 wood scan for the AK-47 | [figures.md](./requirements/figures.md) |
+| BL-125 | New pistols: Glock-18 and Desert Eagle | [guns.md](./requirements/guns.md) |
+| BL-126 | AWP | [guns.md](./requirements/guns.md) |
+| BL-127 | New rifle and SMG: AUG and P90 | [guns.md](./requirements/guns.md) |
+| BL-128 | New shotgun and machine gun: XM1014 and M249 | [guns.md](./requirements/guns.md) |
+| BL-129 | Real gun names and the shared rules of the new guns | [guns.md](./requirements/guns.md) |
+| BL-130 | Desert Eagle: the `heavypistol` model class | [guns.md](./requirements/guns.md) |
+| BL-131 | AWP: the `boltsniper` model class | [guns.md](./requirements/guns.md) |
+| BL-132 | Ammo pickups dropped by enemy bots | [combat-rules.md](./requirements/combat-rules.md) |
+| BL-133 | Free refill of a dry gun | [combat-rules.md](./requirements/combat-rules.md) |
+| BL-134 | Twenty a side: team size, spawn pads, scoreboard, crates and the other caps | [m3-match.md](./requirements/m3-match.md) |
+| BL-135 | A spatial index for rays, snap and movement, and the sim budgets at 45 actors | [m2-bots.md](./requirements/m2-bots.md) |
+| BL-136 | Bot sight limit: `botSight` per map | [m2-bots.md](./requirements/m2-bots.md) |
+| BL-137 | The render budget for 45 actors and 5 animals | [figures.md](./requirements/figures.md) |
+| BL-138 | Ridgeline map | [maps.md](./requirements/maps.md) |
+| BL-139 | Match pace on Ridgeline | [m3-match.md](./requirements/m3-match.md) |
+| BL-140 | Brindle: the animals in the middle of Ridgeline | [maps.md](./requirements/maps.md) |
+| BL-141 | The robot at 45 actors: Ridgeline, per-side option, thresholds and metrics | [m3-match.md](./requirements/m3-match.md) |
+| BL-142 | Five bodyguards on Ridgeline: the `bodyguards` map field, ids, names, formation and respawn | [bots.md](./requirements/bots.md) |
+| BL-143 | Bodyguard 5: he circles the player, stops and shoots what he sees | [bots.md](./requirements/bots.md) |
+| BL-144 | The five die with the player; one bodyguard's death does not kill the player | [bots.md](./requirements/bots.md) |
+| BL-145 | The player chooses the five bodyguards' guns: the loadout screen, `Loadout.guards` and the start options | [bots.md](./requirements/bots.md) |
+| BL-146 | Twenty-five against twenty: the headcount with the five bodyguards | [m3-match.md](./requirements/m3-match.md) |
+| BL-147 | Rover: the animal that walks across the whole battlefield | [maps.md](./requirements/maps.md) |
+| BL-148 | Raker: the animal that hunts | [maps.md](./requirements/maps.md) |
+| BL-149 | The reload pass: what the owner asked for, what it lifts and what it leaves | [reload.md](./requirements/reload.md) |
+| BL-150 | The reload step tables, per class, as pure data | [reload.md](./requirements/reload.md) |
+| BL-151 | The poses: part and hand motions as pure functions of the reload progress | [reload.md](./requirements/reload.md) |
+| BL-152 | The machine guns: the belt-fed reload in ten steps | [reload.md](./requirements/reload.md) |
+| BL-153 | The cue lists: one list per class, shared by the picture and the sound | [reload.md](./requirements/reload.md) |
+| BL-154 | The classes that differ: shotgun shell loop, Longwatch clip, AWP bolt, launcher muzzle load, pistols | [reload.md](./requirements/reload.md) |
+| BL-155 | The first-person meshes and the triangle and draw-call budget per class | [reload.md](./requirements/reload.md) |
+| BL-156 | The reload sounds: synthesized cue recipes as pure data | [reload.md](./requirements/reload.md) |
+| BL-157 | The audio engine for reload cues: one cue one voice, lazy scheduling, loud cues for other actors | [reload.md](./requirements/reload.md) |
+| BL-158 | The bolt cycle: what the owner asked for, the defaults and the list of tests | [bolt-cycle.md](./requirements/bolt-cycle.md) |
+| BL-159 | The cycle timeline: a pure function of the ticks since the shot, per gun | [bolt-cycle.md](./requirements/bolt-cycle.md) |
+| BL-160 | The aim rule of the sim, for the player only, and the drawn-only fallback | [bolt-cycle.md](./requirements/bolt-cycle.md) |
+| BL-161 | The last round: the reload starts by itself when the cycle ends | [bolt-cycle.md](./requirements/bolt-cycle.md) |
+| BL-162 | The first-person pose of the shot cycle, its visibility and its interruptions | [bolt-cycle.md](./requirements/bolt-cycle.md) |
+| BL-163 | The casing: a drawn-only brass shell thrown from the ejection port | [bolt-cycle.md](./requirements/bolt-cycle.md) |
+| BL-164 | The sounds of the cycle: five cues in the reload pass's format | [bolt-cycle.md](./requirements/bolt-cycle.md) |
+| BL-165 | The tests that join the parts: determinism, budget, flags and the pictures | [bolt-cycle.md](./requirements/bolt-cycle.md) |
+| BL-166 | Reload sounds that sound real: what the owner asked for, the defaults, what does not change, the list of tests | [reload-sound.md](./requirements/reload-sound.md) |
+| BL-167 | The modal layer and the soft attack | [reload-sound.md](./requirements/reload-sound.md) |
+| BL-168 | The recorded layer's fields: re-aligned click, no ghost clack | [reload-sound.md](./requirements/reload-sound.md) |
+| BL-169 | Seeded variation, and the contact arithmetic | [reload-sound.md](./requirements/reload-sound.md) |
+| BL-170 | The recipes (the magazine change first) and the level table | [reload-sound.md](./requirements/reload-sound.md) |
+| BL-171 | Measuring the sounds, the listening files, and the tests that join the parts | [reload-sound.md](./requirements/reload-sound.md) |
+| BL-172 | Smarter bodyguards: the owner's words, the scope gate, the three non-negotiables and the measurable targets | [bots.md](./requirements/bots.md) |
+| BL-173 | Guard aim: a lower error floor and a new error direction every burst | [bots.md](./requirements/bots.md) |
+| BL-174 | Guard recoil compensation | [bots.md](./requirements/bots.md) |
+| BL-175 | The forward formation on Ridgeline, and the old one kept as a named constant | [bots.md](./requirements/bots.md) |
+| BL-176 | The approved gun table (owner approval 2026-12-22, specs 2026-12-24): changed numbers, role bands, guard rules, pins and the hash re-record | [guns.md](./requirements/guns.md) |
+| BL-177 | Smarter enemy bots: the owner's words, the scope (every map), the levers, the hash re-record, the non-negotiables and the measurable targets | [bots.md](./requirements/bots.md) |
+| BL-178 | Range-gated fire and closing in (ordinary bots, every map) | [bots.md](./requirements/bots.md) |
+| BL-179 | The near reflex: a 360 degree view, a short reaction, a fast turn, the nearest enemy first, RETREAT fights, a gun swap (ordinary bots, every map) | [bots.md](./requirements/bots.md) |
+| BL-180 | The ENGAGE hold cap: a bot that has stood still for 10 s advances (ordinary bots, every map) | [bots.md](./requirements/bots.md) |
+| BL-181 | The SEEK stall fix: SEEK ends 2 s after arrival, and a bot is deaf to far shots for 3 s after a SEEK (ordinary bots, every map) | [bots.md](./requirements/bots.md) |
+| BL-182 | The guard aim levers on every map (the one-guard maps' bodyguard), the formation stays on Ridgeline | [bots.md](./requirements/bots.md) |
+| BL-183 | The grenade countdown on the HUD | [hud.md](./requirements/hud.md) |
+| BL-184 | Blood on a hit | [sound-feel.md](./requirements/sound-feel.md) |
+| BL-185 | Foundry map: a factory of rooms and corridors (140 x 100 m, `?map=foundry`) | [maps.md](./requirements/maps.md) |
+| BL-186 | Foundry sightlines: no long shot, as numbers and a test on the real map data | [maps.md](./requirements/maps.md) |
+| BL-187 | Foundry spawns, capture points, waypoints and the bots | [maps.md](./requirements/maps.md) |
+| BL-188 | Foundry in the code: `?map=foundry`, the lists, the files and tests that change, the hash claim | [maps.md](./requirements/maps.md) |
+| BL-189 | Foundry budgets, pictures, frame cost, owner questions | [maps.md](./requirements/maps.md) |
+| BL-190 | The economy session: money, the $300 reward, the death rule and the save in the browser (`src/economy.ts`) | [economy.md](./requirements/economy.md) |
+| BL-191 | The price table: one formula over the built gun table, 18 guns, monotone by power, the pace check | [economy.md](./requirements/economy.md) |
+| BL-192 | Buying: the two windows, the refusals, the slots, and the pistol on a respawn (the one small sim change) | [economy.md](./requirements/economy.md) |
+| BL-193 | The buy screen before a match and the buy section of the end-of-match screen | [economy.md](./requirements/economy.md) |
+| BL-194 | The money on the HUD during a match: a readout and a `+$300` popup | [economy.md](./requirements/economy.md) |
+| BL-195 | The economy in the code: files, the robot, the `?economy=off` test hook, the hash claim and the owner questions | [economy.md](./requirements/economy.md) |
 | BL-R1 | Input frames | [multiplayer.md](./requirements/multiplayer.md) |
 | BL-R2 | Seeded RNG | [multiplayer.md](./requirements/multiplayer.md) |
 | BL-R3 | No clock | [multiplayer.md](./requirements/multiplayer.md) |

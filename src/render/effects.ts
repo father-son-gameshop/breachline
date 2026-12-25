@@ -3,9 +3,12 @@
 import * as THREE from 'three'
 import type { SimEvent, SimState } from '../sim/state'
 import { FX } from './fx'
+import { BIG_BLAST } from './fxflag'
 
-/** Blast picture: a translucent sphere that grows and fades, drawn for any `explosion` event (original look, no debris, no gore). */
-export const BLAST = { life: 0.4, radius: 3.5, max: 8 } as const
+/** Blast picture: a translucent sphere that grows and fades, drawn for any `explosion` event (original look, no debris, no gore). `big` and `pictureCap`: BL-55 rule 7. */
+export const BLAST = { life: 0.4, radius: 3.5, max: 8, big: BIG_BLAST.radius, pictureCap: BIG_BLAST.pictureCap } as const
+/** A thrown frag (BL-55): one small dark ball per frag in flight, from a pool (the sim allows one at a time; it is part of the missile share of the effects budget). */
+export const FRAG_BALL = { radius: 0.15 } as const
 
 export interface Effects {
   group: THREE.Group
@@ -21,7 +24,10 @@ export function createEffects(): Effects {
   const tailMat = new THREE.MeshBasicMaterial({ color: 0xe07a2b })
   const blastGeo = new THREE.SphereGeometry(1, 12, 8)
   const missiles = new Map<number, THREE.Group>()
-  const blasts: { mesh: THREE.Mesh; age: number }[] = []
+  const fragGeo = new THREE.SphereGeometry(FRAG_BALL.radius, 8, 6)
+  const frags = new Map<number, THREE.Mesh>()
+  const spare: THREE.Mesh[] = [] // frag meshes taken out of the scene, reused by the next throw
+  const blasts: { mesh: THREE.Mesh; age: number; reach: number }[] = []
   const up = new THREE.Vector3(0, 1, 0)
   const dir = new THREE.Vector3()
 
@@ -57,13 +63,31 @@ export function createEffects(): Effects {
         group.remove(g)
         missiles.delete(id)
       }
+      const flying = new Set<number>()
+      for (const p of state.projectiles) {
+        if (p.kind !== 'frag') continue
+        flying.add(p.id)
+        let m = frags.get(p.id)
+        if (!m) {
+          m = spare.pop() ?? Object.assign(new THREE.Mesh(fragGeo, bodyMat), { name: 'frag' })
+          frags.set(p.id, m)
+          group.add(m)
+        }
+        m.position.set(p.pos[0], p.pos[1], p.pos[2])
+      }
+      for (const [id, m] of frags) {
+        if (flying.has(id)) continue
+        group.remove(m)
+        frags.delete(id)
+        spare.push(m)
+      }
       for (const ev of events) {
         if (ev.type !== 'explosion' || !ev.pos || FX.enabled) continue // with FX on the layered blast of fx.ts is drawn instead (BL-113)
         const mesh = new THREE.Mesh(blastGeo, new THREE.MeshBasicMaterial({ color: 0xffb347, transparent: true, opacity: 0.8, depthWrite: false }))
         mesh.name = 'blast'
         mesh.position.set(ev.pos[0], ev.pos[1], ev.pos[2])
         group.add(mesh)
-        blasts.push({ mesh, age: 0 })
+        blasts.push({ mesh, age: 0, reach: (ev.radius ?? 0) >= BLAST.big ? BLAST.pictureCap : BLAST.radius }) // a big blast's picture is capped at 30 m (BL-55 rule 7)
         while (blasts.length > BLAST.max) {
           const old = blasts.shift()!.mesh
           group.remove(old)
@@ -80,7 +104,7 @@ export function createEffects(): Effects {
           blasts.splice(i, 1)
           continue
         }
-        b.mesh.scale.setScalar(BLAST.radius * (0.2 + 0.8 * k))
+        b.mesh.scale.setScalar(b.reach * (0.2 + 0.8 * k))
         ;(b.mesh.material as THREE.MeshBasicMaterial).opacity = 0.8 * (1 - k)
       }
     },

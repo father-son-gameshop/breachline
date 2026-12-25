@@ -51,6 +51,21 @@ export const LOOK = {
   },
 }
 
+/**
+ * Ridgeline's fog and view distance (BL-137 rule 5): near 80 m, far 220 m in BOTH looks (the gradient look's `LOOK.fog` and the photographed sky's `LOOK.world.fog`), the colour
+ * of whichever look is drawn. The camera's far plane stays 300 m. Figures, animals and crates farther than `far` from the player are not drawn.
+ */
+export const RIDGELINE_FOG = { near: 80, far: 220 } as const
+
+/** The fog of a map in the look that is drawn: Longshore and Saltworks keep the look's own numbers; Ridgeline overrides both sets with `RIDGELINE_FOG`, the colour unchanged. */
+export function fogOf(mapId: string, photographedSky: boolean): { color: number; near: number; far: number } {
+  const set = photographedSky ? LOOK.world.fog : LOOK.fog
+  return mapId === 'ridgeline' ? { color: set.color, ...RIDGELINE_FOG } : set
+}
+
+/** How far from the player a figure, animal or crate is still drawn: the fog far on Ridgeline, no limit on the other maps. */
+export const viewDistance = (mapId: string): number => (mapId === 'ridgeline' ? RIDGELINE_FOG.far : Infinity)
+
 /** The sun of `LOOK.world`, towards the sun, normalised: today's azimuth at 40 degrees. */
 export function worldSunDirection(): THREE.Vector3 {
   const { azimuthFrom, elevationDeg } = LOOK.world.sun

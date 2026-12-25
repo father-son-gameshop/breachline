@@ -4,7 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { longshore } from '../map/longshore'
 import type { MapData } from '../map/map'
 import { saltworks } from '../map/saltworks'
-import { EFFECTS_BUDGET, longshoreScene, saltworksScene, stubTextures, tally } from '../testing/scenes'
+import { CASING_DRAWS, EFFECTS_BUDGET, longshoreScene, SAVED_PER_FIGURE, saltworksScene, stubTextures, tally } from '../testing/scenes'
 import { BACKDROP, type BackdropKind, buildApron, buildBackdrop, buildSkyline, CABLE, perimeterBoxes, WINDPUMP } from './backdrop'
 import { buildScene } from './scene'
 import { skyUniforms } from './sky'
@@ -181,8 +181,9 @@ describe('the horizon backdrop (BL-109)', () => {
     expect(WINDPUMP.wheelRadius).toBeLessThanOrEqual(2.5)
   })
 
+  // SAVED_PER_FIGURE comes from FIGURE_DRAWS (testing/scenes.ts), which is hand-set but pinned against the renderer: `render.test.ts` counts the draw calls of 15 real figure views and expects 15 x FIGURE_DRAWS (fix-1, review 1 robot NIT 12)
   it('draw calls with the sky and the backdrop: the textured scene gains the apron, the sea, the skyline and the perimeter mesh (+4 in the main pass, +1 shadow caster) on both maps', () => {
-    for (const [make, main, shadow] of [[saltworksScene, 196 + 4 + 4, 6], [longshoreScene, 228 + 4 + 4, 6]] as const) { // BL-102's 196 / 228, the trim mesh, the decals and the two wall kinds (BL-110, BL-111), the four new meshes
+    for (const [make, main, shadow] of [[saltworksScene, 196 - 11 * SAVED_PER_FIGURE + 4 + 4 + 3 + CASING_DRAWS, 6], [longshoreScene, 228 - 15 * SAVED_PER_FIGURE + 4 + 4 + 3 + CASING_DRAWS, 6]] as const) { // BL-102's 196 / 228, the trim mesh, the decals and the two wall kinds (BL-110, BL-111), the four new meshes, the first-person gun's 3 more meshes (BL-155)
       const plain = tally(make().scene)
       const textured = tally(make(stubTextures()).scene)
       const withSky = tally(make(stubTextures(true)).scene)

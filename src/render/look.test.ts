@@ -5,9 +5,10 @@ import { saltworks } from '../map/saltworks'
 import { longshore } from '../map/longshore'
 import { cie76, litHex, NEW_RIG, normalsOf, NORMALS } from '../testing/colour'
 import { bandMean, readSky, sunOf } from '../testing/hdr'
-import { EFFECTS_BUDGET, longshoreScene, saltworksScene, stubTextures, tally } from '../testing/scenes'
+import { CASING_DRAWS, EFFECTS_BUDGET, longshoreScene, SAVED_PER_FIGURE, saltworksScene, stubTextures, tally } from '../testing/scenes'
 import { NEUTRAL_TOKENS, TEAM_TOKENS } from './actors'
 import { GUN_TOKENS, VIEW_TOKENS } from './guns'
+import { BRINDLE_TOKENS, HANDLE_STEEL, PICKUP_TOKENS, RAKER_DOT, RAKER_TOKENS, ROVER_TOKENS } from './tokens'
 import { CAMO_TOKENS } from './surface'
 import { BACKDROP, seaMaterial } from './backdrop'
 import { glassMaterial, glassOpacity, schlick } from './glass'
@@ -63,13 +64,13 @@ describe('the numbers of the look (BL-102)', () => {
     expect(stub.shadowMap.needsUpdate).toBe(true)
   })
 
-  it('with LOOK.shadows false, sun.castShadow and shadowMap.enabled are false and the tally is 196 / 228', () => {
+  it('with LOOK.shadows false, sun.castShadow and shadowMap.enabled are false and the tally is 196 / 228 plus the 3 more meshes of the first-person gun (BL-155)', () => {
     LOOK.shadows = false
     try {
       const stub: LookTarget = { toneMapping: THREE.NoToneMapping, toneMappingExposure: 1, outputColorSpace: 'x', shadowMap: { enabled: true, type: THREE.PCFShadowMap, autoUpdate: true, needsUpdate: false } }
       applyRendererLook(stub)
       expect(stub.shadowMap.enabled).toBe(false)
-      for (const [make, main, info] of [[saltworksScene, 196, 197], [longshoreScene, 228, 229]] as const) {
+      for (const [make, main, info] of [[saltworksScene, 196 + 3 + CASING_DRAWS - 11 * SAVED_PER_FIGURE, 197 + 3 + CASING_DRAWS - 11 * SAVED_PER_FIGURE], [longshoreScene, 228 + 3 + CASING_DRAWS - 15 * SAVED_PER_FIGURE, 229 + 3 + CASING_DRAWS - 15 * SAVED_PER_FIGURE]] as const) {
         const { scene } = make()
         let sun!: THREE.DirectionalLight
         scene.traverse((o) => ((o as THREE.DirectionalLight).isDirectionalLight ? (sun = o as THREE.DirectionalLight) : 0))
@@ -106,7 +107,7 @@ describe('the numbers of the look (BL-102)', () => {
 describe('colours under the light (BL-102)', () => {
   const world: Record<string, number> = { ...Object.fromEntries(Object.entries(LOOK.palette).filter(([k]) => k !== 'container')), brick: LOOK.containers[0]!, teal: LOOK.containers[1]!, mustard: LOOK.containers[2]!, offwhite: LOOK.containers[3]!, brickWall: LOOK.world.kinds.brick, plasterWall: LOOK.world.kinds.plaster, asphalt: LOOK.world.zones.asphalt, apron: LOOK.world.zones.apron }
   /** The soldier tokens, held to the same rule at multiplier 1 only (the multipliers model an instance factor and a contact shade of map boxes). The lens is excepted. */
-  const soldier: Record<string, number> = { coyote: NEUTRAL_TOKENS.coyote, ranger: NEUTRAL_TOKENS.ranger, black: NEUTRAL_TOKENS.black, gloves: NEUTRAL_TOKENS.gloves, boots: NEUTRAL_TOKENS.boots, sole: NEUTRAL_TOKENS.sole, balaclava: NEUTRAL_TOKENS.balaclava, rim: NEUTRAL_TOKENS.rim, gunBody: GUN_TOKENS.body, gunDark: GUN_TOKENS.dark, gunTube: GUN_TOKENS.tube, gunButtPad: GUN_TOKENS.buttPad, gunBlack: GUN_TOKENS.black, gunCheekPad: GUN_TOKENS.cheekPad, gunBrass: GUN_TOKENS.brass, ...Object.fromEntries([...CAMO_TOKENS.A.map((h, i) => [`camoA${i}`, h]), ...CAMO_TOKENS.B.map((h, i) => [`camoB${i}`, h])]) }
+  const soldier: Record<string, number> = { coyote: NEUTRAL_TOKENS.coyote, ranger: NEUTRAL_TOKENS.ranger, black: NEUTRAL_TOKENS.black, gloves: NEUTRAL_TOKENS.gloves, boots: NEUTRAL_TOKENS.boots, sole: NEUTRAL_TOKENS.sole, balaclava: NEUTRAL_TOKENS.balaclava, rim: NEUTRAL_TOKENS.rim, gunBody: GUN_TOKENS.body, gunDark: GUN_TOKENS.dark, gunTube: GUN_TOKENS.tube, gunButtPad: GUN_TOKENS.buttPad, gunBlack: GUN_TOKENS.black, gunCheekPad: GUN_TOKENS.cheekPad, gunBrass: GUN_TOKENS.brass, gunWood: GUN_TOKENS.wood, handleSteel: HANDLE_STEEL, ...Object.fromEntries([...CAMO_TOKENS.A.map((h, i) => [`camoA${i}`, h]), ...CAMO_TOKENS.B.map((h, i) => [`camoB${i}`, h])]) }
 
   it('colour distance: every palette colour and container colour, also times 0.92, times 0.74 and times 0.68, lit and ACES-mapped by the brightness helper, is at least 20 CIE76 from the lit, ACES-mapped vest colour of Meridian 0x5b8db8 and of Ashfall 0xd9822b under the same normal for the up-facing and the sun-facing normal, and at least 16 for the shade-facing normal; the soldier tokens are held to the same rule: coyote 0x7d6c52, ranger 0x585c48, black 0x2f322f, gloves 0x4b4638 (was 0x7a6e5a), boots 0x6a5841, sole 0x34312d, balaclava 0x55574a, the eight tones of CAMO_TOKENS, GUN_TOKENS.body 0x4e555a and GUN_TOKENS.tube 0x7a6a50, and the lens is excepted', () => {
     expect(TEAM_TOKENS).toEqual({ A: 0x5b8db8, B: 0xd9822b })
@@ -147,22 +148,51 @@ describe('colours under the light (BL-102)', () => {
     expect(luma(litHex(body, NORMALS.shade))).toBeGreaterThanOrEqual(0.05)
     const camo = Object.fromEntries([...CAMO_TOKENS.A.map((h, i) => [`camoA${i}`, h]), ...CAMO_TOKENS.B.map((h, i) => [`camoB${i}`, h])])
     // the four small-part keys of GUN_TOKENS go in under these names because `black` is already a NEUTRAL_TOKENS key
-    const small = { gunButtPad: GUN_TOKENS.buttPad, gunBlack: GUN_TOKENS.black, gunCheekPad: GUN_TOKENS.cheekPad, gunBrass: GUN_TOKENS.brass }
-    const others = { ...NEUTRAL_TOKENS, dark: GUN_TOKENS.dark, tube: GUN_TOKENS.tube, ...small, viewGlove: VIEW_TOKENS.glove, ...camo } as Record<string, number>
+    const small = { gunButtPad: GUN_TOKENS.buttPad, gunBlack: GUN_TOKENS.black, gunCheekPad: GUN_TOKENS.cheekPad, gunBrass: GUN_TOKENS.brass, gunWood: GUN_TOKENS.wood }
+    const others = { ...NEUTRAL_TOKENS, dark: GUN_TOKENS.dark, tube: GUN_TOKENS.tube, handleSteel: HANDLE_STEEL, ...small, viewGlove: VIEW_TOKENS.glove, ...camo } as Record<string, number>
     delete others.lens
     delete others.gun // the gun body has its own rule above
     for (const [name, hex] of Object.entries(others)) {
       for (const n of [NORMALS.up, NORMALS.sun]) expect(luma(litHex(hex, n)), name).toBeGreaterThanOrEqual(0.1)
     }
-    expect(Object.keys(others).sort()).toEqual(['balaclava', 'black', 'boots', 'camoA0', 'camoA1', 'camoA2', 'camoA3', 'camoB0', 'camoB1', 'camoB2', 'camoB3', 'coyote', 'dark', 'gloves', 'gunBlack', 'gunBrass', 'gunButtPad', 'gunCheekPad', 'ranger', 'rim', 'sole', 'tube', 'viewGlove'])
+    expect(Object.keys(others).sort()).toEqual(['balaclava', 'black', 'boots', 'camoA0', 'camoA1', 'camoA2', 'camoA3', 'camoB0', 'camoB1', 'camoB2', 'camoB3', 'coyote', 'dark', 'gloves', 'gunBlack', 'gunBrass', 'gunButtPad', 'gunCheekPad', 'gunWood', 'handleSteel', 'ranger', 'rim', 'sole', 'tube', 'viewGlove'])
     // the up-normal values the spec names (the small-part tokens were lifted to meet the 0.10 rule)
-    for (const [k, v] of Object.entries({ rim: 0.1003, gunButtPad: 0.1014, gunBlack: 0.1017, gunCheekPad: 0.193, gunBrass: 0.485 })) expect(luma(litHex(others[k]!, NORMALS.up)), k).toBeCloseTo(v, 3)
+    for (const [k, v] of Object.entries({ rim: 0.1003, gunButtPad: 0.1014, gunBlack: 0.1017, gunCheekPad: 0.193, gunBrass: 0.485, gunWood: 0.215 })) expect(luma(litHex(others[k]!, NORMALS.up)), k).toBeCloseTo(v, 3)
   })
+
+  it('PICKUP_TOKENS.crate and PICKUP_TOKENS.stripe meet the brightness line (lit luma at least 0.10, up and sun) and the colour-distance line (at least 20 CIE76 from Meridian and Ashfall on up and sun, 16 on shade) of BL-102 (BL-132)', () => {
+    for (const [name, hex] of Object.entries(PICKUP_TOKENS)) {
+      for (const [nn, n] of Object.entries(NORMALS)) {
+        if (nn !== 'shade') expect(luma(litHex(hex, n)), `${name} ${nn}`).toBeGreaterThanOrEqual(0.1)
+        for (const team of [TEAM_TOKENS.A, TEAM_TOKENS.B]) expect(cie76(litHex(hex, n), litHex(team, n)), `${name} ${nn} vs 0x${team.toString(16)}`).toBeGreaterThanOrEqual(nn === 'shade' ? 16 : 20)
+      }
+    }
+  })
+
+  it('RAKER_DOT meets the brightness line (lit luma at least 0.10, up and sun) and the colour-distance line (at least 20 CIE76 from Meridian and Ashfall on up and sun, 16 on shade) of BL-102 (BL-148)', () => {
+    for (const [nn, n] of Object.entries(NORMALS)) {
+      if (nn !== 'shade') expect(luma(litHex(RAKER_DOT, n)), nn).toBeGreaterThanOrEqual(0.1)
+      for (const team of [TEAM_TOKENS.A, TEAM_TOKENS.B]) expect(cie76(litHex(RAKER_DOT, n), litHex(team, n)), `${nn} vs 0x${team.toString(16)}`).toBeGreaterThanOrEqual(nn === 'shade' ? 16 : 20)
+    }
+  })
+
+  /** The brightness line (lit luma at least 0.10, up and sun) and the colour-distance line (20 CIE76 from both team colours on up and sun, 16 on shade) for every token of a set. */
+  const tokenLines = (tokens: Record<string, number>): void => {
+    for (const [name, hex] of Object.entries(tokens)) {
+      for (const [nn, n] of Object.entries(NORMALS)) {
+        if (nn !== 'shade') expect(luma(litHex(hex, n)), `${name} ${nn}`).toBeGreaterThanOrEqual(0.1)
+        for (const team of [TEAM_TOKENS.A, TEAM_TOKENS.B]) expect(cie76(litHex(hex, n), litHex(team, n)), `${name} ${nn} vs 0x${team.toString(16)}`).toBeGreaterThanOrEqual(nn === 'shade' ? 16 : 20)
+      }
+    }
+  }
+  it("the Brindle colour tokens meet BL-102's brightness and colour-distance lines (BL-140 rule 11)", () => tokenLines(BRINDLE_TOKENS))
+  it("the Rover colour tokens meet BL-102's brightness and colour-distance lines (BL-147 rule 9)", () => tokenLines(ROVER_TOKENS))
+  it("the Raker colour tokens meet BL-102's brightness and colour-distance lines (BL-148 rule 11)", () => tokenLines(RAKER_TOKENS))
 
   it('the neutral tokens of BL-98, BL-99 and BL-100 are the lifted values (NEUTRAL_TOKENS: coyote 0x7d6c52, ranger 0x585c48, black 0x2f322f, gloves 0x4b4638, boots 0x6a5841, sole 0x34312d, balaclava 0x55574a, lens 0x0d1418, gun GUN_TOKENS.body; GUN_TOKENS: body 0x4e555a, dark 0x3b3f3c, tube 0x7a6a50; VIEW_TOKENS: glove 0x4b4638 and no other key (`VIEW_TOKENS.sleeve` is removed); CAMO_TOKENS: Meridian 0x666d62, 0x50584e, 0x7d8276, 0x3e443d and Ashfall 0x948662, 0x807a4f, 0xa89878, 0x5f5240; the keys trousers, helmet, gear and visor are gone), and the team tokens are still 0x5b8db8 and 0xd9822b', () => {
     // D3 and the small-part tokens of 2026-12-09: the gun body and dark are lighter, NEUTRAL_TOKENS gains rim, GUN_TOKENS the four small-part tokens
     expect(NEUTRAL_TOKENS).toEqual({ coyote: 0x7d6c52, ranger: 0x585c48, black: 0x2f322f, gloves: 0x4b4638, boots: 0x6a5841, sole: 0x34312d, balaclava: 0x55574a, lens: 0x0d1418, gun: 0x4e555a, rim: 0x2e322e })
-    expect(GUN_TOKENS).toEqual({ body: 0x4e555a, dark: 0x3b3f3c, tube: 0x7a6a50, buttPad: 0x2f322f, black: 0x2e3233, cheekPad: 0x4b4638, brass: 0x968032 })
+    expect(GUN_TOKENS).toEqual({ body: 0x4e555a, dark: 0x3b3f3c, tube: 0x7a6a50, buttPad: 0x2f322f, black: 0x2e3233, cheekPad: 0x4b4638, brass: 0x968032, wood: 0x6b4429 })
     expect(VIEW_TOKENS).toEqual({ glove: 0x4b4638 })
     expect(CAMO_TOKENS.A).toEqual([0x666d62, 0x50584e, 0x7d8276, 0x3e443d])
     expect(CAMO_TOKENS.B).toEqual([0x948662, 0x807a4f, 0xa89878, 0x5f5240])
@@ -459,7 +489,7 @@ describe('sky, sun, light and haze (BL-108)', () => {
     }
     // the perimeter colours (BL-109) are held at multiplier 1, as that requirement says
     const perimeter: Record<string, number> = { ...Object.fromEntries(BACKDROP.perimeter.longshore.colours.map((c, i) => [`perimeter${i}`, c])), render: BACKDROP.perimeter.saltworks.colour }
-    const soldier: Record<string, number> = { ...perimeter, coyote: NEUTRAL_TOKENS.coyote, ranger: NEUTRAL_TOKENS.ranger, black: NEUTRAL_TOKENS.black, gloves: NEUTRAL_TOKENS.gloves, boots: NEUTRAL_TOKENS.boots, sole: NEUTRAL_TOKENS.sole, balaclava: NEUTRAL_TOKENS.balaclava, rim: NEUTRAL_TOKENS.rim, gunBody: GUN_TOKENS.body, gunTube: GUN_TOKENS.tube, ...Object.fromEntries([...CAMO_TOKENS.A.map((h, i) => [`camoA${i}`, h]), ...CAMO_TOKENS.B.map((h, i) => [`camoB${i}`, h])]) }
+    const soldier: Record<string, number> = { ...perimeter, coyote: NEUTRAL_TOKENS.coyote, ranger: NEUTRAL_TOKENS.ranger, black: NEUTRAL_TOKENS.black, gloves: NEUTRAL_TOKENS.gloves, boots: NEUTRAL_TOKENS.boots, sole: NEUTRAL_TOKENS.sole, balaclava: NEUTRAL_TOKENS.balaclava, rim: NEUTRAL_TOKENS.rim, gunBody: GUN_TOKENS.body, gunTube: GUN_TOKENS.tube, handleSteel: HANDLE_STEEL, ...Object.fromEntries([...CAMO_TOKENS.A.map((h, i) => [`camoA${i}`, h]), ...CAMO_TOKENS.B.map((h, i) => [`camoB${i}`, h])]) }
     for (const [name, hex] of Object.entries(soldier)) {
       for (const [nn, n] of Object.entries(NEW)) {
         for (const team of [TEAM_TOKENS.A, TEAM_TOKENS.B]) {

@@ -1,9 +1,10 @@
 // Soldiers as real-looking figures in plain sand gear with the team colour on two armbands, a chest patch and a back panel (BL-98, BL-103,
-// BL-104, BL-88, BL-31, BL-40). Reads state only; the swing phase of each figure lives here, not in the sim. Eight meshes per figure:
-// body, armL, armR, thighL, thighR, shinL, shinR, gun, on plain pivot groups (hips, knees, shoulders), with ONE patched standard material per
-// figure (surface.ts) so the death fade (BL-40) works. Each part has a near geometry (soldier.ts, the round-3 soldier) and a far one (farfigure.ts,
-// today's, BL-103); a figure swaps between them by its distance from the player. A dead soldier falls over and fades out; no blood, no pieces.
-// Drawing only: the hit box and zones are the sim's.
+// BL-104, BL-88, BL-31, BL-40, BL-137). Reads state only; the swing phase of each figure lives here, not in the sim. Two draw calls per figure: the
+// seven body parts (body, armL, armR, thighL, thighR, shinL, shinR) are ONE SkinnedMesh on a skeleton of seven bones (the pivots: upper, shoulders, hips,
+// knees; each vertex follows exactly one bone, so the pose is the old rig's), and the gun is a mesh of its own (its geometry is swapped per class and level).
+// ONE patched standard material per figure (surface.ts) so the death fade (BL-40) works. Each part has a near geometry (soldier.ts, the round-3 soldier) and a
+// far one (farfigure.ts, today's, BL-103), merged once per team and level; a figure swaps between them by its distance from the player (near, far, distant).
+// A dead soldier falls over and fades out; no blood, no pieces. Drawing only: the hit box and zones are the sim's.
 import * as THREE from 'three'
 import type { Vec3 } from '../map/map'
 import { bodyAlpha, fallProgress } from '../sim/selectors'
@@ -11,7 +12,9 @@ import type { Actor, SimEvent, SimState, Team } from '../sim/state'
 import { TICK_RATE } from '../sim/tuning'
 import { farArm, farBody, farShin, farThigh } from './farfigure'
 import { makeBlobTexture } from './gentex'
+import { merge } from './geo'
 import { GUN_LENGTH, type GunLod, gunClassOf, gunGeometry } from './guns'
+import { viewDistance } from './look'
 import { approach, MOTION, smooth, stride } from './motion'
 import { nearArm, nearBody, nearShin, nearThigh } from './soldier'
 import { detailUniform, figureMaterial } from './surface'
@@ -21,18 +24,29 @@ import type { FigureDetail } from './world'
 export { GUN_MOUNT, NEUTRAL_TOKENS, TEAM_TOKENS }
 
 export type Pose = 'idle' | 'walk' | 'sprint' | 'crouch' | 'dead'
-export type Lod = GunLod
+/** Level of detail (BL-103, BL-137): near below 14.5 m, far up to 60 m, distant beyond (the distant figure is the far geometry: 2,100 triangles, under its 2,500). */
+export type Lod = 'near' | 'far' | 'distant'
+const gunLodOf = (l: Lod): GunLod => (l === 'near' ? 'near' : 'far')
 
 const WALK_SPEED = 0.5 // m/s from which a figure walks
 const HIP = 0.9 // hip height standing; the upper body pivots here
 const THIGH = 0.44 // hip to knee
 const SHOULDER_X = 0.165
 const SHOULDER_Y = 1.47
+const HIP_X = 0.09
 
 /** Switch distances of the far version (BL-103): near below 14.5 m, far above 15.5 m, a new figure near at 15 m or less. */
 const LOD_NEAR_BELOW = 14.5
 const LOD_FAR_ABOVE = 15.5
 const LOD_START = 15
+/** Distant level (BL-137 rule 3): beyond 61 m, back to far below 60 m. */
+const LOD_DISTANT_ABOVE = 61
+const LOD_DISTANT_BELOW = 60
+/** The near cap (BL-137 rule 3): at most this many figures are near at a time on Ridgeline; a figure leaves the set only when another is nearer by this much (m). */
+const NEAR_MAX = 8
+/** The maps that cap the near figures: the two 45-actor maps (BL-137 rule 3, BL-188). */
+const NEAR_CAP_MAPS: readonly string[] = ['ridgeline', 'foundry']
+const NEAR_SWAP = 1
 
 const CROUCH_DROP = 0.45 // rig lowered, hip at y 0.45
 const CROUCH_BACK = 0.2 // the crouched figure sits back
@@ -84,27 +98,101 @@ const bodies = new Map<string, THREE.BufferGeometry>()
 const arms = new Map<string, THREE.BufferGeometry>()
 const thighs = new Map<string, THREE.BufferGeometry>()
 const shins = new Map<string, THREE.BufferGeometry>()
+type Level = 'near' | 'far'
 const geo = {
-  body: (t: Team, l: Lod) => cached(bodies, `${t}${l}`, () => (l === 'near' ? nearBody(t) : farBody(t))),
-  arm: (t: Team, sx: 1 | -1, l: Lod) => cached(arms, `${t}${sx}${l}`, () => (l === 'near' ? nearArm(t, sx) : farArm(t, sx))),
-  thigh: (sx: 1 | -1, l: Lod) => cached(thighs, `${sx}${l}`, () => (l === 'near' ? nearThigh(sx) : farThigh(sx))),
+  body: (t: Team, l: Level) => cached(bodies, `${t}${l}`, () => (l === 'near' ? nearBody(t) : farBody(t))),
+  arm: (t: Team, sx: 1 | -1, l: Level) => cached(arms, `${t}${sx}${l}`, () => (l === 'near' ? nearArm(t, sx) : farArm(t, sx))),
+  thigh: (sx: 1 | -1, l: Level) => cached(thighs, `${sx}${l}`, () => (l === 'near' ? nearThigh(sx) : farThigh(sx))),
   // left and right shins are separate cached copies (BL-98 asks for them): the near ones are built mirrored by their vertices, the far ones are one shape
-  shin: (sx: 1 | -1, l: Lod) => cached(shins, `${sx}${l}`, () => (l === 'near' ? nearShin(sx) : farShin())),
+  shin: (sx: 1 | -1, l: Level) => cached(shins, `${sx}${l}`, () => (l === 'near' ? nearShin(sx) : farShin())),
+}
+
+type BodyPartName = 'body' | 'armL' | 'armR' | 'thighL' | 'thighR' | 'shinL' | 'shinR'
+const BODY_PARTS: BodyPartName[] = ['body', 'armL', 'armR', 'thighL', 'thighR', 'shinL', 'shinR']
+/**
+ * The rig at rest (BL-137 rule 2): the skeleton bone that carries each part, the rest position of that bone's pivot in figure coordinates (feet at the
+ * origin, `pivot`), and the offset that moves the part's own geometry (built about its pivot, except the body, which is built in figure coordinates)
+ * into figure coordinates inside the merged geometry (`offset`).
+ */
+const RIG: Record<BodyPartName, { bone: number; pivot: [number, number, number]; offset: [number, number, number] }> = {
+  body: { bone: 0, pivot: [0, HIP, 0], offset: [0, 0, 0] },
+  armL: { bone: 1, pivot: [-SHOULDER_X, SHOULDER_Y, 0], offset: [-SHOULDER_X, SHOULDER_Y, 0] },
+  armR: { bone: 2, pivot: [SHOULDER_X, SHOULDER_Y, 0], offset: [SHOULDER_X, SHOULDER_Y, 0] },
+  thighL: { bone: 3, pivot: [-HIP_X, HIP, 0], offset: [-HIP_X, HIP, 0] },
+  thighR: { bone: 4, pivot: [HIP_X, HIP, 0], offset: [HIP_X, HIP, 0] },
+  shinL: { bone: 5, pivot: [-HIP_X, HIP - THIGH, 0], offset: [-HIP_X, HIP - THIGH, 0] },
+  shinR: { bone: 6, pivot: [HIP_X, HIP - THIGH, 0], offset: [HIP_X, HIP - THIGH, 0] },
+}
+
+/** The seven body parts of a team at a level as ONE geometry in figure coordinates, skinned rigidly to the bones of `RIG`, with the vertex range of each part. */
+interface Merged {
+  geometry: THREE.BufferGeometry
+  ranges: Record<BodyPartName, { first: number; count: number }>
+}
+const merged = new Map<string, Merged>()
+function figureGeometry(team: Team, l: Level): Merged {
+  return cached(merged, `${team}${l}`, () => {
+    const source: Record<BodyPartName, THREE.BufferGeometry> = {
+      body: geo.body(team, l),
+      armL: geo.arm(team, -1, l),
+      armR: geo.arm(team, 1, l),
+      thighL: geo.thigh(-1, l),
+      thighR: geo.thigh(1, l),
+      shinL: geo.shin(-1, l),
+      shinR: geo.shin(1, l),
+    }
+    const ranges = {} as Merged['ranges']
+    let first = 0
+    const list = BODY_PARTS.map((name) => {
+      const g = source[name].clone().translate(...RIG[name].offset)
+      const count = g.getAttribute('position').count
+      const index = new Uint16Array(count * 4)
+      const weight = new Float32Array(count * 4)
+      for (let i = 0; i < count; i++) {
+        index[i * 4] = RIG[name].bone
+        weight[i * 4] = 1
+      }
+      g.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(index, 4))
+      g.setAttribute('skinWeight', new THREE.Float32BufferAttribute(weight, 4))
+      const shift = new Float32Array(count * 3) // the part's own local coordinates for the surface patterns: position - offset (surface.ts `blShift`)
+      for (let i = 0; i < count; i++) shift.set([-RIG[name].offset[0], -RIG[name].offset[1], -RIG[name].offset[2]], i * 3)
+      g.setAttribute('blShift', new THREE.Float32BufferAttribute(shift, 3))
+      ranges[name] = { first, count }
+      first += count
+      return g
+    })
+    return { geometry: merge(list), ranges }
+  })
 }
 
 // ---- views ---------------------------------------------------------------------------------------------------------------
 
-type PartName = 'body' | 'armL' | 'armR' | 'thighL' | 'thighR' | 'shinL' | 'shinR' | 'gun'
+export type PartName = BodyPartName | 'gun'
+
+/**
+ * `userData.parts` of a figure root (BL-137 rule 2): for each of the eight part names the vertex range in the geometry that holds it (the merged body
+ * geometry for the seven body parts, the gun geometry for `gun`), the rest position of its pivot in figure coordinates, the offset its vertices carry in the merged
+ * geometry (a part's own coordinates are the merged ones minus `offset`) and its level of detail.
+ */
+export interface PartInfo {
+  first: number
+  count: number
+  pivot: THREE.Vector3
+  offset: THREE.Vector3
+  lod: Lod
+}
 
 interface View {
-  root: THREE.Group // position and yaw
+  root: THREE.Group // position and yaw; `userData.parts` is the table above
   tilt: THREE.Group // falls over around the feet
   rig: THREE.Group // crouch: lowered and set back
-  upper: THREE.Group // everything above the hip: leans
-  hip: [THREE.Group, THREE.Group] // left, right
-  knee: [THREE.Group, THREE.Group]
-  shoulder: [THREE.Group, THREE.Group]
-  parts: Record<PartName, THREE.Mesh>
+  upper: THREE.Bone // everything above the hip: leans
+  hip: [THREE.Bone, THREE.Bone] // left, right
+  knee: [THREE.Bone, THREE.Bone]
+  shoulder: [THREE.Bone, THREE.Bone]
+  body: THREE.SkinnedMesh // the seven body parts, one draw call
+  gun: THREE.Mesh // the gun, one draw call
+  parts: Record<PartName, PartInfo>
   pivot: THREE.Group // BL-115 S1: the arms and the gun move rigidly under it (a matrix about the chest; the identity is today's pose)
   mem: { low: number; reload: number; sprint: number; flinch: number; flinchSign: number; fall: number | null }
   material: THREE.MeshStandardMaterial
@@ -130,78 +218,65 @@ export interface ActorViews {
   setEnvMap(envMap: THREE.Texture | null): void
 }
 
-/** The geometries of the seven body parts at a level of detail; the gun is set every update. */
+/** The merged geometry of the seven body parts at a level of detail, and the parts table; the gun is set every update. */
 function setLod(v: View, lod: Lod): void {
   v.lod = lod
-  const set: [PartName, THREE.BufferGeometry][] = [
-    ['body', geo.body(v.team, lod)],
-    ['armL', geo.arm(v.team, -1, lod)],
-    ['armR', geo.arm(v.team, 1, lod)],
-    ['thighL', geo.thigh(-1, lod)],
-    ['thighR', geo.thigh(1, lod)],
-    ['shinL', geo.shin(-1, lod)],
-    ['shinR', geo.shin(1, lod)],
-  ]
-  for (const [name, g] of set) v.parts[name].geometry = g
-  for (const m of Object.values(v.parts)) m.userData.lod = lod
+  const m = figureGeometry(v.team, lod === 'near' ? 'near' : 'far') // the distant figure is the far geometry
+  v.body.geometry = m.geometry
+  for (const name of BODY_PARTS) Object.assign(v.parts[name], m.ranges[name], { lod })
+  v.parts.gun.lod = lod
+  v.gun.userData.lod = lod
   detailUniform(v.material).value = lod === 'near' && v.detail !== null ? 1 : 0 // the detail normals are drawn on near figures only (BL-107)
 }
 
 function create(id: number, team: Team, lod: Lod, envMap: THREE.Texture | null, detail: FigureDetail | null): View {
   const material = figureMaterial(team, envMap, detail)
-  const mesh = (name: PartName): THREE.Mesh => {
-    const o = new THREE.Mesh(new THREE.BufferGeometry(), material)
-    o.name = name
-    return o
+  const bone =(name: string, x: number, y: number, z = 0): THREE.Bone => {
+    const b = new THREE.Bone()
+    b.name = name
+    b.position.set(x, y, z)
+    return b
   }
-  const pivot = (name: string, x: number, y: number, z = 0): THREE.Group => {
-    const g = new THREE.Group()
-    g.name = name
-    g.position.set(x, y, z)
-    return g
-  }
-  const parts: Record<PartName, THREE.Mesh> = {
-    body: mesh('body'),
-    armL: mesh('armL'),
-    armR: mesh('armR'),
-    thighL: mesh('thighL'),
-    thighR: mesh('thighR'),
-    shinL: mesh('shinL'),
-    shinR: mesh('shinR'),
-    gun: mesh('gun'),
-  }
-  // the upper group's origin is the hip; the body geometry is in figure coordinates, so it is moved down by the hip height
-  parts.body.position.y = -HIP
-  parts.gun.rotation.order = 'YXZ'
-  const shoulder: View['shoulder'] = [pivot('shoulderL', -SHOULDER_X, SHOULDER_Y - HIP), pivot('shoulderR', SHOULDER_X, SHOULDER_Y - HIP)]
-  shoulder[0].add(parts.armL)
-  shoulder[1].add(parts.armR)
+  const gun = new THREE.Mesh(new THREE.BufferGeometry(), material)
+  gun.name = 'gun'
+  gun.rotation.order = 'YXZ'
+  const shoulder: View['shoulder'] = [bone('shoulderL', -SHOULDER_X, SHOULDER_Y - HIP), bone('shoulderR', SHOULDER_X, SHOULDER_Y - HIP)]
   // the weapon pivot (BL-115 S1): the shoulders and the gun are its children with their old local positions; its matrix is set about the chest each update
   const weapon = new THREE.Group()
   weapon.name = 'weaponPivot'
   weapon.matrixAutoUpdate = false
-  weapon.add(...shoulder, parts.gun)
-  const upper = new THREE.Group()
-  upper.name = 'upper'
-  upper.position.y = HIP
-  upper.add(parts.body, weapon)
-  const hip: View['hip'] = [pivot('hipL', -0.09, HIP), pivot('hipR', 0.09, HIP)]
+  weapon.add(...shoulder, gun)
+  // the upper group's origin is the hip; the body geometry is in figure coordinates, so it is skinned to this bone at its rest position
+  const upper = bone('upper', 0, HIP)
+  upper.add(weapon)
+  const hip: View['hip'] = [bone('hipL', -HIP_X, HIP), bone('hipR', HIP_X, HIP)]
   for (const h of hip) h.rotation.order = 'YXZ' // the strafe turn (S2) is outside the swing
-  const knee: View['knee'] = [pivot('kneeL', 0, -THIGH), pivot('kneeR', 0, -THIGH)]
-  hip[0].add(parts.thighL, knee[0])
-  hip[1].add(parts.thighR, knee[1])
-  knee[0].add(parts.shinL)
-  knee[1].add(parts.shinR)
+  const knee: View['knee'] = [bone('kneeL', 0, -THIGH), bone('kneeR', 0, -THIGH)]
+  hip[0].add(knee[0])
+  hip[1].add(knee[1])
   const rig = new THREE.Group()
   rig.name = 'rig'
   rig.add(upper, ...hip)
   const tilt = new THREE.Group()
+  tilt.name = 'tilt'
   tilt.add(rig)
   const root = new THREE.Group()
   root.add(tilt)
   root.userData.actorId = id
   tilt.rotation.order = 'YXZ'
-  const v: View = { root, tilt, rig, upper, hip, knee, shoulder, parts, pivot: weapon, mem: { low: 0, reload: 0, sprint: 0, flinch: 0, flinchSign: 1, fall: null }, material, detail, team, lod, wasAlive: true }
+  // the one skinned mesh of the seven body parts; bound at the rest pose with the root at the origin, so the bone inverses are the rest matrices
+  const body = new THREE.SkinnedMesh(new THREE.BufferGeometry(), material)
+  body.name = 'figureBody'
+  // a fixed sphere (centre at the hip, 2.1 m) holds the figure standing, crouched, falling and with the gun out; the skinned bounds would be taken from the first pose
+  body.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, HIP, 0), 2.1)
+  root.add(body)
+  root.updateMatrixWorld(true)
+  body.bind(new THREE.Skeleton([upper, shoulder[0], shoulder[1], hip[0], hip[1], knee[0], knee[1]]), body.matrixWorld)
+  const parts = {} as Record<PartName, PartInfo>
+  for (const name of BODY_PARTS) parts[name] = { first: 0, count: 0, pivot: new THREE.Vector3(...RIG[name].pivot), offset: new THREE.Vector3(...RIG[name].offset), lod }
+  parts.gun = { first: 0, count: 0, pivot: new THREE.Vector3(), offset: new THREE.Vector3(), lod }
+  root.userData.parts = parts
+  const v: View = { root, tilt, rig, upper, hip, knee, shoulder, body, gun, parts, pivot: weapon, mem: { low: 0, reload: 0, sprint: 0, flinch: 0, flinchSign: 1, fall: null }, material, detail, team, lod, wasAlive: true }
   setLod(v, lod)
   return v
 }
@@ -243,7 +318,60 @@ function legTurn(a: Actor): { yaw: number; sign: 1 | -1 } {
   return Math.abs(rel) > Math.PI / 2 ? { yaw: rel - Math.sign(rel) * Math.PI, sign: -1 } : { yaw: rel, sign: 1 }
 }
 
-export function createActorViews(envMap: THREE.Texture | null = null, detail: FigureDetail | null = null): ActorViews {
+/**
+ * The level of detail of every actor and the figures that get a blob shadow, for this frame (BL-103, BL-137 rule 3, BL-134 rule 7). All distances are 3D, from
+ * `state.player.pos` (the feet point). A living figure that was dead picks its level fresh (near within 15 m); a living one keeps its level between 14.5 and 15.5 m;
+ * beyond 61 m it is distant and returns to far below 60 m; a dead figure keeps the level it died with. At most `nearMax` figures are near, nearest first (ties by
+ * lowest actor id); a figure inside the set leaves it only when another is nearer than it by 1 m, and a figure outside enters a free place at once or
+ * swaps with the farthest member when it is nearer by 1 m. Dead figures are not counted. The blob shadows go to the `AIM.blob.count` nearest living grounded figures.
+ */
+function rank(state: SimState, views: Map<number, View>, nearMax: number, wantBlobs: boolean, far: number): { levels: Map<number, Lod>; blobIds: Set<number>; dist: Map<number, number> } {
+  const dist = new Map<number, number>()
+  const levels = new Map<number, Lod>()
+  const near: Actor[] = []
+  for (const a of state.bots) {
+    const d = Math.hypot(a.pos[0] - state.player.pos[0], a.pos[1] - state.player.pos[1], a.pos[2] - state.player.pos[2])
+    dist.set(a.id, d)
+    const v = views.get(a.id)
+    const prev: Lod | null = v && v.wasAlive ? v.lod : null // null: pick fresh by the start rule
+    if (v && !a.alive) {
+      levels.set(a.id, v.lod)
+      continue
+    }
+    let level: Lod
+    if (d > LOD_DISTANT_ABOVE || (prev === 'distant' && d >= LOD_DISTANT_BELOW)) level = 'distant'
+    else if (prev === null) level = d <= LOD_START ? 'near' : 'far'
+    else level = d > LOD_FAR_ABOVE ? 'far' : d < LOD_NEAR_BELOW ? 'near' : prev === 'near' ? 'near' : 'far'
+    levels.set(a.id, level)
+    if (level === 'near') near.push(a)
+  }
+  const order = (x: Actor, y: Actor): number => dist.get(x.id)! - dist.get(y.id)! || x.id - y.id
+  if (near.length > nearMax) {
+    const was = (a: Actor): boolean => views.get(a.id)?.wasAlive === true && views.get(a.id)?.lod === 'near'
+    const inside = near.filter(was).sort(order)
+    const outside = near.filter((a) => !was(a)).sort(order)
+    while (inside.length > nearMax) outside.push(inside.pop()!)
+    outside.sort(order)
+    while (inside.length < nearMax && outside.length > 0) inside.push(outside.shift()!)
+    inside.sort(order)
+    while (outside.length > 0 && dist.get(inside[inside.length - 1]!.id)! - dist.get(outside[0]!.id)! >= NEAR_SWAP) {
+      outside.push(inside.pop()!)
+      inside.push(outside.shift()!)
+      inside.sort(order)
+      outside.sort(order)
+    }
+    for (const a of outside) levels.set(a.id, 'far') // within 14.5 m, but not among the nearest
+  }
+  const blobIds = new Set<number>()
+  if (wantBlobs) for (const a of state.bots.filter((x) => x.alive && x.grounded && dist.get(x.id)! <= far).sort(order).slice(0, AIM.blob.count)) blobIds.add(a.id)
+  return { levels, blobIds, dist }
+}
+
+/**
+ * `options.nearMax` is the cap on near figures (BL-137 rule 3); without it the cap is on exactly when `state.mapId` is one of the 45-actor maps, 'ridgeline' or 'foundry' (8), and off on every other map.
+ * `options.nearMax: Infinity` switches it off whatever the map.
+ */
+export function createActorViews(envMap: THREE.Texture | null = null, detail: FigureDetail | null = null, options: { nearMax?: number } = {}): ActorViews {
   const group = new THREE.Group()
   const views = new Map<number, View>()
   const phases = new Map<number, number>()
@@ -259,7 +387,7 @@ export function createActorViews(envMap: THREE.Texture | null = null, detail: Fi
     muzzleWorld(id, out) {
       const v = views.get(id)
       if (!v) return null
-      const gun = v.parts.gun
+      const gun = v.gun
       gun.updateWorldMatrix(true, false)
       return gun.localToWorld(out.set(0, 0, -GUN_LENGTH[gunClassOf(gun.userData.gunClass as string)]))
     },
@@ -288,24 +416,21 @@ export function createActorViews(envMap: THREE.Texture | null = null, detail: Fi
           }
         }
       }
+      const far = viewDistance(state.mapId)
+      const { levels, blobIds, dist } = rank(state, views, options.nearMax ?? (NEAR_CAP_MAPS.includes(state.mapId) ? NEAR_MAX : Infinity), MOTION.enabled && blobs !== null, far)
       let blobCount = 0
       for (const a of state.bots) {
-        // level of detail (BL-103): the 3D distance from the player, always measured from `state.player.pos`
-        const dist = Math.hypot(a.pos[0] - state.player.pos[0], a.pos[1] - state.player.pos[1], a.pos[2] - state.player.pos[2])
         let v = views.get(a.id)
+        const level = levels.get(a.id)!
         if (!v) {
-          v = create(a.id, a.team, dist <= LOD_START ? 'near' : 'far', env, detail)
+          v = create(a.id, a.team, level, env, detail)
           views.set(a.id, v)
           group.add(v.root)
-        } else if (a.alive) {
-          // a figure that was dead picks its level fresh (the start rule); a living one keeps it between 14.5 and 15.5 m; a dead one keeps the level it died with
-          const level: Lod = !v.wasAlive ? (dist <= LOD_START ? 'near' : 'far') : dist > LOD_FAR_ABOVE ? 'far' : dist < LOD_NEAR_BELOW ? 'near' : v.lod
-          if (level !== v.lod) setLod(v, level)
-        }
+        } else if (level !== v.lod) setLod(v, level) // a dead figure keeps the level it died with (rank gives it its own)
         v.wasAlive = a.alive
         const alpha = bodyAlpha(state, a.id)
-        v.root.visible = alpha > 0
-        if (alpha <= 0) continue
+        v.root.visible = alpha > 0 && dist.get(a.id)! <= far // beyond the fog far nothing is drawn (BL-137 rule 5)
+        if (alpha <= 0 || !v.root.visible) continue // a figure beyond the fog far is not posed either (fix-1, review 1 render NIT 5)
         v.material.opacity = alpha
         if (v.material.transparent !== alpha < 1) {
           v.material.transparent = alpha < 1
@@ -369,20 +494,23 @@ export function createActorViews(envMap: THREE.Texture | null = null, detail: Fi
           v.pivot.matrix.multiply(_m)
           v.pivot.matrixWorldNeedsUpdate = true
         } else v.pivot.matrix.identity()
-        if (m && blobs && blobCount < AIM.blob.count && a.alive && a.grounded) {
+        if (m && blobs && blobIds.has(a.id)) {
           _m.makeTranslation(a.pos[0], a.pos[1] + AIM.blob.lift, a.pos[2])
           blobs.setMatrixAt(blobCount++, _m)
         }
 
         const gunClass = gunClassOf(a.weapon)
-        const gun = v.parts.gun
-        if (gun.userData.gunClass !== gunClass || gun.userData.gunLod !== v.lod) { // only when the class or the level changed
+        const gun = v.gun
+        const gunLod = gunLodOf(v.lod)
+        if (gun.userData.gunClass !== gunClass || gun.userData.gunLod !== gunLod) { // only when the class or the level changed
           const mount = GUN_MOUNT[gunClass]
           gun.userData.gunClass = gunClass
-          gun.userData.gunLod = v.lod
-          gun.geometry = gunGeometry(gunClass, v.lod)
+          gun.userData.gunLod = gunLod
+          gun.geometry = gunGeometry(gunClass, gunLod)
           gun.position.set(...mount.pos)
           gun.rotation.set(mount.pitch, mount.yaw, 0, 'YXZ')
+          Object.assign(v.parts.gun, { first: 0, count: gun.geometry.getAttribute('position').count })
+          v.parts.gun.pivot.set(...mount.pos)
         }
       }
       if (blobs) {

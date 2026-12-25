@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
-import { decide, nearestVisibleEnemy, newMemory } from './decide.js'
+import { MAG, PER_SHELL, RESERVE, decide, nearestVisibleEnemy, newMemory } from './decide.js'
 import { bfsPath, buildNav, nearestWaypoint, segmentClear } from './geom.js'
 import { floorOf, loadMap } from './maps.js'
+import { GUNS } from '../../src/sim/tuning'
 
 const wall = { min: [-5, 0, -22], max: [5, 5, -20] }
 const map = (boxes = []) => ({
@@ -14,7 +15,7 @@ const map = (boxes = []) => ({
   ],
   edges: [[1, 2], [2, 3], [1, 4]],
 })
-const player = (over = {}) => ({ id: 1, team: 'A', pos: [0, 0, 0], vel: [0, 0, 0], yaw: 0, pitch: 0, hp: 100, alive: true, weapon: 'kestrel', mag: 30, stance: 'stand', sprinting: false, ads: false, ...over })
+const player = (over = {}) => ({ id: 1, team: 'A', pos: [0, 0, 0], vel: [0, 0, 0], yaw: 0, pitch: 0, hp: 100, alive: true, weapon: 'kestrel', mag: 30, slot: 0, reserve: [90, 96, 36], reloading: false, stance: 'stand', sprinting: false, ads: false, ...over })
 const bot = (id, pos, over = {}) => ({ id, team: 'B', pos, alive: true, hp: 100, state: 'ROAM', ...over })
 const view = (p, bots) => ({ player: p, bots })
 const aimTo = (from, to) => Math.atan2(-(to[0] - from[0]), -(to[2] - from[2]))
@@ -46,6 +47,22 @@ describe('geometry', () => {
     expect(nearestWaypoint(upstairs, [0, 0.9, -1])).toBe(2) // 0.9 m is still the same level
     const lone = buildNav({ boxes: [], waypoints: [{ id: 1, pos: [0, 3.4, 0] }, { id: 2, pos: [0, 6.8, -2] }], edges: [] })
     expect(nearestWaypoint(lone, [0, 0, -1])).toBe(1) // nothing on the level: the nearest by 3D distance
+  })
+})
+
+describe('the magazine sizes the robot copies', () => {
+  it('MAG equals the mag of every GUNS row of src/sim/tuning.ts (BL-122)', () => {
+    expect(MAG).toEqual(Object.fromEntries(Object.entries(GUNS).map(([id, g]) => [id, g.mag])))
+    expect(MAG.ak47).toBe(50) // BL-176: 30 before
+  })
+  it("the robot's action names include the 18 gun ids: the gun in hand is the first name of each decision (BL-129, C14)", () => {
+    const ids = Object.keys(GUNS)
+    expect(ids).toHaveLength(18)
+    expect(Object.keys(MAG).sort()).toEqual([...ids].sort())
+    for (const id of ids) {
+      const { names } = decide(view(player({ weapon: id, mag: MAG[id], reserve: [GUNS[id].reserve, 0, 0] }), []), newMemory(1), buildNav(map()))
+      expect(names[0]).toBe(id)
+    }
   })
 })
 
@@ -140,6 +157,34 @@ describe('decide with no enemy in sight', () => {
     expect(input.buttons.reload).toBe(true)
     expect(input.buttons.sprintToggle).toBe(false)
   })
+  it('presses reload when the magazine is 0 or at most 25 percent of its effective size and the reserve is above 0, and does not when the reserve is 0 or a reload is under way (BL-122)', () => {
+    const reload = (over, enemies = []) => decide(view(player(over), enemies), newMemory(1), nav).input.buttons.reload
+    const full = (mem, gun, mag) => decide(view(player({ weapon: gun, mag }), []), mem, nav) // the first look at a full magazine fixes its size
+    for (const enemies of [[], [bot(2, [0, 0, -12])]]) expect(reload({ mag: 0 }, enemies), 'empty').toBe(true)
+    expect(reload({ mag: 7 })).toBe(true) // 7 of 30 is at most a quarter (7.5)
+    expect(reload({ mag: 8 })).toBe(false)
+    expect(reload({ weapon: 'p10', mag: 3 })).toBe(true) // a quarter of the P-10's 12
+    expect(reload({ weapon: 'p10', mag: 4 })).toBe(false)
+    expect(reload({ mag: 11, attachment: 'extmag' })).toBe(true) // an Extended mag on slot 1: a quarter of 45 is 11.25
+    expect(reload({ mag: 11, attachment: 'extmag', slot: 2 })).toBe(false) // it belongs to the primary only
+    expect(reload({ mag: 0, reserve: [0, 96, 36] }), 'reserve 0').toBe(false)
+    expect(reload({ mag: 0, reserve: [0, 96, 36] }, [bot(2, [0, 0, -12])]), 'reserve 0 in a fight').toBe(false)
+    expect(reload({ mag: 5, reloading: true }), 'reloading').toBe(false)
+    expect(reload({ mag: 0, slot: 2, reserve: [0, 0, 36] }), 'the reserve of the slot in hand').toBe(true)
+    expect(reload({ mag: 0, slot: 0, reserve: [0, 96, 36] }), 'not the reserve of another slot').toBe(false)
+  })
+  it('a per-shell gun is reloaded at 1 shell only out of sight; with an enemy in view only when empty (BL-122, BL-75)', () => {
+    const reload = (over, enemies = []) => decide(view(player({ reserve: [32, 0, 0], slot: 0, ...over }), enemies), newMemory(1), nav).input.buttons.reload
+    for (const weapon of ['xm1014', 'breaker12']) {
+      expect(reload({ weapon, mag: 1 }), `${weapon} out of sight`).toBe(true)
+      expect(reload({ weapon, mag: 1 }, [bot(2, [0, 0, -12])]), `${weapon} in a fight`).toBe(false)
+      expect(reload({ weapon, mag: 0 }, [bot(2, [0, 0, -12])]), `${weapon} empty in a fight`).toBe(true)
+    }
+    expect(reload({ weapon: 'kestrel', mag: 7 }, [bot(2, [0, 0, -12])]), 'a magazine gun is unchanged').toBe(true)
+  })
+  it('PER_SHELL lists exactly the guns with pellets in GUNS', () => {
+    expect([...PER_SHELL].sort()).toEqual(Object.keys(GUNS).filter((id) => GUNS[id].pellets).sort())
+  })
   it('jumps and slides now and then while sprinting', () => {
     const mem = newMemory(4)
     const fast = player({ sprinting: true, vel: [0, 0, -6.5] })
@@ -208,6 +253,187 @@ describe('decide in general', () => {
   })
   it('every input sets every button it uses, so act() never leaves one held by accident', () => {
     const { input } = decide(view(player(), []), newMemory(1), nav)
-    expect(Object.keys(input.buttons).sort()).toEqual(['ads', 'crouch', 'fire', 'jump', 'reload', 'sprintToggle'])
+    expect(Object.keys(input.buttons).sort()).toEqual(['ads', 'crouch', 'fire', 'jump', 'reload', 'sprintToggle', 'weapon1', 'weapon2', 'weapon3'])
+  })
+  it('the robot never presses the grenade key (BL-141): no `grenade` button in any input, whatever it sees', () => {
+    // This passes today because decide.js never names a grenade button (the button name `grenade` is the one of state.ts BUTTONS); it guards a future edit, not the present code.
+    const mem = newMemory(1)
+    const views = [view(player(), []), view(player(), [bot(2, [0, 0, -10])]), view(player({ grenades: 20 }), [bot(2, [0, 0, -30]), bot(3, [5, 0, -8])])]
+    for (let i = 0; i < 50; i++) for (const v of views) expect(decide(v, mem, nav).input.buttons.grenade).toBeUndefined()
+    // and on the real Ridgeline map, with its graph of about 1,450 waypoints and an enemy in sight and out of it (fix-1, review 1 robot SHOULD 7)
+    const ridge = loadMap('ridgeline')
+    const rnav = buildNav(ridge)
+    const at = ridge.spawns.find((s) => s.team === 'A').pos
+    const ridgeViews = [view(player({ pos: at, grenades: 20 }), []), view(player({ pos: at, grenades: 20 }), [bot(2, [at[0] + 5, at[1], at[2]])])]
+    const rmem = newMemory(1)
+    for (let i = 0; i < 20; i++) for (const v of ridgeViews) expect(decide(v, rmem, rnav).input.buttons.grenade).toBeUndefined()
+  })
+  it('the robot never reads state().animals: a view with an `animals` array that would change a decision (a Raker beside the robot) gives the same decisions as one without (BL-141: decisions never read it, the log does)', () => {
+    const animals = [{ id: 5, kind: 'raker', pos: [0.5, 0, -0.5], hp: 300, targetId: 1 }, { id: 4, kind: 'rover', pos: [0, 0, -3], hp: 100 }]
+    const base = [view(player(), []), view(player(), [bot(2, [0, 0, -10])]), view(player({ pos: [3, 0, 0] }), [bot(2, [0, 0, -30])])]
+    const a = newMemory(3)
+    const b = newMemory(3)
+    for (let i = 0; i < 60; i++) for (const v of base) expect(decide({ ...v, animals }, a, nav)).toEqual(decide(v, b, nav))
+  })
+})
+
+describe('decide on the real Ridgeline navigation (BL-141 rule 5)', () => {
+  const ridge = loadMap('ridgeline')
+  const rnav = buildNav(ridge)
+  const start = ridge.spawns.find((s) => s.team === 'A').pos
+  /** Walks the waypoint path decision by decision (the player is put on the next waypoint, so each decision pops one and the goal ends and is redrawn); returns the wall time of every decision. */
+  const walk = (decisions) => {
+    const mem = newMemory(1)
+    let pos = start
+    const times = []
+    for (let i = 0; i < decisions; i++) {
+      const t0 = performance.now()
+      decide(view(player({ pos }), []), mem, rnav)
+      times.push(performance.now() - t0)
+      pos = mem.path.length > 0 ? rnav.pos.get(mem.path[0]) : pos
+    }
+    return { mem, times }
+  }
+  it('plans a roam goal on the real Ridgeline graph (about 1,450 waypoints, under the 3,000 cap) and pops waypoints as the robot reaches them, without throwing (the timing is the next line)', () => {
+    expect(rnav.pos.size).toBe(ridge.waypoints.length)
+    const { mem } = walk(300)
+    expect(mem.goal === null || rnav.pos.has(mem.goal)).toBe(true)
+  })
+  it.skipIf(!process.env.BREACHLINE_PERF)('the roam goal and the waypoint pop take under 5 ms a decision on Ridgeline (BL-141 rule 5; wall time, so tagged BREACHLINE_PERF)', () => {
+    const { times } = walk(400)
+    expect(Math.max(...times)).toBeLessThan(5)
+  })
+})
+
+describe('the robot keeps its reload press honest (BL-122, BL-132 rule 11, BL-75)', () => {
+  const nav = buildNav(map())
+  const foe = [bot(2, [0, 0, -12])]
+  const press = (over, mem = newMemory(1), enemies = []) => decide(view(player(over), enemies), mem, nav).input.buttons
+
+  it('reloads at a quarter magazine with an enemy in view, and does not fire that decision', () => {
+    const b = press({ mag: 5 }, newMemory(1), foe) // 5 of 30
+    expect(b.reload).toBe(true)
+    expect(b.fire).toBe(false)
+    expect(press({ mag: 8 }, newMemory(1), foe).reload).toBe(false) // above a quarter: it fights on
+  })
+  it('lets go of reload for one decision after a press that started no reload, then presses again', () => {
+    const mem = newMemory(1)
+    const seq = [1, 2, 3, 4].map(() => press({ mag: 5, reloading: false }, mem).reload) // the gun never reports reloading: every press was lost
+    expect(seq).toEqual([true, false, true, false])
+    const ok = newMemory(1)
+    expect(press({ mag: 5 }, ok).reload).toBe(true)
+    expect(press({ mag: 5, reloading: true }, ok).reload).toBe(false) // under way: nothing to press
+    expect(press({ mag: 5 }, ok).reload).toBe(true) // a later low magazine presses at once, no spare release
+  })
+  it('does not press reload while the 24-tick switch lock runs', () => {
+    expect(press({ mag: 5, switchLock: 10 }).reload).toBe(false)
+    expect(press({ mag: 0, switchLock: 1 }, newMemory(1), foe).reload).toBe(false)
+    expect(press({ mag: 5, switchLock: 0 }).reload).toBe(true)
+  })
+  it('does not pulse sprint while reloading and does pulse it again after the reload', () => {
+    expect(press({ mag: 5, reloading: true }).sprintToggle).toBe(false)
+    expect(press({ mag: 30, reloading: false }).sprintToggle).toBe(true)
+  })
+  it('a dry gun is put away for another slot that has rounds, before anything else (a loaded magazine first), even with an enemy in view', () => {
+    const dry = { mag: 0, reserve: [0, 96, 36] }
+    for (const enemies of [[], foe]) {
+      const b = press({ ...dry, mags: [0, 0, 0] }, newMemory(1), enemies)
+      expect([b.weapon1, b.weapon2, b.weapon3], 'reserve only: the first slot with rounds').toEqual([false, true, false])
+      expect(b.reload).toBe(false)
+    }
+    const loaded = press({ mag: 0, reserve: [0, 96, 0], mags: [0, 0, 12] })
+    expect([loaded.weapon1, loaded.weapon2, loaded.weapon3], 'a loaded magazine first').toEqual([false, false, true])
+    const none = press({ mag: 0, reserve: [0, 0, 0], mags: [0, 0, 0] }, newMemory(1), foe)
+    expect([none.weapon1, none.weapon2, none.weapon3], 'every slot dry: no key').toEqual([false, false, false])
+    expect(press({ ...dry, mags: [0, 0, 0], switchLock: 5 }).weapon2, 'not during the switch lock').toBe(false)
+    expect(press({ mag: 0, reserve: [20, 96, 36], mags: [0, 0, 0] }).weapon2, 'reserve left in hand: it reloads instead').toBe(false)
+  })
+})
+
+describe('the robot and the ammo crates (BL-132 rule 11)', () => {
+  const nav = buildNav(map())
+  const low = (over = {}) => player({ reserve: [22, 96, 36], ...over }) // a quarter of the Kestrel's 90 is 22.5
+  const crateAt = (id, pos) => ({ id, pos, dropTick: 1 })
+  const withCrates = (p, pickups, bots = []) => ({ player: p, bots, pickups })
+  const moving = (i, base = {}) => low({ pos: [Math.cos(0.5 * i), 0, Math.sin(0.5 * i)], ...base }) // never "stuck": the circle covers more than 0.4 m in 8 decisions
+  const toCrate = (p, c) => aimTo(p.pos, c.pos)
+  it('RESERVE equals GUNS[gun].reserve for every gun id (as MAG equals the magazine sizes)', () => {
+    expect(RESERVE).toEqual(Object.fromEntries(Object.entries(GUNS).map(([id, g]) => [id, g.reserve])))
+    expect(RESERVE.ak47).toBe(150) // BL-176: 90 before
+  })
+  it('walks to a crate within 15 m when the reserve of the gun in hand is at most a quarter of its starting reserve and no enemy is in view, and does not otherwise', () => {
+    const c = crateAt(1, [8, 0, 0])
+    const yawAt = (p, pickups = [c], bots = []) => decide(withCrates(p, pickups, bots), newMemory(1), nav).input.yaw
+    expect(yawAt(low())).toBeCloseTo(toCrate(low(), c), 5)
+    expect(yawAt(player({ reserve: [22.5, 96, 36] }))).toBeCloseTo(toCrate(low(), c), 5) // exactly a quarter
+    expect(yawAt(player({ reserve: [23, 96, 36] }))).not.toBeCloseTo(toCrate(low(), c), 3) // above a quarter
+    expect(yawAt(low(), [crateAt(2, [0, 0, 15.5])])).not.toBeCloseTo(aimTo([0, 0, 0], [0, 0, 15.5]), 3) // 15.5 m
+    expect(yawAt(low(), [crateAt(2, [15, 0, 0])])).toBeCloseTo(aimTo([0, 0, 0], [15, 0, 0]), 5) // 15 m
+    expect(yawAt(low(), [crateAt(2, [0, 12, 12])])).not.toBeCloseTo(aimTo([0, 0, 0], [0, 12, 12]), 3) // 17 m in 3D
+    expect(yawAt(low({ weapon: 'p10', slot: 2, reserve: [90, 96, 9] }))).toBeCloseTo(toCrate(low(), c), 5) // the gun in hand: a quarter of 36
+    expect(yawAt(low({ weapon: 'p10', slot: 2, reserve: [0, 0, 36] }))).not.toBeCloseTo(toCrate(low(), c), 3) // slot 2 full: its reserve counts, not slot 1's
+    const north = bot(2, [0, 0, -12])
+    expect(Math.abs(yawAt(low(), [c], [north]))).toBeLessThan(26 * (Math.PI / 180)) // an enemy in view: it fights, turning toward it
+  })
+  it('the nearest crate is the goal', () => {
+    const far = crateAt(1, [12, 0, 0])
+    const near = crateAt(2, [-5, 0, 0])
+    expect(decide(withCrates(low(), [far, near]), newMemory(1), nav).input.yaw).toBeCloseTo(toCrate(low(), near), 5)
+  })
+  it('the order is reload (magazine low, reserve above 0), then fight, then walk to a crate, then the waypoint walk', () => {
+    const c = crateAt(1, [8, 0, 0])
+    const a = decide(withCrates(low({ mag: 5 }), [c]), newMemory(1), nav).input
+    expect(a.buttons.reload).toBe(true)
+    expect(a.yaw).toBeCloseTo(toCrate(low(), c), 5) // the reload is pressed and the walk to the crate goes on
+    const b = decide(withCrates(low({ mag: 0 }), [c], [bot(2, [0, 0, -12])]), newMemory(1), nav).input
+    expect(b.buttons.reload).toBe(true)
+    expect(b.buttons.fire).toBe(false)
+    expect(b.yaw).not.toBeCloseTo(toCrate(low(), c), 3)
+    const mem = newMemory(1)
+    mem.skipCrates.push(1)
+    expect(decide(withCrates(low(), [c]), mem, nav).input.yaw).not.toBeCloseTo(toCrate(low(), c), 3) // given up: the waypoint walk
+  })
+  it('the 12 s counter is cumulative: 5 s of walking, an enemy in view for 3 s, then 7 s more of walking gives up the crate', () => {
+    const c = crateAt(1, [8, 0, 0])
+    const mem = newMemory(1)
+    let i = 0
+    const walk = (k) => {
+      for (let j = 0; j < k; j++) {
+        const p = moving(i++)
+        expect(decide(withCrates(p, [c]), mem, nav).input.yaw, `decision ${i}`).toBeCloseTo(toCrate(p, c), 5)
+      }
+    }
+    walk(50) // 5 s
+    for (let j = 0; j < 30; j++) decide(withCrates(moving(i++), [c], [bot(2, [0, 0, -12])]), mem, nav) // 3 s of fighting: not counted, not reset
+    expect(mem.crateTicks).toBe(50)
+    walk(70) // 7 s: 12 s in all
+    const p = moving(i++)
+    expect(decide(withCrates(p, [c]), mem, nav).input.yaw).not.toBeCloseTo(toCrate(p, c), 3)
+    expect(mem.skipCrates).toEqual([1])
+  })
+  it('gives up on a crate after 12 s of walking to it, or after its route fails twice, does not choose that crate again and goes on with its waypoint walk', () => {
+    const c = crateAt(1, [8, 0, 0])
+    const mem = newMemory(1)
+    for (let i = 0; i < 120; i++) decide(withCrates(moving(i), [c]), mem, nav)
+    expect(mem.skipCrates).toEqual([])
+    const p = moving(120)
+    expect(decide(withCrates(p, [c]), mem, nav).input.yaw).not.toBeCloseTo(toCrate(p, c), 3)
+    expect(mem.skipCrates).toEqual([1])
+    for (let i = 121; i < 130; i++) expect(decide(withCrates(moving(i), [c]), mem, nav).input.yaw).not.toBeCloseTo(toCrate(moving(i), c), 3)
+    // a player that never moves is stuck twice (decisions 8 and 24) and then gives up
+    const still = newMemory(2)
+    let last
+    for (let i = 0; i < 30; i++) last = decide(withCrates(low(), [c]), still, nav)
+    expect(still.crateStuck).toBe(2)
+    expect(still.skipCrates).toEqual([1])
+    expect(last.input.yaw).not.toBeCloseTo(toCrate(low(), c), 3)
+    // a different crate gets its own counter
+    const d = crateAt(2, [-8, 0, 0])
+    decide(withCrates(low(), [c, d]), still, nav)
+    expect(still.crateId).toBe(2)
+    expect(still.crateTicks).toBe(1)
+  })
+  it('without pickups in the view the robot behaves as before', () => {
+    expect(decide(view(low(), []), newMemory(1), nav).input.moveZ).toBe(1)
   })
 })

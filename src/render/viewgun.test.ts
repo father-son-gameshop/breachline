@@ -5,14 +5,16 @@ import { createState, equip } from '../sim/state'
 import { NEUTRAL_TOKENS, TEAM_TOKENS } from './actors'
 import { triangles } from './geo'
 import { glove } from './hands'
-import { GUN_LENGTH, GUN_TOKENS, type GunClass, gunClassOf, gunGeometry, silhouette, viewGunGeometry } from './guns'
+import { GUN_LENGTH, GUN_TOKENS, type GunClass, gunClassOf, gunGeometry, sightBoxOf, silhouette, viewGunGeometry } from './guns'
+import { supportRest } from './gunparts'
+import { gunRow, rackWindows, RELOAD, restPose, reloadPose, SUPPORT_S0 } from './reload'
 import { CAMO_TOKENS, MK } from './surface'
-import { createViewGun, VIEW_TOKENS } from './viewgun'
+import { createViewGun, shellHead, VIEW_TOKENS } from './viewgun'
 import { DEFAULT_SETTINGS, verticalFov } from '../settings'
 import { stubDetail } from '../testing/scenes'
 
-const CLASSES: GunClass[] = ['rifle', 'smg', 'shotgun', 'marksman', 'sniper', 'lmg', 'launcher', 'pistol']
-const GUN_OF: Record<GunClass, string> = { rifle: 'kestrel', smg: 'hornet', shotgun: 'breaker12', marksman: 'harrier', sniper: 'longwatch', lmg: 'gannet', launcher: 'petrel', pistol: 'p10' }
+const CLASSES: GunClass[] = ['rifle', 'smg', 'shotgun', 'marksman', 'sniper', 'lmg', 'launcher', 'pistol', 'stamped', 'heavypistol', 'boltsniper']
+const GUN_OF: Record<GunClass, string> = { rifle: 'kestrel', smg: 'hornet', shotgun: 'breaker12', marksman: 'harrier', sniper: 'longwatch', lmg: 'gannet', launcher: 'petrel', pistol: 'p10', stamped: 'ak47', heavypistol: 'deagle', boltsniper: 'awp' }
 
 /** The uniforms that the patch of `material` adds to the standard shader of three.js (the camo tones of the palette). */
 function patchedUniforms(material: THREE.MeshStandardMaterial): Record<string, { value: THREE.Color }> {
@@ -21,8 +23,8 @@ function patchedUniforms(material: THREE.MeshStandardMaterial): Record<string, {
   material.onBeforeCompile(shader as unknown as THREE.WebGLProgramParametersWithUniforms, {} as THREE.WebGLRenderer)
   return shader.uniforms
 }
-/** One gun id per class; the ten guns include the Petrel and the Hailstone, which bots never carry. */
-const TEN = ['kestrel', 'hornet', 'wren', 'breaker12', 'harrier', 'longwatch', 'gannet', 'hailstone', 'p10', 'petrel']
+/** One gun id per class; the eighteen guns include the Petrel and the Hailstone, which bots never carry. */
+const ALL_GUNS = ['kestrel', 'hornet', 'wren', 'breaker12', 'harrier', 'longwatch', 'gannet', 'hailstone', 'p10', 'petrel', 'ak47', 'glock18', 'deagle', 'awp', 'aug', 'p90', 'xm1014', 'm249']
 
 /** A view gun showing the class of `gun`, as the player's weapon. */
 function viewWith(gun: string) {
@@ -45,31 +47,255 @@ const tokenIndices = (g: THREE.BufferGeometry, hex: number): number[] => {
 const bbox = (g: THREE.BufferGeometry): THREE.Box3 => new THREE.Box3().setFromBufferAttribute(g.getAttribute('position') as THREE.BufferAttribute)
 
 describe('first-person gun per class (BL-100)', () => {
-  it('the first-person model is a group of exactly 3 meshes named gun, hands and spare', () => {
-    const { view } = viewWith('kestrel')
-    expect(view.object.isGroup).toBe(true)
-    const meshes: THREE.Mesh[] = []
-    view.object.traverse((o) => ((o as THREE.Mesh).isMesh ? meshes.push(o as THREE.Mesh) : 0))
-    expect(meshes.map((m) => m.name).sort()).toEqual(['gun', 'hands', 'spare'])
-    expect(meshes).toHaveLength(3)
+  it("each class's first-person model is a group of the named meshes of BL-155: 6 for the rifle, smg, marksman, stamped, boltsniper, sniper and heavypistol, 7 for the lmg, 5 for the pistol (gun, hands, support, mag, part), shotgun and launcher, each count between 5 and 7", () => {
+    const names: Record<GunClass, string[]> = {
+      rifle: ['gun', 'hands', 'spare', 'support', 'mag', 'part'], smg: ['gun', 'hands', 'spare', 'support', 'mag', 'part'], marksman: ['gun', 'hands', 'spare', 'support', 'mag', 'part'],
+      stamped: ['gun', 'hands', 'spare', 'support', 'mag', 'part'], boltsniper: ['gun', 'hands', 'spare', 'support', 'mag', 'part'], sniper: ['gun', 'hands', 'spare', 'support', 'mag', 'part'],
+      lmg: ['gun', 'hands', 'spare', 'support', 'mag', 'part', 'part2'], pistol: ['gun', 'hands', 'support', 'mag', 'part'], heavypistol: ['gun', 'hands', 'spare', 'support', 'mag', 'part'],
+      shotgun: ['gun', 'hands', 'spare', 'support', 'mag'], launcher: ['gun', 'hands', 'spare', 'support', 'mag'],
+    }
+    let n = 0
+    for (const cls of CLASSES) {
+      const { view } = viewWith(GUN_OF[cls])
+      expect(view.object.isGroup).toBe(true)
+      const meshes: THREE.Mesh[] = []
+      view.object.traverse((o) => ((o as THREE.Mesh).isMesh ? meshes.push(o as THREE.Mesh) : 0))
+      expect(meshes.map((m) => m.name).sort(), cls).toEqual([...names[cls]].sort())
+      expect(meshes.length, cls).toBeGreaterThanOrEqual(5)
+      expect(meshes.length, cls).toBeLessThanOrEqual(7)
+      n++
+    }
+    expect(n).toBe(11)
+    // a class change takes the movers it lacks out of the group again
+    const { state, view } = viewWith('gannet')
+    equip(state.player, 'p10', 'p10')
+    view.update(state)
+    expect(view.object.children.map((o) => o.name).sort()).toEqual(['gun', 'hands', 'mag', 'part', 'support'])
   })
 
-  it("for each of the 8 classes the group's triangles total at most 9,000, gun 900 to 3,800, hands 2,000 to 3,000, spare 100 to 1,400", () => {
-    // reached through the ten guns, the Petrel and the Hailstone included
+  it("for each of the 11 classes the group's triangles total at most 9,000 and at most the baseline plus 130, gun 900 to 3,800, spare 100 to 1,400, hands plus support 2,000 to 3,000, no mesh empty; for the pistol and the heavypistol the gun and spare floors are read on gun + part + spare (1,022 and 1,152, pinned); the heavypistol's gun + part + spare is 1,152 (within 5), the boltsniper's gun 904 (within 10, at least 900) (BL-155)", () => {
+    const baseline: Record<GunClass, number> = { rifle: 7560, smg: 5274, shotgun: 4786, marksman: 5906, sniper: 5488, lmg: 5510, launcher: 4004, pistol: 3702, stamped: 4388, heavypistol: 3892, boltsniper: 4864 }
     const seen = new Set<GunClass>()
-    for (const id of TEN) {
-      const { view } = viewWith(id)
-      const [g, h, s] = ['gun', 'hands', 'spare'].map((n) => triangles(mesh(view, n).geometry))
-      expect(g, `${id} gun`).toBeGreaterThanOrEqual(900)
-      expect(g, `${id} gun`).toBeLessThanOrEqual(3800)
-      expect(h, `${id} hands`).toBeGreaterThanOrEqual(2000)
-      expect(h, `${id} hands`).toBeLessThanOrEqual(3000)
-      expect(s, `${id} spare`).toBeGreaterThanOrEqual(100)
-      expect(s, `${id} spare`).toBeLessThanOrEqual(1400)
-      expect(g! + h! + s!, id).toBeLessThanOrEqual(9000)
-      seen.add(gunClassOf(id))
+    for (const id of ALL_GUNS) {
+      const cls = gunClassOf(id)
+      const g = viewGunGeometry(cls)
+      const t = (x: THREE.BufferGeometry | null): number => (x ? triangles(x) : 0)
+      const [gun, hands, support, spare] = [t(g.gun), t(g.hands), t(g.support), t(g.spare)]
+      const slide = cls === 'pistol' || cls === 'heavypistol' // the slide mover took its triangles out of gun and spare: the floors are read on the three together
+      const [gunF, spareF] = slide ? [gun + t(g.part) + spare, gun + t(g.part) + spare] : [gun, spare]
+      expect(gunF, `${id} gun`).toBeGreaterThanOrEqual(900)
+      expect(gun, `${id} gun`).toBeLessThanOrEqual(3800)
+      expect(hands + support, `${id} hands plus support`).toBeGreaterThanOrEqual(2000)
+      expect(hands + support, `${id} hands plus support`).toBeLessThanOrEqual(3000)
+      expect(spareF, `${id} spare`).toBeGreaterThanOrEqual(100)
+      expect(spare, `${id} spare`).toBeLessThanOrEqual(1400)
+      for (const m of [g.hands, g.support, g.mag, g.part, g.part2, g.gun, g.spare]) if (m) expect(t(m), id).toBeGreaterThan(0)
+      const total = gun + spare + hands + support + t(g.mag) + t(g.part) + t(g.part2)
+      expect(total, id).toBeLessThanOrEqual(9000)
+      expect(total, id).toBeLessThanOrEqual(baseline[cls] + 130)
+      seen.add(cls)
     }
     expect([...seen].sort()).toEqual([...CLASSES].sort())
+    const sum = (c: GunClass): number => triangles(viewGunGeometry(c).gun) + triangles(viewGunGeometry(c).part!) + (viewGunGeometry(c).spare ? triangles(viewGunGeometry(c).spare!) : 0)
+    expect(Math.abs(sum('heavypistol') - 1152)).toBeLessThanOrEqual(5)
+    expect(Math.abs(triangles(viewGunGeometry('boltsniper').gun) - 904)).toBeLessThanOrEqual(10)
+    expect(triangles(viewGunGeometry('boltsniper').gun)).toBeGreaterThanOrEqual(900)
+    expect(sum('pistol')).toBe(1022)
+    expect(viewGunGeometry('pistol').spare).toBeNull()
+  })
+
+  it('the movers and the hands share the existing materials: gun, spare, mag, part and part2 one MeshStandardMaterial, hands and support one other; no new material exists', () => {
+    for (const cls of CLASSES) {
+      const { view } = viewWith(GUN_OF[cls])
+      const mat = (n: string): unknown => (view.object.getObjectByName(n) as THREE.Mesh | undefined)?.material
+      for (const n of ['spare', 'mag', 'part', 'part2']) if (view.object.getObjectByName(n)) expect(mat(n), `${cls} ${n}`).toBe(mat('gun'))
+      expect(mat('support'), cls).toBe(mat('hands'))
+      expect(mat('hands'), cls).not.toBe(mat('gun'))
+    }
+  })
+
+  it('the support glove sits in the support mesh and the grip glove in hands: two non-empty glove clusters over the two meshes (x below 0 and above 0), each within 0.10 m of the gun or spare bounding box', () => {
+    for (const cls of CLASSES) {
+      const g = viewGunGeometry(cls)
+      const boxes = [bbox(g.gun), ...(g.spare ? [bbox(g.spare)] : []), ...(g.part ? [bbox(g.part)] : [])]
+      for (const [mesh_, sign] of [[g.hands, 1], [g.support, -1]] as const) {
+        const p = mesh_.getAttribute('position')
+        const glove = tokenIndices(mesh_, VIEW_TOKENS.glove)
+        expect(glove.length, `${cls} ${sign > 0 ? 'hands' : 'support'} glove`).toBeGreaterThan(0)
+        expect(Math.sign(glove.reduce((a, i) => a + p.getX(i), 0) / glove.length), `${cls} ${sign > 0 ? 'hands' : 'support'} glove cluster side`).toBe(sign)
+        for (const i of glove) {
+          const v = new THREE.Vector3().fromBufferAttribute(p, i)
+          expect(Math.min(...boxes.map((b) => b.distanceToPoint(v))), `${cls} glove vertex ${i}`).toBeLessThanOrEqual(0.1)
+        }
+      }
+    }
+  })
+
+  it('every vertex of every mesh of the group (gun, hands, spare, support, mag, part, part2) has the attributes mk and bao, and the lmg part mesh holds the cover plate, the rail strip and the comb (its top at y 0.058) while its spare mesh holds none of them', () => {
+    let n = 0
+    for (const cls of CLASSES) {
+      const g = viewGunGeometry(cls)
+      for (const [name, geo] of Object.entries(g) as [string, THREE.BufferGeometry | null][]) {
+        if (!geo) continue
+        for (const attr of ['mk', 'bao']) expect(geo.getAttribute(attr).count, `${cls} ${name} ${attr}`).toBe(geo.getAttribute('position').count)
+        n++
+      }
+    }
+    expect(n).toBe(7 * 6 + 7 + 3 * 5) // seven classes of 6 meshes (the heavypistol's too), the lmg's 7, the pistol's 5 (no spare), the shotgun's and the launcher's 5
+    const lmg = viewGunGeometry('lmg')
+    expect(bbox(lmg.part!).max.y).toBeCloseTo(0.058, 4)
+    expect(bbox(lmg.spare!).max.y, 'the carry handle is still in spare').toBeGreaterThan(0.09)
+    // the plate, the rail strip and the comb are at x within 0.026 and z -0.2 to -0.33; no vertex of spare lies there at y 0.04 to 0.06
+    const sp = sample(lmg.spare!)
+    expect(sp.filter((v) => v.y > 0.04 && v.y < 0.06 && Math.abs(v.x) <= 0.026 && v.z <= -0.2 && v.z >= -0.33)).toHaveLength(0)
+  })
+
+  it('mover contents (BL-155): per class, each first-person mesh (gun, spare, mag, part, part2) holds exactly the pinned triangles inside the pinned bounding box (x0, y0, z0, x1, y1, z1), so a part of the gun that sits under a mover tag by mistake (the smg trigger guard, the AK-47 grip cap) fails', () => {
+    // triangles and box of the model frame, measured at the build of the fix (the totals per class equal the baseline of BL-155)
+    const MESHES: Record<GunClass, Record<string, [number, number[]]>> = {
+  rifle: {
+    gun: [3212, [-0.0345, -0.158, -0.7, 0.0345, 0.0505, 0.0025]],
+    spare: [1288, [-0.0275, 0.0295, -0.634, 0.0345, 0.104, -0.19]],
+    mag: [252, [-0.014, -0.2195, -0.3952, 0.014, -0.0591, -0.32]],
+    part: [160, [-0.036, 0.0408, -0.2245, 0.036, 0.065, -0.1995]], // Amended 2026-12-20 (rack readability, 5b): the handle is a T-bar on the top, behind the optic (it was a side plate on the right: 128)
+  },
+  smg: {
+    gun: [1506, [-0.0265, -0.109, -0.45, 0.03, 0.036, 0]],
+    spare: [704, [-0.0178, 0.034, -0.285, 0.0178, 0.079, -0.035]],
+    mag: [288, [-0.0148, -0.1733, -0.1827, 0.0148, -0.0298, -0.135]],
+    part: [160, [-0.0335, 0.0465, -0.1465, 0.0335, 0.0645, -0.1235]], // T-bar behind the optic (it was 96)
+  },
+  shotgun: {
+    gun: [1790, [-0.0268, -0.085, -0.72, 0.031, 0.046, 0]],
+    spare: [316, [-0.01, 0.029, -0.712, 0.01, 0.05, -0.24]],
+    mag: [48, [-0.0095, -0.0095, -0.025, 0.0095, 0.0095, 0.025]],
+  },
+  marksman: {
+    gun: [1846, [-0.0448, -0.1159, -0.72, 0.0448, 0.062, 0]],
+    spare: [1116, [-0.0247, 0.0336, -0.57, 0.042, 0.1005, -0.138]],
+    mag: [252, [-0.0148, -0.1578, -0.3349, 0.0148, -0.0371, -0.2702]],
+    part: [108, [-0.0335, 0.058, -0.0865, 0.0335, 0.0726, -0.0635]], // T-bar behind the scope, on the cheek rest (it was 12)
+  },
+  sniper: {
+    gun: [1464, [-0.022, -0.12, -0.72, 0.022, 0.064, 0]],
+    spare: [1140, [-0.039, 0.0316, -0.361, 0.0515, 0.122, -0.098]],
+    mag: [60, [-0.006, -0.021, -0.0384, 0.006, 0.021, 0.0384]],
+    part: [204, [0.0158, -0.0015, -0.259, 0.0835, 0.0175, -0.241]],
+  },
+  lmg: {
+    gun: [2006, [-0.056, -0.1259, -0.72, 0.056, 0.052, 0]],
+    spare: [132, [-0.014, 0.04, -0.63, 0.014, 0.1, -0.4]],
+    mag: [432, [-0.052, -0.147, -0.345, 0.0585, -0.04, -0.255]],
+    part: [164, [-0.026, 0.04, -0.33, 0.026, 0.058, -0.2]],
+    part2: [160, [-0.0365, 0.04, -0.1535, 0.0365, 0.067, -0.1305]], // T-bar behind the cover (it was 96)
+  },
+  launcher: {
+    gun: [1216, [-0.082, -0.1657, -0.7, 0.082, 0.082, 0]],
+    spare: [108, [-0.012, 0.0585, -0.59, 0.012, 0.1085, -0.2]],
+    mag: [120, [-0.085, -0.085, -0.14, 0.085, 0.085, 0]],
+  },
+  pistol: {
+    gun: [670, [-0.0175, -0.135, -0.18, 0.0175, 0.026, -0.01]],
+    mag: [24, [-0.012, -0.125, -0.056, 0.012, -0.034, -0.026]],
+    part: [352, [-0.0158, -0.012, -0.16, 0.0158, 0.0415, 0]],
+  },
+  stamped: {
+    gun: [1412, [-0.0185, -0.1042, -0.7, 0.0185, 0.0326, 0]],
+    spare: [108, [-0.007, -0.0072, -0.6801, 0.007, 0.0414, -0.3643]],
+    mag: [136, [-0.0145, -0.1511, -0.4152, 0.0145, -0.0159, -0.3102]],
+    part: [72, [-0.045, 0.0294, -0.2885, 0.045, 0.0334, -0.2465]], // a flat plate on the dust cover (it was 52)
+  },
+  heavypistol: {
+    gun: [768, [-0.0176, -0.105, -0.26, 0.0175, 0.0124, 0]],
+    spare: [96, [-0.008, 0.009, -0.248, 0.008, 0.0132, -0.1112]],
+    mag: [72, [-0.013, -0.1313, -0.0867, 0.013, -0.0528, -0.0065]],
+    part: [288, [-0.0152, -0.0143, -0.1113, 0.0152, 0.0169, -0.0303]],
+  },
+  boltsniper: {
+    gun: [904, [-0.0207, -0.0999, -0.72, 0.0207, 0.0105, -0.0003]],
+    spare: [944, [-0.0215, 0.001, -0.4665, 0.0215, 0.0765, -0.1812]],
+    mag: [84, [-0.0135, -0.0743, -0.3208, 0.0135, -0.0013, -0.2552]],
+    part: [264, [0.0127, -0.0193, -0.2279, 0.0693, 0.0065, -0.1907]],
+  },
+    }
+    const present = (g: ReturnType<typeof viewGunGeometry>): string[] => (['gun', 'spare', 'mag', 'part', 'part2'] as const).filter((n) => g[n])
+    for (const cls of CLASSES) {
+      const g = viewGunGeometry(cls)
+      expect(present(g), cls).toEqual(Object.keys(MESHES[cls]))
+      for (const name of present(g)) {
+        const geo = g[name as 'gun']!
+        const [tri, box] = MESHES[cls][name]!
+        expect(triangles(geo), `${cls} ${name} triangles`).toBe(tri)
+        const b = bbox(geo)
+        ;[b.min.x, b.min.y, b.min.z, b.max.x, b.max.y, b.max.z].forEach((v, i) => expect(v, `${cls} ${name} box ${i}`).toBeCloseTo(box[i]!, 4))
+      }
+    }
+  })
+
+  it("the P-10's barrel body stays in `gun` from the slide's front at the rear stop (z -0.10) to the tip (z -0.18), so the slide that goes back 0.06 m shows a barrel and not a hole above the frame (BL-155, review round 1)", () => {
+    const { view } = viewWith('p10')
+    const pos = mesh(view, 'gun').geometry.getAttribute('position')
+    const ring = (z: number): boolean => Array.from({ length: pos.count }, (_, i) => i).some((i) => Math.abs(pos.getX(i)) < 1e-4 && Math.abs(pos.getY(i) - 0.0075) < 1e-4 && Math.abs(pos.getZ(i) - z) < 1e-4)
+    expect(ring(-0.1), 'the barrel top at z -0.10').toBe(true)
+    expect(ring(-0.18), 'the barrel top at the tip').toBe(true)
+  })
+
+  it("the heavypistol (BL-130): its first-person offset is the pistol's (-0.06, 0.10, -0.10) with scale 1, the gun mesh has 900 to 2,200 triangles and the spare mesh (rear sight, front sight, rail) 100 to 400, the sight point follows the rear sight (y +0.0169 within 0.003), and the glove tokens and mk and bao are present on every vertex", () => {
+    expect(restPos('heavypistol')).toEqual(restPos('pistol'))
+    expect(restScale('heavypistol')).toBe(1)
+    const { view } = viewWith('deagle')
+    const g = triangles(mesh(view, 'gun').geometry) + triangles(mesh(view, 'part').geometry) + triangles(mesh(view, 'spare').geometry) // the slide mover took triangles out of gun and spare (BL-155): the floor is read on the three together
+    const sp = triangles(mesh(view, 'spare').geometry)
+    expect(g).toBeGreaterThanOrEqual(900)
+    expect(g).toBeLessThanOrEqual(2200)
+    expect(sp).toBeGreaterThan(0)
+    expect(sp).toBeLessThanOrEqual(400)
+    expect(Math.abs(sightOf('heavypistol')[1] - 0.0169)).toBeLessThanOrEqual(0.003) // the sight point is that of the box kept from before the split (RR3)
+    // literal pins, read from the old sight box of commit b716e09 (the box of the pre-split `spare` triangles: the pistol x +-0.006, y 0.012 to 0.0415, z -0.16 to 0; the Deagle x +-0.008, y 0.009 to 0.01685, z -0.248 to -0.048), not from the code under test
+    const pin = (cls: 'pistol' | 'heavypistol', y: number, z: number): void => {
+      const s = sightOf(cls)
+      expect(Math.abs(s[0]), `${cls} sight x`).toBeLessThanOrEqual(0.001)
+      expect(Math.abs(s[1] - y), `${cls} sight y`).toBeLessThanOrEqual(0.001)
+      expect(Math.abs(s[2] - z), `${cls} sight z`).toBeLessThanOrEqual(0.001)
+    }
+    pin('pistol', 0.0415, -0.08)
+    pin('heavypistol', 0.01685, -0.14799)
+    // `sightBoxOf` hands out a copy: a caller that moves the box does not move the cached one
+    const bx = sightBoxOf('pistol')
+    bx.translate(new THREE.Vector3(1, 1, 1))
+    expect(sightBoxOf('pistol').max.y).toBeCloseTo(0.0415, 4)
+    for (const n of ['gun', 'spare', 'hands']) {
+      const geo = mesh(view, n).geometry
+      expect(geo.getAttribute('mk').count, `${n} mk`).toBe(geo.getAttribute('position').count)
+      expect(geo.getAttribute('bao').count, `${n} bao`).toBe(geo.getAttribute('position').count)
+    }
+  })
+
+  it("the boltsniper (BL-131): its first-person offset is the sniper's (0.06, 0.10, -0.10) with scale 1, the gun mesh has 900 to 3,200 triangles and the spare mesh 700 to 1,400, the scope, the rail and the turrets are in the spare mesh and not in the gun mesh, the sight point is the top of spare (y +0.0765 within 0.005), and mk and bao are on every vertex", () => {
+    expect(restPos('boltsniper')).toEqual(restPos('sniper'))
+    expect(restScale('boltsniper')).toBe(1)
+    const { view } = viewWith('awp')
+    const gun = mesh(view, 'gun').geometry
+    const spare = mesh(view, 'spare').geometry
+    expect(gunClassOf('awp')).toBe('boltsniper')
+    expect(gun).toBe(viewGunGeometry('boltsniper').gun)
+    expect(triangles(gun)).toBeGreaterThanOrEqual(900) // the bolt and the magazine moved out (BL-155): 904
+    expect(triangles(gun)).toBeLessThanOrEqual(3200)
+    expect(triangles(spare)).toBeGreaterThanOrEqual(700)
+    expect(triangles(spare)).toBeLessThanOrEqual(1400)
+    const kinds = (g: THREE.BufferGeometry): Set<number> => new Set(Array.from({ length: g.getAttribute('mk').count }, (_, i) => g.getAttribute('mk').getX(i)))
+    expect(kinds(spare).has(MK.lens), 'scope lenses in spare').toBe(true)
+    expect(kinds(spare).has(MK.rail), 'rail in spare').toBe(true)
+    expect(kinds(gun).has(MK.lens), 'no lens in gun').toBe(false)
+    expect(kinds(gun).has(MK.rail), 'no rail in gun').toBe(false)
+    expect(bbox(gun).max.y, 'nothing of the scope in gun').toBeLessThanOrEqual(0.0105)
+    expect(Math.abs(bbox(spare).max.y - 0.0765)).toBeLessThanOrEqual(0.005)
+    expect(Math.abs(sightOf('boltsniper')[1] - 0.0765)).toBeLessThanOrEqual(0.005)
+    for (const n of ['gun', 'spare', 'hands']) {
+      const geo = mesh(view, n).geometry
+      expect(geo.getAttribute('mk').count, `${n} mk`).toBe(geo.getAttribute('position').count)
+      expect(geo.getAttribute('bao').count, `${n} bao`).toBe(geo.getAttribute('position').count)
+    }
   })
 
   it("the model follows the player's weapon: after a weapon switch the gun mesh's geometry is the one of the new class, and two guns of the same class (Hornet and Wren; Gannet and Hailstone) have the same geometry object", () => {
@@ -94,8 +320,12 @@ describe('first-person gun per class (BL-100)', () => {
     expect(mesh(view, 'gun').geometry).toBe(viewGunGeometry('rifle').gun)
   })
 
-  it('the 8 first-person classes can be told apart by outline', () => {
-    const sil = (c: GunClass) => silhouette([viewGunGeometry(c).gun, viewGunGeometry(c).spare], 'side', 0.01)
+  it('the 11 first-person classes can be told apart by outline', () => {
+    // the gun at rest: its body, its top and the movers that are drawn at rest (the clip, the rocket and the shell wait out of the picture)
+    const sil = (c: GunClass) => {
+      const g = viewGunGeometry(c)
+      return silhouette([g.gun, ...(g.spare ? [g.spare] : []), ...(['sniper', 'launcher', 'shotgun'].includes(c) ? [] : [g.mag]), ...(g.part ? [g.part] : []), ...(g.part2 ? [g.part2] : [])], 'side', 0.01)
+    }
     for (let i = 0; i < CLASSES.length; i++) {
       for (let j = i + 1; j < CLASSES.length; j++) {
         const [a, b] = [sil(CLASSES[i]!), sil(CLASSES[j]!)]
@@ -107,61 +337,74 @@ describe('first-person gun per class (BL-100)', () => {
     }
   })
 
-  it("the hands mesh is gloved and camo-sleeved: per class, hands has VIEW_TOKENS.glove vertices in two non-empty clusters (x below 0 and above 0 in model space), each within 0.10 m of the gun or spare bounding box, every non-glove hands vertex has the kind camo, and no hands vertex has the team token or is nearer than 0.10 m to the camera; the hands material's camo uniforms equal CAMO_TOKENS.A", () => {
+  it("the hands and support meshes are gloved and camo-sleeved: per class, together they have VIEW_TOKENS.glove vertices in two non-empty clusters (hands x above 0, support x below 0), every non-glove vertex has the kind camo, fabric, poly or web, no vertex has the team token or is nearer than 0.10 m to the camera, and each material's camo uniforms equal CAMO_TOKENS.A (BL-100, BL-155)", () => {
     for (const cls of CLASSES) {
-      const { gun, spare, hands } = viewGunGeometry(cls)
-      const p = hands.getAttribute('position')
-      const kinds = hands.getAttribute('mk')
-      const glove = tokenIndices(hands, VIEW_TOKENS.glove)
-      const left = glove.filter((i) => p.getX(i) < 0)
-      const right = glove.filter((i) => p.getX(i) > 0)
-      expect(left.length, `${cls} left glove`).toBeGreaterThan(0)
-      expect(right.length, `${cls} right glove`).toBeGreaterThan(0)
-      const boxes = [bbox(gun), bbox(spare)]
-      for (const i of glove) {
-        const v = new THREE.Vector3().fromBufferAttribute(p, i)
-        expect(Math.min(...boxes.map((b) => b.distanceToPoint(v))), `${cls} glove vertex ${i}`).toBeLessThanOrEqual(0.1)
-      }
-      // every hands vertex is exactly one of (BL-100, round 3): a glove vertex (the glove token, kind leather), a sleeve vertex (white, kind camo), an elastic cuff
-      // band vertex (GUN_TOKENS.dark, kind fabric), or a dark glove part: the knuckle plate and its ridges (NEUTRAL_TOKENS.black, kind poly) and the strap and tab (black, kind web);
-      // the sleeves, the only camo-kind parts, are all of the other vertices; never a team token
-      const glovesSet = new Set(glove)
-      const team = TEAM_TOKENS.A
-      expect(tokenIndices(hands, team).length, `${cls} hands vertices with the Meridian team token`).toBe(0)
-      expect(tokenIndices(hands, TEAM_TOKENS.B).length, `${cls} hands vertices with the Ashfall team token`).toBe(0)
-      const white = new Set(tokenIndices(hands, 0xffffff))
-      const cuff = new Set(tokenIndices(hands, GUN_TOKENS.dark))
-      const black = new Set(tokenIndices(hands, NEUTRAL_TOKENS.black))
+      const g = viewGunGeometry(cls)
       let sleeve = 0
-      for (let i = 0; i < p.count; i++) {
-        const k = kinds.getX(i)
-        const roles = [glovesSet.has(i) && k === MK.leather, white.has(i) && k === MK.camo, cuff.has(i) && k === MK.fabric, black.has(i) && (k === MK.poly || k === MK.web)]
-        expect(roles.filter(Boolean).length, `${cls} hands vertex ${i} is exactly one of glove, sleeve, cuff band, dark glove part`).toBe(1)
-        if (k === MK.camo) sleeve++
+      for (const [name, geo, sign] of [['hands', g.hands, 1], ['support', g.support, -1]] as const) {
+        const p = geo.getAttribute('position')
+        const kinds = geo.getAttribute('mk')
+        const glove = tokenIndices(geo, VIEW_TOKENS.glove)
+        expect(glove.length, `${cls} ${name} glove`).toBeGreaterThan(0)
+        expect(Math.sign(glove.reduce((a, i) => a + p.getX(i), 0) / glove.length), `${cls} ${name} glove cluster side`).toBe(sign)
+        // every vertex is exactly one of: a glove vertex (the glove token, kind leather), a sleeve vertex (white, kind camo), an elastic cuff band vertex (GUN_TOKENS.dark, kind fabric),
+        // or a dark glove part: the knuckle plate and its ridges (NEUTRAL_TOKENS.black, kind poly) and the strap and tab (black, kind web); never a team token
+        const glovesSet = new Set(glove)
+        expect(tokenIndices(geo, TEAM_TOKENS.A).length, `${cls} ${name} Meridian team token`).toBe(0)
+        expect(tokenIndices(geo, TEAM_TOKENS.B).length, `${cls} ${name} Ashfall team token`).toBe(0)
+        const white = new Set(tokenIndices(geo, 0xffffff))
+        const cuff = new Set(tokenIndices(geo, GUN_TOKENS.dark))
+        const black = new Set(tokenIndices(geo, NEUTRAL_TOKENS.black))
+        for (let i = 0; i < p.count; i++) {
+          const k = kinds.getX(i)
+          const roles = [glovesSet.has(i) && k === MK.leather, white.has(i) && k === MK.camo, cuff.has(i) && k === MK.fabric, black.has(i) && (k === MK.poly || k === MK.web)]
+          expect(roles.filter(Boolean).length, `${cls} ${name} vertex ${i} is exactly one of glove, sleeve, cuff band, dark glove part`).toBe(1)
+          if (k === MK.camo) sleeve++
+        }
+        // camera distance: the group's own matrix places the model in camera space
+        const { view } = viewWith(GUN_OF[cls])
+        view.object.updateMatrix()
+        for (const v of sample(geo)) expect(v.applyMatrix4(view.object.matrix).length(), `${cls} ${name}`).toBeGreaterThanOrEqual(0.1)
+        const uniforms = patchedUniforms(mesh(view, name).material as THREE.MeshStandardMaterial)
+        for (let i = 0; i < 4; i++) expect(uniforms[`camo${i}`]!.value.equals(new THREE.Color(CAMO_TOKENS.A[i]!)), `${cls} ${name} camo${i}`).toBe(true)
       }
       expect(sleeve, `${cls} sleeve vertices`).toBeGreaterThan(200)
-      // camera distance: the group's own matrix places the model in camera space
-      const { view } = viewWith(GUN_OF[cls])
-      view.object.updateMatrix()
-      for (const v of sample(hands)) expect(v.applyMatrix4(view.object.matrix).length(), cls).toBeGreaterThanOrEqual(0.1)
-      // the material patch carries the Meridian palette of the player (team A)
-      const uniforms = patchedUniforms(mesh(view, 'hands').material as THREE.MeshStandardMaterial)
-      for (let i = 0; i < 4; i++) expect(uniforms[`camo${i}`]!.value.equals(new THREE.Color(CAMO_TOKENS.A[i]!)), `${cls} camo${i}`).toBe(true)
     }
   })
 
-  it('every vertex of the group is at least 0.10 m in front of the camera (z at most -0.10 in camera space) and at most 1.2 m from it, for every class', () => {
-    for (const id of ['kestrel', 'hornet', 'breaker12', 'harrier', 'longwatch', 'gannet', 'petrel', 'p10']) {
-      const { view } = viewWith(id)
+  it('every vertex of the group is at least 0.10 m in front of the camera (z at most -0.10 in camera space) and at most 1.2 m from it, for every class and every mesh drawn at rest (the movers mag, part and part2 included, at their rest pose)', () => {
+    let meshes = 0
+    for (const cls of CLASSES) {
+      const { view } = viewWith(GUN_OF[cls])
       view.object.updateMatrix()
-      for (const n of ['gun', 'hands', 'spare']) {
-        for (const v of sample(mesh(view, n).geometry)) {
-          const c = v.applyMatrix4(view.object.matrix)
-          expect(c.z, `${id} ${n}`).toBeLessThanOrEqual(-0.1)
-          expect(c.length(), `${id} ${n}`).toBeLessThanOrEqual(1.2)
+      for (const n of ['gun', 'hands', 'spare', 'support', 'mag', 'part', 'part2']) {
+        const m = view.object.getObjectByName(n) as THREE.Mesh | undefined
+        if (!m || !m.visible) continue // a mover that is hidden at rest (the clip, the rocket, the shell) is not drawn
+        m.updateMatrix()
+        const world = view.object.matrix.clone().multiply(m.matrix)
+        for (const v of sample(m.geometry)) {
+          const c = v.applyMatrix4(world)
+          expect(c.z, `${cls} ${n}`).toBeLessThanOrEqual(-0.1)
+          expect(c.length(), `${cls} ${n}`).toBeLessThanOrEqual(1.2)
         }
+        meshes++
       }
     }
+    expect(meshes).toBe(61) // gun, hands and support of every class, the spare of 10 (not the pistol), the magazine of 8 classes, the part of 9 and the lmg's part2
+  })
+
+  it('draw calls at rest per class (BL-155, review B2 S11): the meshes drawn are 6 for the rifle, smg, marksman, stamped, boltsniper and heavypistol, 7 for the lmg, 5 for the Longwatch and the pistol, and 4 for the shotgun and the launcher (their shell and rocket are hidden, so are not drawn), never above 7', () => {
+    const want: Record<GunClass, number> = { rifle: 6, smg: 6, marksman: 6, stamped: 6, boltsniper: 6, lmg: 7, sniper: 5, pistol: 5, heavypistol: 6, shotgun: 4, launcher: 4 }
+    let n = 0
+    for (const cls of CLASSES) {
+      const { view } = viewWith(GUN_OF[cls])
+      let drawn = 0
+      view.object.traverseVisible((o) => ((o as THREE.Mesh).isMesh ? drawn++ : 0))
+      expect(drawn, cls).toBe(want[cls])
+      expect(drawn, cls).toBeLessThanOrEqual(7)
+      n++
+    }
+    expect(n).toBe(11)
   })
 
   it('every first-person gun lies inside the view on a 3.9:1 window', () => {
@@ -184,7 +427,8 @@ describe('first-person gun per class (BL-100)', () => {
   it("each class's first-person length is not more than 0.10 m longer than the third-person length of that class", () => {
     for (const c of CLASSES) {
       const g = viewGunGeometry(c)
-      const fp = new THREE.Box3().union(bbox(g.gun)).union(bbox(g.spare))
+      const fp = new THREE.Box3().union(bbox(g.gun))
+      for (const m of [g.spare, g.part]) if (m) fp.union(bbox(m))
       gunGeometry(c).computeBoundingBox()
       const third = -gunGeometry(c).boundingBox!.min.z
       expect(-fp.min.z, c).toBeLessThanOrEqual(third + 0.1)
@@ -195,7 +439,7 @@ describe('first-person gun per class (BL-100)', () => {
   it("every class's first-person offset is within 0.10 m and 0.05 rad", () => {
     const BASE = [0.18, -0.2, -0.2]
     for (const c of CLASSES) {
-      const { view } = viewWith({ rifle: 'kestrel', smg: 'hornet', shotgun: 'breaker12', marksman: 'harrier', sniper: 'longwatch', lmg: 'gannet', launcher: 'petrel', pistol: 'p10' }[c])
+      const { view } = viewWith({ rifle: 'kestrel', smg: 'hornet', shotgun: 'breaker12', marksman: 'harrier', sniper: 'longwatch', lmg: 'gannet', launcher: 'petrel', pistol: 'p10', stamped: 'ak47', heavypistol: 'deagle', boltsniper: 'awp' }[c])
       const p = view.object.position.toArray()
       for (let i = 0; i < 3; i++) expect(Math.abs(p[i]! - BASE[i]!), `${c} axis ${i}`).toBeLessThanOrEqual(0.1 + 1e-9)
       expect(Math.abs(view.object.rotation.x - 0.04), c).toBeLessThanOrEqual(0.05)
@@ -232,7 +476,7 @@ describe('first-person gun per class (BL-100)', () => {
   })
 
   it('the first-person stock of the rifle-like classes is polymer and slim, and the right glove is seen: for the rifle, smg, marksman, sniper, lmg and shotgun every vertex of the gun mesh in the stock zone (model z at least -0.05 for the smg, at least -0.14 for the others) carries a polymer or fabric token (GUN_TOKENS.dark, GUN_TOKENS.buttPad, GUN_TOKENS.cheekPad, GUN_TOKENS.black) or is a metal-kind vertex of GUN_TOKENS.body (the rifle\'s sling stud), never GUN_TOKENS.tube, and lies within |x| 0.026 (0.05 m wide plus 0.001 m float margin), and for every class except the launcher at least 24 of the VIEW_TOKENS.glove vertices of hands with x above 0 are inside the 16:9 view and not hidden by the gun or spare mesh (a ray from the camera to the vertex meets neither mesh nearer than the vertex less 0.004 m)', () => {
-    const stockEnd: Partial<Record<GunClass, number>> = { rifle: -0.14, smg: -0.05, shotgun: -0.14, marksman: -0.14, sniper: -0.14, lmg: -0.14 }
+    const stockEnd: Partial<Record<GunClass, number>> = { rifle: -0.14, smg: -0.05, shotgun: -0.14, marksman: -0.14, sniper: -0.14, lmg: -0.14, boltsniper: -0.14 }
     const camera = new THREE.PerspectiveCamera(verticalFov(DEFAULT_SETTINGS.fov, 16 / 9), 16 / 9, 0.05, 2000)
     const ray = new THREE.Raycaster()
     for (const cls of CLASSES) {
@@ -262,7 +506,7 @@ describe('first-person gun per class (BL-100)', () => {
       if (cls === 'launcher') continue
       const h = mesh(view, 'hands').geometry.getAttribute('position')
       const glove = new Set(tokenIndices(mesh(view, 'hands').geometry, VIEW_TOKENS.glove))
-      const blockers = [mesh(view, 'gun'), mesh(view, 'spare')]
+      const blockers = ['gun', 'spare', ...(cls === 'pistol' || cls === 'heavypistol' ? ['part'] : [])].filter((n) => view.object.getObjectByName(n)).map((n) => mesh(view, n)) // the pistols' slide and sights are the `part` mover (BL-155)
       let seen = 0
       for (const i of glove) {
         if (h.getX(i) <= 0) continue
@@ -277,11 +521,36 @@ describe('first-person gun per class (BL-100)', () => {
     }
   })
 
-  it('every vertex of the gun mesh and of the spare mesh has an mk attribute (a finite number of the kinds of BL-104), for each of the 8 classes', () => {
+  it('the first-person stamped stock is wood and slim, and the right glove is seen: every gun-mesh vertex in the stock zone (model z at least -0.14) is GUN_TOKENS.wood or a metal-kind vertex of GUN_TOKENS.body or GUN_TOKENS.dark (the butt plate and its screws) and lies within |x| 0.026 (BL-118)', () => {
+    // the glove half of the rule runs for every class but the launcher in the test above
+    const { view } = viewWith('ak47')
+    const g = mesh(view, 'gun').geometry
+    const p = g.getAttribute('position')
+    const mk = g.getAttribute('mk')
+    const wood = new Set(tokenIndices(g, GUN_TOKENS.wood))
+    const metal = new Set([GUN_TOKENS.body, GUN_TOKENS.dark].flatMap((h) => tokenIndices(g, h)))
+    let inZone = 0
+    let woodInZone = 0
+    for (let i = 0; i < p.count; i++) {
+      if (p.getZ(i) < -0.14) continue
+      inZone++
+      if (wood.has(i)) {
+        woodInZone++
+        expect(mk.getX(i), `stamped stock vertex ${i} is kind wood (BL-124)`).toBe(MK.wood)
+      }
+      expect(wood.has(i) || (metal.has(i) && mk.getX(i) === MK.metal), `stamped stock vertex ${i} is wood or a metal part`).toBe(true)
+      expect(Math.abs(p.getX(i)), `stamped stock vertex ${i} width`).toBeLessThanOrEqual(0.026)
+    }
+    expect(inZone).toBeGreaterThan(100)
+    expect(woodInZone).toBeGreaterThan(100) // the stock itself is wood (the butt plate is metal)
+  })
+
+  it('every vertex of the gun mesh and of the spare mesh has an mk attribute (a finite number of the kinds of BL-104), for each of the 11 classes', () => {
     const kinds = new Set<number>(Object.values(MK))
     for (const cls of CLASSES) {
       const g = viewGunGeometry(cls)
       for (const [name, geo] of [['gun', g.gun], ['spare', g.spare]] as const) {
+        if (!geo) continue // the pistol has no spare mesh (its sights are in `part`)
         const mk = geo.getAttribute('mk')
         expect(mk, `${cls} ${name} has mk`).toBeDefined()
         expect(mk.count, `${cls} ${name}`).toBe(geo.getAttribute('position').count)
@@ -297,6 +566,7 @@ describe('first-person gun per class (BL-100)', () => {
     for (const cls of CLASSES) {
       const g = viewGunGeometry(cls)
       for (const [name, geo] of [['gun', g.gun], ['spare', g.spare], ['hands', g.hands]] as const) {
+        if (!geo) continue
         const bao = geo.getAttribute('bao')
         expect(bao, `${cls} ${name} has bao`).toBeDefined()
         expect([bao.itemSize, bao.count], `${cls} ${name}`).toEqual([1, geo.getAttribute('position').count])
@@ -325,15 +595,19 @@ describe('first-person gun per class (BL-100)', () => {
 
   it('the occlusion bake happens on the first-person hands of every class: a minimum bao under 0.8 and at least 5 % of the vertices under 1 (a bake that does nothing leaves every vertex at 1)', () => {
     for (const cls of CLASSES) {
-      const bao = viewGunGeometry(cls).hands.getAttribute('bao')
       let min = 1
       let shaded = 0
-      for (let i = 0; i < bao.count; i++) {
-        min = Math.min(min, bao.getX(i))
-        if (bao.getX(i) < 1) shaded++
+      let count = 0
+      for (const geo of [viewGunGeometry(cls).hands, viewGunGeometry(cls).support]) {
+        const bao = geo.getAttribute('bao')
+        for (let i = 0; i < bao.count; i++) {
+          min = Math.min(min, bao.getX(i))
+          if (bao.getX(i) < 1) shaded++
+        }
+        count += bao.count
       }
       expect(min, `${cls} hands darkest vertex`).toBeLessThan(0.8)
-      expect(shaded / bao.count, `${cls} hands share of vertices under 1`).toBeGreaterThanOrEqual(0.05)
+      expect(shaded / count, `${cls} hands share of vertices under 1`).toBeGreaterThanOrEqual(0.05)
     }
   })
 
@@ -341,7 +615,7 @@ describe('first-person gun per class (BL-100)', () => {
     const detail = stubDetail()
     for (const set of [detail, null]) {
       const view = createViewGun(null, set)
-      for (const n of ['gun', 'spare', 'hands']) {
+      for (const n of ['gun', 'spare', 'hands', 'support', 'mag']) {
         const m = mesh(view, n).material as THREE.MeshStandardMaterial
         expect(m.userData.uDetail.value, `${n} ${set ? 'with a set' : 'with null'}`).toBe(set !== null ? 1 : 0)
         const u = patchedUniforms(m) as unknown as Record<string, { value: THREE.Texture }>
@@ -353,7 +627,7 @@ describe('first-person gun per class (BL-100)', () => {
 })
 
 // ---- BL-114: first-person gun motion --------------------------------------------------------------------------------------------
-import { createGame, debugState, startMatch, stepTicks, takeEvents } from '../game'
+import { actInput, createGame, debugState, startMatch, stepTicks, takeEvents } from '../game'
 import { arena } from '../testing/helpers'
 import { adsZoom } from '../sim/selectors'
 import { GUNS, SWITCH_TIME, TICK_RATE } from '../sim/tuning'
@@ -362,8 +636,8 @@ import { MOTION } from './motion'
 import { muzzleDistance, restPos, restScale, sightOf } from './viewgun'
 
 describe('first-person gun motion (BL-114)', () => {
-  const CLS: GunClass[] = ['pistol', 'smg', 'rifle', 'lmg', 'marksman', 'shotgun', 'sniper', 'launcher']
-  const ID: Record<GunClass, string> = { rifle: 'kestrel', smg: 'hornet', shotgun: 'breaker12', marksman: 'harrier', sniper: 'longwatch', lmg: 'gannet', launcher: 'petrel', pistol: 'p10' }
+  const CLS: GunClass[] = ['pistol', 'smg', 'rifle', 'lmg', 'marksman', 'shotgun', 'sniper', 'launcher', 'stamped', 'heavypistol', 'boltsniper']
+  const ID: Record<GunClass, string> = { rifle: 'kestrel', smg: 'hornet', shotgun: 'breaker12', marksman: 'harrier', sniper: 'longwatch', lmg: 'gannet', launcher: 'petrel', pistol: 'p10', stamped: 'ak47', heavypistol: 'deagle', boltsniper: 'awp' }
   const fresh = (cls: GunClass, opts: Parameters<typeof createViewGun>[2] = {}) => {
     const state = createState(arena(), { mode: 'tdm', difficulty: 'regular', seed: 1 })
     state.player.pos = [0, 0, 0]
@@ -420,10 +694,19 @@ describe('first-person gun motion (BL-114)', () => {
     expect(view.object.scale.x).toBeCloseTo(1 / 3, 9)
   })
 
-  /** Every vertex of the three meshes in camera space. */
-  const allVerts = (view: ReturnType<typeof createViewGun>): THREE.Vector3[] => {
+  /** Every vertex of every visible mesh of the group (the movers and the support hand included) in camera space. */
+  const allVerts = (view: ReturnType<typeof createViewGun>, sleeves = true): THREE.Vector3[] => {
     view.object.updateMatrix()
-    return ['gun', 'hands', 'spare'].flatMap((n) => sample(mesh(view, n).geometry).map((v) => v.applyMatrix4(view.object.matrix)))
+    const out: THREE.Vector3[] = []
+    for (const o of view.object.children as THREE.Mesh[]) {
+      if (!o.visible) continue
+      o.updateMatrix()
+      const m = view.object.matrix.clone().multiply(o.matrix)
+      const mk = o.geometry.getAttribute('mk')
+      // the sleeve is a rigid skin that reaches back to the shoulder: its far end is cut by the near plane when the hand reaches in (BL-151, near plane)
+      out.push(...sample(o.geometry).filter((_, i) => sleeves || mk.getX(i) !== MK.camo).map((v) => v.applyMatrix4(m)))
+    }
+    return out
   }
 
   it('in every class, pose and zoom no vertex is nearer to the camera than 0.05 m', () => {
@@ -435,6 +718,7 @@ describe('first-person gun motion (BL-114)', () => {
         { name: 'half ads', set: (s) => ((s.player.ads = true), (s.player.adsT = 0.5)) },
         { name: 'sprint', set: (s) => (s.player.sprinting = true) },
         { name: 'reload', set: (s) => ((s.player.reloading = true), (s.player.reloadTicks = (GUNS[ID[cls]]!.reload * TICK_RATE) / 2)) },
+        { name: 'reload end of an empty start (charging pull)', set: (s) => ((s.player.reloading = true), (s.player.mag = 0), (s.player.reloadTicks = Math.round(0.1 * TICK_RATE))) },
         { name: 'switch', set: (s) => (s.player.switchLock = 12) },
         ...[0.05, 0.2, 0.5, 0.8].map((d) => ({ name: `wall at ${d}`, set: () => {}, boxes: [{ min: [-5, -5, -d - 0.5] as [number, number, number], max: [5, 5, -d] as [number, number, number] }] })),
       ]
@@ -442,14 +726,30 @@ describe('first-person gun motion (BL-114)', () => {
         const { state, view } = fresh(cls, { boxes: pose.boxes })
         pose.set(state)
         frames(view, state, 30, [shot()])
-        for (const v of allVerts(view)) expect(v.z, `${cls} ${pose.name}`).toBeLessThanOrEqual(-near + 1e-9)
+        for (const v of allVerts(view, !pose.name.startsWith('reload'))) expect(v.z, `${cls} ${pose.name}`).toBeLessThanOrEqual(-near + 1e-9)
       }
     }
-  })
+  }, 10_000) // 11 classes x 11 poses: about 1 s alone, but it timed out at the default 5 s once while a robot match used the CPU
 
-  it("in each of the 8 classes a shot event of the player moves the gun back by that class's row of the MOTION table (peak within 10 %) and pitches it up by the row's angle, and it returns to within 10 % of the kick within the row's time (0.4 s, or 0.6 s for shotgun, sniper and launcher); a bot's shot moves nothing", () => {
+  it('the kick row of heavypistol (back 3.0 cm, pitch 3.0 degrees, 0.5 s) is at least twice the pistol\'s on the back and the pitch (P9, BL-114, BL-125)', () => {
+    const h = MOTION.kick.heavypistol
+    const p = MOTION.kick.pistol
+    expect(h.back * 100).toBeCloseTo(3, 9)
+    expect((h.pitch * 180) / Math.PI).toBeCloseTo(3, 9)
+    expect(h.settle).toBe(0.5)
+    expect(h.back).toBeGreaterThanOrEqual(2 * p.back - 1e-12)
+    expect(h.pitch).toBeGreaterThanOrEqual(2 * p.pitch - 1e-12)
+  })
+  it("the kick row of boltsniper (back 3.5 cm, pitch 3.0 degrees, 0.6 s) equals the sniper's, and so does its G2 sway weight (BL-114, BL-131)", () => {
+    expect(MOTION.kick.boltsniper).toEqual(MOTION.kick.sniper)
+    expect(MOTION.kick.boltsniper.back * 100).toBeCloseTo(3.5, 9)
+    expect((MOTION.kick.boltsniper.pitch * 180) / Math.PI).toBeCloseTo(3, 9)
+    expect(MOTION.kick.boltsniper.settle).toBe(0.6)
+    expect(MOTION.sway.heavy.boltsniper).toBe(MOTION.sway.heavy.sniper)
+  })
+  it("in each of the 11 classes a shot event of the player moves the gun back by that class's row of the MOTION table (peak within 10 %) and pitches it up by the row's angle, and it returns to within 10 % of the kick within the row's time (0.4 s, 0.5 s for heavypistol, or 0.6 s for shotgun, sniper, boltsniper and launcher); a bot's shot moves nothing", () => {
     // the first table of BL-114, pinned: kick back (cm), pitch up (degrees), time to return (s)
-    const TABLE: Record<GunClass, [number, number, number]> = { pistol: [1.5, 1.5, 0.4], smg: [1.0, 0.8, 0.4], rifle: [1.5, 1.2, 0.4], lmg: [1.5, 1.0, 0.4], marksman: [2.0, 1.8, 0.4], shotgun: [3.0, 2.5, 0.6], sniper: [3.5, 3.0, 0.6], launcher: [4.0, 3.5, 0.6] }
+    const TABLE: Record<GunClass, [number, number, number]> = { pistol: [1.5, 1.5, 0.4], smg: [1.0, 0.8, 0.4], rifle: [1.5, 1.2, 0.4], lmg: [1.5, 1.0, 0.4], marksman: [2.0, 1.8, 0.4], shotgun: [3.0, 2.5, 0.6], sniper: [3.5, 3.0, 0.6], launcher: [4.0, 3.5, 0.6], stamped: [1.8, 1.6, 0.4], heavypistol: [3.0, 3.0, 0.5], boltsniper: [3.5, 3.0, 0.6] }
     for (const cls of CLS) {
       const row = MOTION.kick[cls]
       expect(row.back * 100, `${cls} table back`).toBeCloseTo(TABLE[cls][0], 9)
@@ -477,7 +777,7 @@ describe('first-person gun motion (BL-114)', () => {
       expect(peak / row.back, `${cls} back`).toBeLessThan(1.1)
       expect(pitch / row.pitch, `${cls} pitch`).toBeGreaterThan(0.9)
       expect(pitch / row.pitch, `${cls} pitch`).toBeLessThan(1.1)
-      expect([0.4, 0.6]).toContain(row.settle)
+      expect([0.4, 0.5, 0.6]).toContain(row.settle)
       // back to within 10 % of the kick after the row's time, counted from the shot
       let last = { back: 0, pitch: 0 }
       for (let i = 12; i < Math.round(row.settle * 60); i++) last = step([])
@@ -519,23 +819,549 @@ describe('first-person gun motion (BL-114)', () => {
     for (const cls of CLS) expect(sightOf(cls), cls).toBe(sightOf(cls))
   })
 
-  it('the reload ends with a small slam: near u 0.95 of the reload the gun dips by the table\'s slam, near u 0.85 it does not (verify round 3, BL-114 G5)', () => {
-    const reload = MOTION.reload as { slam: number }
-    const slamWas = reload.slam
-    const yAt = (u: number, slam: number): number => {
-      reload.slam = slam
-      const r = fresh('rifle')
-      r.state.player.reloading = true
-      r.state.player.reloadTicks = (1 - u) * GUNS.kestrel!.reload * TICK_RATE
+  // ---- BL-123, amended by BL-149 to BL-155: the reload animation ----
+  type Pose = { y: number; z: number; rx: number; rz: number }
+  /** The gun channel after one frame of a reload of `gun` at progress `u` (a fresh view, so the pose is a function of the progress), and the same view with no reload. */
+  const reloadFrame = (gun: GunClass, u: number, over: { mag?: number; reducedShake?: boolean } = {}): { pose: Pose; rest: Pose } => {
+    const read = (v: ReturnType<typeof createViewGun>): Pose => ({ y: v.object.position.y, z: v.object.position.z, rx: v.object.rotation.x, rz: v.object.rotation.z })
+    const r = fresh(gun, { settings: { reducedShake: over.reducedShake ?? false } })
+    const twin = fresh(gun, { settings: { reducedShake: over.reducedShake ?? false } })
+    const secs = GUNS[ID[gun]]!.reload
+    if (over.mag !== undefined) r.state.player.mag = over.mag
+    r.state.player.reloading = true
+    r.state.player.reloadTicks = Math.round((1 - u) * secs * TICK_RATE)
+    r.view.update(r.state, 1 / 60)
+    twin.view.update(twin.state, 1 / 60)
+    return { pose: read(r.view), rest: read(twin.view) }
+  }
+  const DEG = Math.PI / 180
+  type View = ReturnType<typeof createViewGun>
+  const freshGun = (id: string, opts: Parameters<typeof createViewGun>[2] = {}) => {
+    const state = createState(arena(), { mode: 'tdm', difficulty: 'regular', seed: 1 })
+    state.player.pos = [0, 0, 0]
+    state.player.aimYaw = 0
+    equip(state.player, id, 'p10')
+    const view = createViewGun(null, null, opts)
+    view.update(state, 0)
+    return { state, view }
+  }
+  type Rig = ReturnType<typeof freshGun>
+  const NAMES = ['hands', 'support', 'mag', 'part', 'part2'] as const
+  const kids = (v: View): THREE.Object3D[] => NAMES.map((n) => v.object.getObjectByName(n)).filter((o): o is THREE.Object3D => o !== undefined)
+  /** The group's gun channel and every hand and mover mesh's position and rotation as one list (the floors of BL-151 follow: gun 1 mm and 0.2 degrees, hand and mover 5 mm and 1 degree). */
+  const snap = (v: View): number[] => [v.object.position.y, v.object.rotation.x, v.object.rotation.z, ...kids(v).flatMap((o) => [o.position.x, o.position.y, o.position.z, o.rotation.x, o.rotation.y, o.rotation.z])]
+  const floorsOf = (v: View): number[] => [0.001, 0.2 * DEG, 0.2 * DEG, ...kids(v).flatMap(() => [0.005, 0.005, 0.005, DEG, DEG, DEG])]
+  const shown = (v: View): boolean[] => kids(v).map((o) => o.visible)
+  /** 9 frames (0.15 s) of a blend after `last` was drawn: no channel steps by more than 1.875 x |last - rest| / 9 plus its floor, and the pose after them is the rest pose. Returns the largest step of the dip as a share of its residual. */
+  function blend(r: Rig, twin: Rig, last: number[], label: string): void {
+    let prev = last
+    let cur = last
+    for (let i = 0; i < 9; i++) {
       r.view.update(r.state, 1 / 60)
-      return r.view.object.position.y
+      twin.view.update(twin.state, 1 / 60)
+      cur = snap(r.view)
+      const rest = snap(twin.view)
+      const fl = floorsOf(r.view)
+      const there = shown(twin.view) // a mover that is hidden at rest is hidden for the blend: nothing of it is drawn, so its pose has no step limit
+      cur.forEach((x, k) => {
+        if (k >= 3 && !there[Math.floor((k - 3) / 6)]) return
+        expect(Math.abs(x - prev[k]!), `${label} frame ${i} channel ${k}`).toBeLessThanOrEqual((1.875 * Math.abs(last[k]! - rest[k]!)) / 9 + fl[k]! + 1e-9)
+      })
+      prev = cur
     }
+    const rest = snap(twin.view)
+    cur.forEach((x, k) => expect(Math.abs(x - rest[k]!), `${label} rest channel ${k}`).toBeLessThan(1e-6))
+  }
+
+  it('the gun channel of a reload is the pose of reload.ts at every class: the dip is lowered by the row (rotation.z = -roll, rotation.x raised by the pitch), for all 16 non-pellet guns, empty and partial, and the first frame of a shotgun reload is the rest pose (BL-151, BL-149)', () => {
+    let n = 0
+    for (const id of ALL_GUNS) {
+      const cls = gunClassOf(id)
+      if (cls === 'shotgun') continue
+      const T = GUNS[id]!.reload
+      for (const [mag, empty] of [[0, true], [3, false]] as const) {
+        for (const u of [0, 0.25, 0.5, 0.75, 1]) {
+          const r = freshGun(id)
+          const twin = freshGun(id)
+          r.state.player.mag = mag
+          r.state.player.reloading = true
+          const N = Math.round(T * TICK_RATE)
+          r.state.player.reloadTicks = Math.round((1 - u) * N)
+          r.view.update(r.state, 1 / 60)
+          twin.view.update(twin.state, 1 / 60)
+          const want = reloadPose(cls, Math.round((1 - Math.round((1 - u) * N) / N) * 1e9) / 1e9, T, empty, 1)
+          expect(twin.view.object.position.y - r.view.object.position.y, `${id} ${u} dip`).toBeCloseTo(want.gun.dip, 9)
+          expect(-(r.view.object.rotation.z - twin.view.object.rotation.z), `${id} ${u} roll`).toBeCloseTo(want.gun.roll * DEG, 9)
+          expect(r.view.object.rotation.x - twin.view.object.rotation.x, `${id} ${u} pitch`).toBeCloseTo(want.gun.pitch * DEG, 9)
+          n++
+        }
+      }
+    }
+    expect(n).toBe(16 * 2 * 5)
+    const { pose, rest } = reloadFrame('shotgun', 0, { mag: 0 })
+    for (const k of ['y', 'z', 'rx', 'rz'] as const) expect(Math.abs(pose[k] - rest[k]), `shotgun ${k}`).toBeLessThan(1e-9)
+  })
+
+  it('a Kestrel reload from a part-full magazine is at the rest pose at progress 0 and 1 (within 1e-6) and in the middle is down by the class row (0.057 m) and rolled by the row (17.4 degrees, within the 0.93 degree wobble) with the muzzle up by the row (4 degrees, within half the wobble) (BL-123 as amended, BL-151)', () => {
+    for (const u of [0, 1]) {
+      const { pose, rest } = reloadFrame('rifle', u, { mag: 10 })
+      for (const k of ['y', 'z', 'rx', 'rz'] as const) expect(Math.abs(pose[k] - rest[k]), `u ${u} ${k}`).toBeLessThan(1e-6)
+    }
+    const { pose, rest } = reloadFrame('rifle', 0.5, { mag: 10 })
+    expect(rest.y - pose.y).toBeCloseTo(gunRow('rifle').dip, 9)
+    expect(Math.abs(-(pose.rz - rest.rz) / DEG - 17.4)).toBeLessThanOrEqual(0.93 + 1e-9)
+    expect(Math.abs((pose.rx - rest.rx) / DEG - 4)).toBeLessThanOrEqual(0.465 + 1e-9)
+    expect(pose.rz - rest.rz, 'positive roll tips the right edge down: three.js rotation.z is negative').toBeLessThan(0)
+  })
+
+  it('the gun channel is monotone inside its ease-in (the first two steps, progress 0 to 0.30 for the Kestrel) and its ease-out (the last step, from 0.88), in the dip (BL-123 as amended, BL-151)', () => {
+    const N = Math.round(GUNS.kestrel!.reload * TICK_RATE)
+    const dip = Array.from({ length: N + 1 }, (_, i) => { const f = reloadFrame('rifle', i / N, { mag: 10 }); return f.rest.y - f.pose.y })
+    let n = 0
+    for (let i = 1; i <= N; i++) {
+      const u = i / N
+      if (u <= 0.3) expect(dip[i]!, `in ${u}`).toBeGreaterThanOrEqual(dip[i - 1]! - 1e-12)
+      if (u >= 0.88) expect(dip[i]!, `out ${u}`).toBeLessThanOrEqual(dip[i - 1]! + 1e-12)
+      n++
+    }
+    expect(n).toBe(N)
+    // the row 0.057 m is pinned at rest above (u 0.5); the rack kick (BL-151 rule (f3)) is pinned here as the difference of the dip at shake 1 and at shake 0.25 (reducedShake), which is 0.75 of the kick,
+    // at every tick, against the spec numbers: 8 mm x sin^2(pi t / 0.12) for 0 < t < 0.12 s after the forward impact and half of it after the rear stop
+    const T = GUNS.kestrel!.reload
+    const rw = rackWindows('rifle', RELOAD.rifle.partial)
+    const spec = (u: number): number => {
+      const bump = (at: number): number => ((u - at) * T > 0 && (u - at) * T < 0.12 ? Math.sin((Math.PI * (u - at) * T) / 0.12) ** 2 : 0)
+      return 0.008 * (bump(rw.fwd[1]) + 0.5 * bump(rw.back[1]))
+    }
+    let peak = 0
+    for (let i = 0; i <= N; i++) {
+      const f = reloadFrame('rifle', i / N, { mag: 10, reducedShake: true })
+      const delta = dip[i]! - (f.rest.y - f.pose.y)
+      expect(delta, `kick delta at tick ${i}`).toBeCloseTo(0.75 * spec(i / N), 6)
+      peak = Math.max(peak, delta)
+    }
+    expect(peak, 'the sampled kick peak (0.75 of 8 mm at the best tick)').toBeGreaterThan(0.75 * 0.0075)
+  })
+
+  it('with settings.reducedShake true the secondary channels (the wobble of the roll and the pitch) are a quarter of their values with it false, and the primary rows are equal (BL-151)', () => {
+    let n = 0
+    for (const u of [0.1, 0.3, 0.5, 0.7]) {
+      for (const [reduced, shake] of [[false, 1], [true, 0.25]] as const) {
+        const { pose, rest } = reloadFrame('rifle', u, { mag: 10, reducedShake: reduced })
+        const N = Math.round(GUNS.kestrel!.reload * TICK_RATE)
+        const want = reloadPose('rifle', Math.round((1 - Math.round((1 - u) * N) / N) * 1e9) / 1e9, GUNS.kestrel!.reload, false, shake)
+        expect(-(pose.rz - rest.rz) / DEG).toBeCloseTo(want.gun.roll, 6)
+        expect((pose.rx - rest.rx) / DEG).toBeCloseTo(want.gun.pitch, 6)
+        n++
+      }
+    }
+    expect(n).toBe(8)
+  })
+
+  it("a reload that began with mag 0 and one that began with mag 1 or more draw the same pose in the rifle, smg, marksman, stamped, pistol, heavypistol and lmg, and so do the boltsniper's two lists (D1) (BL-150, BL-151)", () => {
+    // Amended 2026-12-20 (rack on every reload), RK7, D1: the old test had the rack step differ (the handle moved on an empty start only); there is one pull on both starts now
+    let n = 0
+    for (const id of ['kestrel', 'hornet', 'wren', 'p90', 'harrier', 'aug', 'ak47', 'p10', 'glock18', 'deagle', 'gannet', 'hailstone', 'm249', 'awp']) {
+      const secs = GUNS[id]!.reload
+      const N = Math.round(secs * TICK_RATE)
+      const at = (mag: number, tick: number): number[] => {
+        const r = freshGun(id)
+        r.state.player.mag = mag
+        r.state.player.reloading = true
+        r.state.player.reloadTicks = N - tick
+        r.view.update(r.state, 1 / 60)
+        return [...snap(r.view), ...shown(r.view).map(Number)]
+      }
+      for (let tick = 1; tick < N; tick += 3) {
+        expect(at(1, tick), `${id} tick ${tick}`).toEqual(at(0, tick))
+        n++
+      }
+    }
+    expect(n).toBeGreaterThan(500)
+    // the charging handle is back on both starts (the rifle: the handle is the fourth mover mesh, along z)
+    const partZ = (mag: number, u: number): number => {
+      const r = freshGun('kestrel')
+      r.state.player.mag = mag
+      r.state.player.reloading = true
+      r.state.player.reloadTicks = Math.round((1 - u) * Math.round(GUNS.kestrel!.reload * TICK_RATE))
+      r.view.update(r.state, 1 / 60)
+      return snap(r.view)[3 + 6 * 3 + 2]!
+    }
+    expect(partZ(0, 0.775)).toBeGreaterThan(0.04)
+    expect(partZ(10, 0.775)).toBeGreaterThan(0.04)
+  })
+
+  it("the shotgun's head: h is smootherstep(elapsed / 0.15) with elapsed = (k + c) x 0.5 s, clipped to 1; the first frame of a reload is the rest pose; the first cycle's hand and dip have no frame step beyond 84.6 mm and 12.5 mm (within 0.15; 82.2 with the first keys); the gun holds the dropped pose while reloading, shows one shell per cycle (from c 0.22, hidden at 0.88), has no pull, and the end of the reload is the interruption blend (BL-151, BL-154)", () => {
+    expect(shellHead(0, 0, 0.5)).toBe(0)
+    expect(shellHead(0, 0.15, 0.5)).toBeCloseTo(0.5, 12) // 0.075 s of 0.15
+    expect(shellHead(0, 0.3, 0.5)).toBeCloseTo(1, 12)
+    expect(shellHead(2, 0.4, 0.5)).toBe(1)
+    expect(shellHead(0, 0.3, 0.25), 'the seconds a shell come from the gun, not a constant').toBeCloseTo(0.5, 12)
+    for (let i = 1; i <= 20; i++) expect(shellHead(0, i / 100, 0.5)).toBeGreaterThanOrEqual(shellHead(0, (i - 1) / 100, 0.5))
+    let cycles = 0
+    for (const id of ['breaker12', 'xm1014']) {
+      const r = freshGun(id)
+      const twin = freshGun(id)
+      const sup = r.view.object.getObjectByName('support')!
+      const shell = r.view.object.getObjectByName('mag')!
+      r.state.player.mag = 0
+      r.state.player.reloading = true
+      let handStep = 0
+      let dipStep = 0
+      let prevHand: THREE.Vector3 | null = null
+      let prevDip = 0
+      for (let k = 0; k < 3; k++) {
+        let appeared = 0
+        let wasShown = false
+        for (let t = 30; t >= 1; t--) {
+          r.state.player.reloadTicks = t
+          r.view.update(r.state, 1 / 60)
+          twin.view.update(twin.state, 1 / 60)
+          const c = 1 - t / 30
+          const dip = twin.view.object.position.y - r.view.object.position.y
+          if (k === 0 && t === 30) {
+            expect(sup.position.length(), `${id} first frame hand`).toBeLessThan(1e-9)
+            expect(shell.visible).toBe(false)
+            expect(Math.abs(dip)).toBeLessThan(1e-9)
+          }
+          expect(shell.visible, `${id} k ${k} c ${c}`).toBe(c >= 0.22 - 1e-9 && c < 0.88 - 1e-9)
+          if (shell.visible && !wasShown) appeared++
+          wasShown = shell.visible
+          expect(Math.abs(r.view.object.position.z - twin.view.object.position.z), 'no pull').toBeLessThan(1e-9)
+          if (k === 0) {
+            if (prevHand) handStep = Math.max(handStep, sup.position.distanceTo(prevHand))
+            if (t < 30) dipStep = Math.max(dipStep, Math.abs(dip - prevDip))
+            prevHand = sup.position.clone()
+            prevDip = dip
+          }
+          if (k >= 1 || t <= 15) expect(dip, `${id} k ${k} c ${c} held`).toBeGreaterThanOrEqual(0.058)
+        }
+        expect(appeared, `${id} shells in cycle ${k}`).toBe(1)
+        r.state.player.mag += 1
+        cycles++
+      }
+      expect(handStep * 1000, `${id} head hand step`).toBeLessThanOrEqual(84.6 + 0.15)
+      expect(handStep * 1000, `${id} head hand step is the moving blend, not a trickle`).toBeGreaterThan(40)
+      expect(dipStep * 1000, `${id} dip step`).toBeLessThanOrEqual(12.5 + 0.15)
+      // the end: reloading false, the blend takes the hand, the shell and the gun channel back together within 0.15 s
+      r.state.player.reloading = false
+      blend(r, twin, snap(r.view), `${id} end`)
+      expect(shell.visible).toBe(false)
+    }
+    expect(cycles).toBe(6)
+  })
+
+  it('a reload cancelled at progress 0.5 returns every mover and the support hand to its rest pose within 0.15 s with no channel step larger than 1.875 x |residual| / 9 plus the floors, a mover that is visible at rest and hidden at the cancel is shown at the start of the blend and one that is not visible at rest (rocket, clip) is hidden at the start, for all 16 non-pellet guns; a death does the same (BL-151)', () => {
+    let n = 0
+    let shownAtStart = 0
+    let hiddenAtStart = 0
+    for (const id of ALL_GUNS) {
+      const cls = gunClassOf(id)
+      if (cls === 'shotgun') continue
+      for (const u of cls === 'lmg' ? [0.5, 0.37] : [0.5]) {
+        for (const how of ['cancel', 'death'] as const) {
+          const r = freshGun(id)
+          const twin = freshGun(id)
+          const N = Math.round(GUNS[id]!.reload * TICK_RATE)
+          r.state.player.mag = 5
+          r.state.player.reloading = true
+          r.state.player.reloadTicks = Math.round((1 - u) * N)
+          for (let i = 0; i < 3; i++) {
+            r.view.update(r.state, 1 / 60)
+            twin.view.update(twin.state, 1 / 60)
+          }
+          const last = snap(r.view)
+          const wasShown = shown(r.view)
+          const restShown = shown(twin.view)
+          if (how === 'cancel') {
+            r.state.player.reloading = false
+            r.state.player.reloadTicks = 0
+          } else {
+            r.state.player.alive = false
+            twin.state.player.alive = false
+          }
+          // the first frame of the blend
+          r.view.update(r.state, 1 / 60)
+          twin.view.update(twin.state, 1 / 60)
+          expect(shown(r.view), `${id} ${how} ${u} the blend shows the rest visibility`).toEqual(restShown)
+          wasShown.forEach((w, i) => {
+            if (w && !restShown[i]) hiddenAtStart++
+            if (!w && restShown[i]) shownAtStart++
+          })
+          // the same blend from the top: a fresh run so `blend` sees every frame
+          const r2 = freshGun(id)
+          const twin2 = freshGun(id)
+          r2.state.player.mag = 5
+          r2.state.player.reloading = true
+          r2.state.player.reloadTicks = Math.round((1 - u) * N)
+          for (let i = 0; i < 3; i++) {
+            r2.view.update(r2.state, 1 / 60)
+            twin2.view.update(twin2.state, 1 / 60)
+          }
+          if (how === 'cancel') {
+            r2.state.player.reloading = false
+            r2.state.player.reloadTicks = 0
+          } else {
+            r2.state.player.alive = false
+            twin2.state.player.alive = false
+          }
+          blend(r2, twin2, last, `${id} ${how} ${u}`)
+          n++
+        }
+      }
+    }
+    expect(n).toBe((16 + 3) * 2)
+    expect(hiddenAtStart, 'the rocket and the clip are hidden at the start of the blend (two guns, cancel and death)').toBe(4)
+    expect(shownAtStart, 'the lmg box (hidden at 0.37) is shown at the start of the blend (three guns, cancel and death)').toBe(6)
+  })
+
+  it('a reload restarted 0.05 s into a blend continues the blend into progress 0 with no jump, and a switch during the reload blends only the gun channel on the new gun while the new gun movers start at rest (BL-151, BL-123 as amended)', () => {
+    for (const id of ['kestrel', 'gannet', 'longwatch']) {
+      const r = freshGun(id)
+      const twin = freshGun(id)
+      const N = Math.round(GUNS[id]!.reload * TICK_RATE)
+      r.state.player.mag = 5
+      r.state.player.reloading = true
+      r.state.player.reloadTicks = Math.round(0.5 * N)
+      for (let i = 0; i < 3; i++) {
+        r.view.update(r.state, 1 / 60)
+        twin.view.update(twin.state, 1 / 60)
+      }
+      const last = snap(r.view)
+      r.state.player.reloading = false
+      let prev = last
+      for (let i = 0; i < 3; i++) {
+        r.view.update(r.state, 1 / 60)
+        twin.view.update(twin.state, 1 / 60)
+        prev = snap(r.view)
+      }
+      r.state.player.reloading = true // the restart, at u 0
+      r.state.player.reloadTicks = N
+      r.view.update(r.state, 1 / 60)
+      twin.view.update(twin.state, 1 / 60)
+      const now = snap(r.view)
+      const rest = snap(twin.view)
+      const fl = floorsOf(r.view)
+      now.forEach((x, k) => expect(Math.abs(x - prev[k]!), `${id} restart channel ${k}`).toBeLessThanOrEqual((1.875 * Math.abs(last[k]! - rest[k]!)) / 9 + fl[k]! + 1e-9))
+      // and the blend still ends: the pose at u 0 is the rest pose, so after 0.15 s in all the residual is gone
+      for (let i = 0; i < 6; i++) {
+        r.state.player.reloadTicks = N
+        r.view.update(r.state, 1 / 60)
+        twin.view.update(twin.state, 1 / 60)
+      }
+      const end = snap(r.view)
+      const restEnd = snap(twin.view)
+      end.forEach((x, k) => expect(Math.abs(x - restEnd[k]!), `${id} end channel ${k}`).toBeLessThan(1e-6))
+    }
+    // a switch: the reload ends at the key press, the gun changes in the same frame (no switch lock here)
+    const r = freshGun('kestrel')
+    r.state.player.mag = 5
+    r.state.player.reloading = true
+    r.state.player.reloadTicks = Math.round(0.5 * GUNS.kestrel!.reload * TICK_RATE)
+    const twin0 = freshGun('kestrel')
+    for (let i = 0; i < 3; i++) {
+      r.view.update(r.state, 1 / 60)
+      twin0.view.update(twin0.state, 1 / 60)
+    }
+    const dipBefore = restPos('rifle')[1] - r.view.object.position.y
+    expect(dipBefore).toBeGreaterThan(0.05)
+    equip(r.state.player, 'hornet', 'p10')
+    r.state.player.reloading = false
+    r.state.player.reloadTicks = 0
+    const twin = freshGun('hornet')
+    for (let i = 0; i < 3; i++) twin.view.update(twin.state, 1 / 60) // the same time as the view has run
+    r.view.update(r.state, 1 / 60)
+    twin.view.update(twin.state, 1 / 60)
+    expect(mesh(r.view, 'gun').geometry).toBe(viewGunGeometry('smg').gun)
+    const dip = twin.view.object.position.y - r.view.object.position.y
+    expect(dip, 'the gun channel residual keeps blending on the new gun').toBeGreaterThan(0.5 * dipBefore)
+    expect(Math.abs(r.view.object.rotation.z - twin.view.object.rotation.z), 'and its roll').toBeGreaterThan(0.1)
+    for (const n of NAMES) {
+      const o = r.view.object.getObjectByName(n)
+      const t = twin.view.object.getObjectByName(n)
+      expect(Boolean(o), n).toBe(Boolean(t))
+      if (o && t) {
+        expect(o.position.distanceTo(t.position), `${n} at rest on the new gun`).toBeLessThan(1e-9)
+        expect(o.rotation.x + o.rotation.y + o.rotation.z).toBeCloseTo(t.rotation.x + t.rotation.y + t.rotation.z, 9)
+        expect(o.visible).toBe(t.visible)
+      }
+    }
+    for (let i = 0; i < 9; i++) {
+      r.view.update(r.state, 1 / 60)
+      twin.view.update(twin.state, 1 / 60)
+    }
+    expect(Math.abs(twin.view.object.position.y - r.view.object.position.y)).toBeLessThan(1e-6)
+  })
+
+  it('a switch to another gun of the SAME class during a reload (the Hornet to the Wren) does not go through show(), so the movers and both hands keep blending to the rest pose over 0.15 s as in a cancel, with no channel step beyond the blend limit and no jump on the frame of the switch: intended, the model is the same and the switch drop hides it (BL-151, review A2 N5)', () => {
+    const r = freshGun('hornet')
+    const twin = freshGun('wren')
+    const N = Math.round(GUNS.hornet!.reload * TICK_RATE)
+    r.state.player.mag = 0
+    r.state.player.reloading = true
+    r.state.player.reloadTicks = Math.round(0.5 * N)
+    for (let i = 0; i < 3; i++) {
+      r.view.update(r.state, 1 / 60)
+      twin.view.update(twin.state, 1 / 60)
+    }
+    const last = snap(r.view)
+    const handAway = r.view.object.getObjectByName('support')!.position.length()
+    expect(handAway, 'the support hand is away from its rest at the switch').toBeGreaterThan(0.01)
+    equip(r.state.player, 'wren', 'p10')
+    r.state.player.reloading = false
+    r.state.player.reloadTicks = 0
+    r.view.update(r.state, 1 / 60)
+    twin.view.update(twin.state, 1 / 60)
+    expect(mesh(r.view, 'gun').geometry, 'the same model').toBe(viewGunGeometry('smg').gun)
+    expect(r.view.object.getObjectByName('support')!.position.length(), 'the hand is still on its way back, not dropped to rest').toBeGreaterThan(0.5 * handAway)
+    const rest = snap(twin.view)
+    const fl = floorsOf(r.view)
+    let prev = snap(r.view)
+    prev.forEach((x, k) => expect(Math.abs(x - last[k]!), `switch frame channel ${k}`).toBeLessThanOrEqual((1.875 * Math.abs(last[k]! - rest[k]!)) / 9 + fl[k]! + 1e-9))
+    for (let i = 0; i < 9; i++) {
+      r.view.update(r.state, 1 / 60)
+      twin.view.update(twin.state, 1 / 60)
+      const now = snap(r.view)
+      now.forEach((x, k) => expect(Math.abs(x - prev[k]!), `channel ${k} frame ${i}`).toBeLessThanOrEqual((1.875 * Math.abs(last[k]! - rest[k]!)) / 9 + fl[k]! + 1e-9))
+      prev = now
+    }
+    prev.forEach((x, k) => expect(Math.abs(x - snap(twin.view)[k]!), `channel ${k} at rest`).toBeLessThan(1e-6))
+  })
+
+  it('a normal finish (reloading true to false at progress 1 - 1/N) and a finish seen at a lower frame rate (the last progress 0.97) both blend from the last drawn pose over 0.15 s with no channel step beyond the blend limit, and the pose after 0.15 s is the rest pose; and with dt 0 (a pause) the pose does not move (BL-151)', () => {
+    let n = 0
+    for (const id of ['kestrel', 'p10', 'awp', 'gannet', 'petrel', 'longwatch']) {
+      for (const stop of [1, 0.97]) {
+        const r = freshGun(id)
+        const twin = freshGun(id)
+        const N = Math.round(GUNS[id]!.reload * TICK_RATE)
+        r.state.player.mag = 0
+        r.state.player.reloading = true
+        const lastTick = stop === 1 ? 1 : Math.round(0.03 * N)
+        for (let t = N; t >= lastTick; t--) {
+          r.state.player.reloadTicks = t
+          r.view.update(r.state, 1 / 60)
+          twin.view.update(twin.state, 1 / 60)
+        }
+        const last = snap(r.view)
+        // a pause: dt 0 draws the same pose
+        r.view.update(r.state, 0)
+        expect(snap(r.view), `${id} pause`).toEqual(last)
+        r.state.player.reloading = false
+        r.state.player.reloadTicks = 0
+        blend(r, twin, last, `${id} finish ${stop}`)
+        n++
+      }
+    }
+    expect(n).toBe(12)
+  })
+
+  it("with MOTION.enabled false the group and every mover stay at BL-100's rest pose during a reload (H6, BL-123)", () => {
+    MOTION.enabled = false
     try {
-      expect(slamWas).toBeGreaterThan(0)
-      expect(yAt(0.95, 0) - yAt(0.95, slamWas), 'dip at u 0.95').toBeGreaterThanOrEqual(0.9 * slamWas)
-      expect(Math.abs(yAt(0.85, 0) - yAt(0.85, slamWas)), 'no dip at u 0.85').toBeLessThan(1e-12)
+      let n = 0
+      for (const cls of CLS) {
+        const r = freshGun(ID[cls])
+        const twin = freshGun(ID[cls])
+        r.state.player.mag = 0
+        r.state.player.reloading = true
+        for (const u of [0.1, 0.5, 0.9]) {
+          r.state.player.reloadTicks = Math.round((1 - u) * Math.round(GUNS[ID[cls]]!.reload * TICK_RATE))
+          r.view.update(r.state, 1 / 60)
+          twin.view.update(twin.state, 1 / 60)
+          expect(snap(r.view), `${cls} ${u}`).toEqual(snap(twin.view))
+          expect(shown(r.view), `${cls} ${u} visible`).toEqual(shown(twin.view))
+          expect(r.view.object.position.toArray()).toEqual(restPos(cls))
+          n++
+        }
+      }
+      expect(n).toBe(33)
     } finally {
-      reload.slam = slamWas
+      MOTION.enabled = true
+    }
+  })
+
+  it("a hidden mover is not counted: during the lmg's fetch step the box mesh is not visible and the group draws 6 meshes (7 at rest), and the S0 table of reload.ts equals supportRest(cls) of gunparts.ts for all 11 classes (BL-155, BL-151)", () => {
+    const r = freshGun('gannet')
+    const drawn = (): number => {
+      let own = 0
+      r.view.object.traverseVisible((o) => ((o as THREE.Mesh).isMesh ? own++ : 0))
+      return own
+    }
+    expect(drawn()).toBe(7)
+    r.state.player.reloading = true
+    r.state.player.mag = 0
+    r.state.player.reloadTicks = Math.round(0.63 * Math.round(GUNS.gannet!.reload * TICK_RATE)) // u 0.37: the fetch step (0.35 to 0.45), the box is shown from 0.40
+    r.view.update(r.state, 1 / 60)
+    expect(mesh(r.view, 'mag').visible).toBe(false)
+    expect(drawn()).toBe(6)
+    let n = 0
+    for (const cls of CLASSES) {
+      expect(SUPPORT_S0[cls], cls).toEqual(supportRest(cls))
+      expect(restPose(cls).support.pos, cls).toEqual([0, 0, 0])
+      n++
+    }
+    expect(n).toBe(11)
+  })
+
+  it('R with reserve 0 (no reload event) moves nothing (BL-123, BL-122)', () => {
+    const game = createGame(saltworks)
+    startMatch(game, { mode: 'tdm', difficulty: 'regular', seed: 3 })
+    const p = game.state.player
+    p.mag = 5
+    p.reserve[0] = 0
+    const view = createViewGun()
+    view.update(game.state, 1 / 60)
+    const rest = view.object.position.toArray()
+    const restRot = view.object.rotation.toArray()
+    actInput(game, { buttons: { reload: true } })
+    stepTicks(game, 1)
+    const events = takeEvents(game)
+    expect(events.filter((e) => e.type === 'reload')).toEqual([])
+    expect(p.reloading).toBe(false)
+    for (let i = 0; i < 20; i++) view.update(game.state, 1 / 60, i === 0 ? events : [])
+    expect(view.object.position.toArray()[1]).toBeCloseTo(rest[1]!, 9)
+    expect(view.object.rotation.z).toBe(restRot[2])
+  })
+
+  it('with MOTION.enabled false the group stays at BL-100\'s rest pose during a reload (H6, BL-123)', () => {
+    MOTION.enabled = false
+    try {
+      for (const u of [0.1, 0.5, 0.9]) {
+        const { pose } = reloadFrame('rifle', u, { mag: 0 })
+        expect([pose.y, pose.z]).toEqual([restPos('rifle')[1], restPos('rifle')[2]])
+        expect(pose.rz).toBe(0)
+      }
+    } finally {
+      MOTION.enabled = true
+    }
+  })
+
+  it('with MOTION.enabled false the group stays at the rest pose during a reload of a second class too (pistol, boltsniper) (H6, BL-123, review 2 R5)', () => {
+    MOTION.enabled = false
+    try {
+      for (const cls of ['pistol', 'boltsniper'] as GunClass[]) {
+        for (const u of [0.1, 0.5, 0.9]) {
+          const { pose } = reloadFrame(cls, u, { mag: 0 })
+          expect([pose.y, pose.z], `${cls} ${u}`).toEqual([restPos(cls)[1], restPos(cls)[2]])
+          expect(pose.rz).toBe(0)
+        }
+      }
+    } finally {
+      MOTION.enabled = true
+    }
+  })
+
+  it('a reload writes no state: the state object is equal before and after the view gun has drawn a whole reload (H2, BL-123)', () => {
+    const r = fresh('rifle')
+    r.state.player.mag = 0
+    r.state.player.reloading = true
+    const total = Math.round(GUNS.kestrel!.reload * TICK_RATE)
+    for (let t = total; t >= 0; t--) {
+      r.state.player.reloadTicks = t
+      const snap = JSON.stringify(r.state)
+      r.view.update(r.state, 1 / 60)
+      expect(JSON.stringify(r.state)).toBe(snap)
     }
   })
 
@@ -574,11 +1400,11 @@ describe('first-person gun motion (BL-114)', () => {
         maxTilt = Math.max(maxTilt, Math.abs(r.view.object.rotation.z))
         if (Math.abs(r.view.object.position.y - base) > 1e-4) moving++
       }
-      expect(maxDip, id).toBeGreaterThanOrEqual(0.8 * 0.06)
-      expect(maxTilt, id).toBeGreaterThanOrEqual(0.8 * ((20 * Math.PI) / 180))
+      expect(maxDip, id).toBeGreaterThanOrEqual(0.8 * 0.045) // the class rows of BL-151: rifle 0.057 m and 17.4 degrees, shotgun 0.06 and 12, sniper 0.045 and 14 (the picture round)
+      expect(maxTilt, id).toBeGreaterThanOrEqual(0.8 * ((12 * Math.PI) / 180))
       expect(moving / total, id).toBeGreaterThan(0.8) // it moves for the reload time
       r.state.player.reloading = false
-      frames(r.view, r.state, 3)
+      frames(r.view, r.state, 12) // the eased return takes 0.15 s (BL-123)
       expect(Math.abs(r.view.object.position.y - base), id).toBeLessThan(1e-9)
     }
     // switch: the old gun drops 15 cm and the new one rises, 0.4 s in all
@@ -601,8 +1427,8 @@ describe('first-person gun motion (BL-114)', () => {
     expect(w.view.object.position.toArray()).toEqual(restPos('smg'))
   })
 
-  it("in each class, with a wall 0.1 m nearer than the rest-pose muzzle (rifle 0.90 m from the eye, pistol 0.38 m, smg 0.65 m, shotgun, marksman, sniper and lmg 0.92 m, launcher by the built group; the rest muzzle would be 0.1 m inside the wall) the muzzle is at least 0.05 m short of the wall (the wall-lowering pose), and 0.5 m beyond the trigger distance the pose equals the rest pose", () => {
-    const expected: Partial<Record<GunClass, number>> = { rifle: 0.9, pistol: 0.38, smg: 0.65, shotgun: 0.92, marksman: 0.92, sniper: 0.92, lmg: 0.92 }
+  it("in each class, with a wall 0.1 m nearer than the rest-pose muzzle (rifle 0.90 m from the eye, pistol 0.38 m, heavypistol 0.46 m, smg 0.65 m, shotgun, marksman, sniper and lmg 0.92 m, launcher by the built group; the rest muzzle would be 0.1 m inside the wall) the muzzle is at least 0.05 m short of the wall (the wall-lowering pose), and 0.5 m beyond the trigger distance the pose equals the rest pose", () => {
+    const expected: Partial<Record<GunClass, number>> = { rifle: 0.9, pistol: 0.38, heavypistol: 0.46, smg: 0.65, shotgun: 0.92, marksman: 0.92, sniper: 0.92, boltsniper: 0.92, lmg: 0.92, stamped: 0.9 }
     for (const cls of CLS) {
       const muzzle = muzzleDistance(cls)
       if (expected[cls] !== undefined) expect(muzzle - 0.1, cls).toBeCloseTo(expected[cls]!, 9)
@@ -637,7 +1463,7 @@ describe('first-person gun motion (BL-114)', () => {
   it('the G2 amplitudes (turn lag, bob, breathing drift, the sniper\'s extra weight) are the values of the one MOTION table, pinned in the test, and a walk at constant speed makes the bob peak equal the table\'s bob amplitude within 10 %', () => {
     // the table, pinned as literals (proposed values)
     expect(MOTION.bob).toEqual({ y: 0.008, x: 0.005, ads: 0.3 })
-    expect(MOTION.sway).toEqual({ lagSec: 0.008, follow: 14, breath: 0.002, breathHz: 0.25, heavy: { sniper: 1.6 } })
+    expect(MOTION.sway).toEqual({ lagSec: 0.008, follow: 14, breath: 0.002, breathHz: 0.25, heavy: { sniper: 1.6, boltsniper: 1.6 } })
     // the minimums: a table of zeros must not pass
     expect(MOTION.bob.y).toBeGreaterThanOrEqual(0.005)
     const { state, view } = fresh('rifle')
@@ -725,9 +1551,9 @@ describe('first-person gun motion (BL-114)', () => {
     }
   })
 
-  it('the group is still exactly 3 meshes, and no motion writes state: a seeded match is equal with the viewgun attached and not', () => {
+  it('the group is still 5 to 7 meshes, and no motion writes state: a seeded match is equal with the viewgun attached and not', () => {
     const run = (attach: boolean): string => {
-      const game = createGame(arena().boxes.length ? arena() : arena())
+      const game = createGame(arena())
       startMatch(game, { mode: 'tdm', difficulty: 'regular', seed: 5 })
       const view = createViewGun(null, null, { boxes: game.map.boxes, settings: game.settings })
       for (let i = 0; i < 100; i++) {
@@ -737,7 +1563,8 @@ describe('first-person gun motion (BL-114)', () => {
           view.update(game.state, 0.1, events)
           const meshes: THREE.Mesh[] = []
           view.object.traverse((o) => ((o as THREE.Mesh).isMesh ? meshes.push(o as THREE.Mesh) : 0))
-          expect(meshes).toHaveLength(3)
+          expect(meshes.length).toBeGreaterThanOrEqual(5)
+          expect(meshes.length).toBeLessThanOrEqual(7)
         }
       }
       return JSON.stringify(debugState(game))
@@ -772,5 +1599,286 @@ describe('the muzzle flash pulse of the gun (BL-113)', () => {
     expect(pulseColor(0).getHex()).toBe(0)
     view.pulse(0)
     expect(gun.emissive.getHex()).toBe(0)
+  })
+})
+
+// ---- BL-162: the shot cycle of the bolt snipers, drawn by the view gun ---------------------------------------------------------------
+import { BOLT, boltWindow } from '../sim/bolt'
+import { BOLT_FX, EJECT_PORT } from './boltcycle'
+import { boltPose } from './reload'
+
+describe('the shot cycle of the Longwatch and the AWP in the view gun (BL-162)', () => {
+  const ID: Record<'sniper' | 'boltsniper', string> = { sniper: 'longwatch', boltsniper: 'awp' }
+  const fresh = (gun: 'longwatch' | 'awp' = 'longwatch') => {
+    const state = createState(arena(), { mode: 'tdm', difficulty: 'regular', seed: 1 })
+    state.player.pos = [0, 0, 0]
+    state.player.aimYaw = 0
+    equip(state.player, gun, 'p10')
+    state.tick = 100
+    const view = createViewGun()
+    view.update(state, 0)
+    return { state, view }
+  }
+  const shotOf = (tick: number, weapon = 'longwatch', actorId = 1): SimEvent => ({ type: 'shot', tick, actorId, weapon, suppressed: false })
+  /** Draws the frame of tick `tick` (one tick after the last), with `events` on it. */
+  type Fresh = ReturnType<typeof fresh>
+  const frame = (f: Fresh, tick: number, dt = 1 / 60, events: SimEvent[] = []): void => {
+    f.state.tick = tick
+    f.view.update(f.state, dt, events)
+  }
+  /** Plays the cycle tick by tick: the shot at tick 100 (s = 0), then one frame a tick up to `s`. */
+  const play = (f: Fresh, s: number, weapon = 'longwatch'): void => {
+    frame(f, 100, 1 / 60, [shotOf(100, weapon)])
+    for (let k = 1; k <= s; k++) frame(f, 100 + k)
+  }
+  const v3 = (o: THREE.Object3D): number[] => o.position.toArray()
+  const restHands = (f: Fresh): number[] => v3(mesh(f.view, 'hands'))
+
+  it("a shot event of the player's Longwatch starts the cycle: at s = 22 the group draws the rest pose plus the cycle pose, at s = 44 the rest pose within 1e-9 and at once (a frame at s = 44 with dt 0.1 shows the rest pose, not a fading one); a shot of another gun or another actor starts none; with MOTION.enabled false or BOLT_FX.enabled false the pose is the rest pose", () => {
+    const f = fresh()
+    play(f, 22)
+    const want = boltPose('sniper', 22 / 44)
+    v3(mesh(f.view, 'hands')).forEach((x, i) => expect(x, `hands ${i}`).toBeCloseTo(want.grip.pos[i]!, 9))
+    v3(mesh(f.view, 'part')).forEach((x, i) => expect(x, `part ${i}`).toBeCloseTo(want.part!.pos[i]!, 9))
+    expect(mesh(f.view, 'part').rotation.z).toBeCloseTo((want.part!.rot[2] * Math.PI) / 180, 9)
+    // the gun channel: the group dips by the cycle's dip and cants by its roll
+    const base = fresh()
+    base.view.update(base.state, 1 / 60)
+    expect(base.view.object.position.y - f.view.object.position.y).toBeCloseTo(want.gun.dip, 9)
+    expect(base.view.object.rotation.z - f.view.object.rotation.z).toBeCloseTo((want.gun.roll * Math.PI) / 180, 9)
+    // the end: s = 44 is the rest pose at once, with a long frame
+    frame(f, 143)
+    frame(f, 144, 0.1)
+    const rest = fresh()
+    expect(restHands(f)).toEqual(restHands(rest))
+    expect(v3(mesh(f.view, 'part'))).toEqual(v3(mesh(rest.view, 'part')))
+    expect(Math.abs(f.view.object.position.y - rest.view.object.position.y)).toBeLessThan(1e-9) // (the recoil kick on z and pitch is its own spring)
+    expect(Math.abs(f.view.object.rotation.z - rest.view.object.rotation.z)).toBeLessThan(1e-9)
+    // no cycle for another gun's shot, another actor's shot, or with a switch off
+    const other = fresh()
+    frame(other, 100, 1 / 60, [shotOf(100, 'kestrel')])
+    frame(other, 122)
+    expect(restHands(other)).toEqual(restHands(rest))
+    const bot = fresh()
+    frame(bot, 100, 1 / 60, [shotOf(100, 'longwatch', 7)])
+    frame(bot, 122)
+    expect(restHands(bot)).toEqual(restHands(rest))
+    for (const off of ['bolt', 'motion'] as const) {
+      const keep = [BOLT_FX.enabled, MOTION.enabled]
+      try {
+        if (off === 'bolt') BOLT_FX.enabled = false
+        else MOTION.enabled = false
+        const g = fresh()
+        play(g, 22)
+        expect(restHands(g), off).toEqual(restHands(rest))
+        expect(g.view.takeEject(), off).toBe(false)
+      } finally {
+        ;[BOLT_FX.enabled, MOTION.enabled] = keep as [boolean, boolean]
+      }
+    }
+  })
+
+  it('a reload started at s = 20 continues from the cycle pose with no jump (on the frame it becomes active the residual is set to last - rest and t to 0); a switch inside the cycle blends only the gun channel on the new gun; a death hides the gun and the record is gone on the respawn; with dt 0 and no new tick the pose does not move', () => {
+    const f = fresh()
+    play(f, 20)
+    const before = restHands(f)
+    const cyc = boltPose('sniper', 20 / 44).grip.pos
+    expect(Math.hypot(before[0]! - 0, before[1]! - 0, before[2]! - 0)).toBeGreaterThan(0.05) // the hand is far from the rest at v 0.45: a jump to the reload's u 0 would be big
+    f.state.player.reloading = true
+    f.state.player.reloadTicks = Math.round(3 * 60)
+    frame(f, 121)
+    const after = restHands(f)
+    const resid = Math.hypot(cyc[0], cyc[1], cyc[2])
+    const step = Math.hypot(after[0]! - before[0]!, after[1]! - before[1]!, after[2]! - before[2]!)
+    // the blend limit 1.875 |residual| / 9 plus the reload's own present step of the Longwatch (12.4 mm a frame) and the floors
+    expect(step, 'the reload starts from the cycle pose, not from u 0').toBeLessThanOrEqual((1.875 * resid) / 9 + 0.0124 + 0.001)
+    expect(step).toBeGreaterThan(0)
+    // dt 0 and no new tick: the pose does not move
+    const frozen = restHands(f)
+    f.view.update(f.state, 0)
+    f.view.update(f.state, 0)
+    expect(restHands(f)).toEqual(frozen)
+    // a switch inside the cycle: only the gun channel's residual blends, on the new gun; the old gun's hand is dropped
+    const s = fresh()
+    play(s, 20)
+    const kes = s.state.player
+    equip(kes, 'kestrel', 'p10')
+    frame(s, 121)
+    expect(restHands(s)).toEqual(restHands(fresh('longwatch'))) // the new gun's hand is at its rest (the rifle's rest hand is the same group-local zero)
+    expect(v3(mesh(s.view, 'part'))).toEqual([0, 0, 0])
+    // a death hides the gun, and on the respawn it starts at rest: the record is gone
+    const d = fresh()
+    play(d, 20)
+    d.view.takeEject() // the renderer takes the flag every frame
+    d.state.player.alive = false
+    frame(d, 121)
+    expect(d.view.object.visible).toBe(false)
+    d.state.player.alive = true
+    frame(d, 125)
+    expect(restHands(d)).toEqual(restHands(fresh()))
+    expect(d.view.takeEject()).toBe(false)
+  })
+
+  it('the auto reload at s = W records no residual: the frame at s = W with the reload active draws the reload pose at u 0 exactly (the hand is at the rest, there is no 0.15 s fade of the last cycle pose), for both guns', () => {
+    let n = 0
+    for (const [gun, reloadS] of [['longwatch', 3.0], ['awp', 3.7]] as const) {
+      const W = boltWindow(gun)
+      const f = fresh(gun)
+      play(f, W - 1, gun)
+      expect(Math.hypot(...restHands(f)), `${gun}: the last cycle frame is not quite at rest`).toBeGreaterThan(0.001)
+      f.state.player.reloading = true
+      f.state.player.reloadTicks = Math.round(reloadS * 60) // u = 0: the first frame of the reload
+      frame(f, 100 + W)
+      // the control: the same reload from the rest, no cycle before it
+      const c = fresh(gun)
+      c.state.player.reloading = true
+      c.state.player.reloadTicks = Math.round(reloadS * 60)
+      frame(c, 100 + W)
+      for (const k of ['hands', 'part', 'mag', 'support'] as const) {
+        mesh(f.view, k).position.toArray().forEach((x, i) => expect(x, `${gun} ${k} ${i}`).toBeCloseTo(mesh(c.view, k).position.toArray()[i]!, 9))
+      }
+      n++
+    }
+    expect(n).toBe(2)
+  })
+
+  it('a frame that jumps from before the casing instant to past the end of the window (a debug or robot step of many ticks) still reports the casing once', () => {
+    for (const gun of ['longwatch', 'awp'] as const) {
+      const f = fresh(gun)
+      frame(f, 100, 1 / 60, [shotOf(100, gun)])
+      frame(f, 105)
+      f.view.takeEject()
+      frame(f, 100 + boltWindow(gun) + 5, 0.1)
+      expect(f.view.takeEject(), gun).toBe(true)
+      expect(f.view.takeEject(), `${gun} once`).toBe(false)
+    }
+  })
+
+  it('a real timed switch inside the cycle (switchLock > 0, the old gun still shown and dropping): the old gun eases to rest over 0.15 s and does not snap in one frame, and nothing of the cycle is left when the new gun is shown', () => {
+    const s = fresh()
+    play(s, 20)
+    const before = restHands(s)
+    const resid = Math.hypot(before[0]!, before[1]!, before[2]!)
+    expect(resid).toBeGreaterThan(0.05)
+    equip(s.state.player, 'kestrel', 'p10')
+    s.state.player.switchLock = 24
+    frame(s, 121)
+    const first = restHands(s)
+    const step = Math.hypot(first[0]! - before[0]!, first[1]! - before[1]!, first[2]! - before[2]!)
+    expect(step, 'the first frame of the switch moves the hand by the blend step, not all the way to the rest').toBeLessThanOrEqual((1.875 * resid) / 9 + 0.001)
+    expect(step).toBeGreaterThan(0)
+    expect(mesh(s.view, 'part').position.toArray(), 'the old gun still has its bolt: it drops, it does not lose it in one frame').not.toEqual([0, 0, 0])
+    // ticks pass with the lock running down; after 0.15 s the hand is at the rest and the gun is swapped at half the lock
+    for (let k = 1; k <= 24; k++) {
+      s.state.player.switchLock = 24 - k
+      frame(s, 121 + k)
+    }
+    expect(restHands(s)).toEqual(restHands(fresh('longwatch')))
+    expect(v3(mesh(s.view, 'part'))).toEqual([0, 0, 0])
+  })
+
+  it('takeEject is true once, in the frame that crosses tick 19 (Longwatch) and 20 (AWP), also when one frame holds several ticks and on the frame that starts the record (previous s = -1), and false otherwise (also false when a reload, a switch or a death ended the cycle before that tick); portCamera follows the motion layer and the ADS blend and reads a fresh matrix', () => {
+    let n = 0
+    for (const cls of ['sniper', 'boltsniper'] as const) {
+      const gun = ID[cls]
+      const at = BOLT.eject[gun]!
+      expect(at).toBe(cls === 'sniper' ? 19 : 20)
+      // tick by tick: true in exactly the frame of tick `at`
+      const f = fresh(gun as 'longwatch')
+      frame(f, 100, 1 / 60, [shotOf(100, gun)])
+      expect(f.view.takeEject(), `${gun} s 0`).toBe(false)
+      const seen: number[] = []
+      for (let s = 1; s <= boltWindow(gun) + 3; s++) {
+        frame(f, 100 + s)
+        if (f.view.takeEject()) seen.push(s)
+      }
+      expect(seen, gun).toEqual([at])
+      // one frame that holds several ticks
+      const g = fresh(gun as 'longwatch')
+      frame(g, 100, 1 / 60, [shotOf(100, gun)])
+      frame(g, 100 + at - 5)
+      expect(g.view.takeEject()).toBe(false)
+      frame(g, 100 + at + 4, 0.1)
+      expect(g.view.takeEject(), 'several ticks in one frame').toBe(true)
+      expect(g.view.takeEject(), 'once').toBe(false)
+      // the frame that starts the record is already past the instant (previous s is -1)
+      const h = fresh(gun as 'longwatch')
+      frame(h, 100 + at + 2, 1 / 60, [shotOf(100, gun)])
+      expect(h.view.takeEject(), 'the starting frame').toBe(true)
+      // a reload, a switch and a death before the instant end the cycle: no ejection
+      for (const cut of ['reload', 'switch', 'death'] as const) {
+        const c = fresh(gun as 'longwatch')
+        frame(c, 100, 1 / 60, [shotOf(100, gun)])
+        frame(c, 105)
+        if (cut === 'reload') (c.state.player.reloading = true), (c.state.player.reloadTicks = 100)
+        else if (cut === 'switch') equip(c.state.player, 'kestrel', 'p10')
+        else c.state.player.alive = false
+        frame(c, 110)
+        frame(c, 100 + at + 3)
+        expect(c.view.takeEject(), `${gun} ${cut}`).toBe(false)
+      }
+      n++
+    }
+    expect(n).toBe(2)
+    // portCamera: the port of the shown gun through the group's matrix, fresh in the frame of a new motion offset and with the ADS blend
+    const p = fresh()
+    const out = new THREE.Vector3()
+    p.view.portCamera(out)
+    const expectAt = (): THREE.Vector3 => {
+      p.view.object.updateMatrix()
+      return new THREE.Vector3(...EJECT_PORT.sniper).applyMatrix4(p.view.object.matrix)
+    }
+    expect(out.distanceTo(expectAt())).toBeLessThan(1e-9)
+    p.state.player.adsT = 0.5
+    p.state.player.sprinting = true
+    p.state.player.vel = [0, 0, -5]
+    for (let k = 0; k < 6; k++) p.view.update(p.state, 1 / 60) // the sprint pose and the ADS blend move the group; `matrixAutoUpdate` only runs at render time
+    const stale = p.view.object.matrix.clone()
+    const port = p.view.portCamera(new THREE.Vector3())
+    const want = expectAt()
+    expect(port.distanceTo(want)).toBeLessThan(1e-9)
+    expect(p.view.object.matrix.equals(stale), 'the matrix was one frame old before portCamera').toBe(false)
+    expect(port.distanceTo(out), 'the port moved with the motion layer').toBeGreaterThan(0.005)
+  })
+
+  it('the record is dropped when state.tick falls (a new match) or s is negative, and a second shot event of the player restarts the cycle at s = 0 with the rest pose', () => {
+    const f = fresh()
+    play(f, 20)
+    expect(restHands(f)).not.toEqual(restHands(fresh()))
+    frame(f, 50) // a new match: the tick fell below the last frame's
+    expect(restHands(f)).toEqual(restHands(fresh()))
+    // a negative s: a record from the future
+    const n = fresh()
+    frame(n, 100, 1 / 60, [shotOf(100)])
+    frame(n, 90)
+    expect(restHands(n)).toEqual(restHands(fresh()))
+    // a second shot at s = 20 restarts at s = 0: the hand is at the rest, the ejection comes 19 ticks later
+    const r = fresh()
+    play(r, 20)
+    expect(r.view.takeEject()).toBe(true) // the first cycle's casing at 19
+    frame(r, 121, 1 / 60, [shotOf(121)])
+    restHands(r).forEach((x, i) => expect(Math.abs(x - restHands(fresh())[i]!), `hands ${i}`).toBeLessThan(1e-9))
+    for (let k = 1; k <= 18; k++) frame(r, 121 + k)
+    expect(r.view.takeEject()).toBe(false)
+    frame(r, 121 + 19)
+    expect(r.view.takeEject()).toBe(true)
+  })
+
+  it('the cycle writes no state: a seeded match is equal with the view gun attached and not (H2), and the group is still 5 to 7 meshes with no new mesh', () => {
+    const run = (attach: boolean): string => {
+      const f = fresh()
+      for (let k = 0; k < 50; k++) {
+        f.state.tick = 100 + k
+        if (attach) f.view.update(f.state, 1 / 60, k === 0 ? [shotOf(100)] : [])
+      }
+      return JSON.stringify(f.state)
+    }
+    expect(run(true)).toBe(run(false))
+    const f = fresh()
+    play(f, 22)
+    const meshes = f.view.object.children.filter((c) => (c as THREE.Mesh).isMesh)
+    expect(meshes.length).toBeGreaterThanOrEqual(5)
+    expect(meshes.length).toBeLessThanOrEqual(7)
+    expect(meshes.map((m) => m.name).sort()).toEqual(['gun', 'hands', 'mag', 'part', 'spare', 'support'])
   })
 })

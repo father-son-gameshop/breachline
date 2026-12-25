@@ -4,12 +4,18 @@
 import type { MapData, Vec3 } from './map/map'
 import { gunClassOf, type GunClass } from './render/guns'
 import { stride } from './render/motion'
+import { BIG_BLAST } from './render/fxflag'
+import { boltFxActive } from './render/boltcycle'
 import { hash } from './render/look'
+import { cuesFor, shellCues } from './render/reload'
 import { ZONE_STEPS, zoneAt, zonesOf } from './render/zones'
+import { ATTACK, CASING_TINK, CLASS_EXTRA, CUE_RECIPES, CUE_TONE, type Layer, layerEnd, modalEnvelope, type Recipe } from './reloadcues'
+import { BOLT, boltWindow, isBoltGun } from './sim/bolt'
 import { raycastBoxes, segmentClear } from './sim/raycast'
+import { fuseCountdown } from './sim/selectors'
 import { DEFAULT_SETTINGS, type Settings } from './settings'
 import type { Actor, SimEvent, SimState } from './sim/state'
-import { BODY, GUNS, HEALTH_BAR } from './sim/tuning'
+import { BODY, GUNS, HEALTH_BAR, ticks } from './sim/tuning'
 
 /** The switch of H6: false is silence (no file is asked for, no context is made, nothing is logged). */
 export const AUDIO = {
@@ -31,6 +37,12 @@ export const AUDIO = {
   footstepRange: 30,
   blast: { far: 40, ring: 8, ringSec: 1.5, lowpassSec: 1 },
   ambience: { thumpMin: 8, thumpMax: 25, thumpDb: -30, sea: { dbAtBounds: -12, silentAt: 60 } },
+  /**
+   * BL-157: reload cues. `lookAhead` s before its time a cue starts its voice, `overdue` s late is the most a cue may be (later: dropped), `range` m the farthest another actor's
+   * cue is heard, `baseGain` the cue gain before the class tone and the cue's own gain, `cancelFade` s of the fade before a cancelled voice stops (the recorded layer's own gain
+   * and length are the rows of `CUE_RECORDED`, BL-168).
+   */
+  reload: { lookAhead: 0.12, overdue: 0.1, range: 25, baseGain: 0.6, cancelFade: 0.01 },
 }
 
 const BIG = ['shot_rifle', 'shot_smg', 'shot_pistol', 'shot_shotgun', 'blast_near', 'blast_far', 'mag_in', 'bolt', 'casing'] as const
@@ -49,8 +61,46 @@ export const SHOT_SOUND: Record<GunClass, { file: (typeof BIG)[number] | null; r
   pistol: { file: 'shot_pistol', rate: 1.1, gain: 0.8 },
   shotgun: { file: 'shot_shotgun', rate: 1, gain: 1.1 },
   launcher: { file: null, rate: 1, gain: 1 },
+  stamped: { file: 'shot_rifle', rate: 0.94, gain: 1.05 }, // BL-118: a little deeper and louder than the rifle
+  heavypistol: { file: 'shot_pistol', rate: 0.8, gain: 1.15 }, // BL-112, BL-125: the Desert Eagle, deeper and louder than the pistol, the one gain above 1.1
+  boltsniper: { file: 'shot_rifle', rate: 0.82, gain: 1.1 }, // BL-112, BL-131: the AWP, its own triple (the sniper's rate is 0.8)
 }
-const CASING_RATE: Record<GunClass, number> = { pistol: 1.15, smg: 1.05, rifle: 1, lmg: 0.95, marksman: 0.9, shotgun: 0.8, sniper: 0.85, launcher: 1 }
+type CueName = keyof typeof CUE_RECIPES
+const MAG_CLASSES: GunClass[] = ['rifle', 'smg', 'marksman', 'stamped', 'pistol', 'heavypistol', 'boltsniper']
+/**
+ * BL-156 (Q4): the recorded `mag_in` and `bolt` clips stay as ONE extra source inside these cues, at this playback rate. The bolt layer sits in the cue that is the class's
+ * rack (in both lists of its class, so the clip plays on every reload: an empty start and a partial one), so the pistols, the heavypistol and the bolt rifle keep today's bolt sound. The pistols' own `rack_back` is synth-only (D2). The lmg, shotgun, sniper and launcher have none.
+ */
+export const CUE_RECORDED: Partial<Record<CueName, { classes: GunClass[]; file: 'mag_in' | 'bolt'; rate: number; from: number; fade: number; gain: number }>> = {
+  // BL-168: `from` seconds into the lead-trimmed clip (clip seconds), `fade` the layer's length on the audio clock, `gain` its own gain; all three required, no default
+  mag_out: { classes: MAG_CLASSES, file: 'mag_in', rate: 0.9, from: 0, fade: 0.045, gain: 0.6 },
+  mag_in: { classes: MAG_CLASSES, file: 'mag_in', rate: 1.0, from: 0.045, fade: 0.14, gain: 0.45 },
+  rack_back: { classes: ['rifle', 'smg', 'marksman', 'stamped'], file: 'bolt', rate: 1.0, from: 0, fade: 0.095, gain: 0.8 },
+  slide_fwd: { classes: ['pistol', 'heavypistol'], file: 'bolt', rate: 1.0, from: 0, fade: 0.095, gain: 0.8 },
+  bolt_back: { classes: ['boltsniper'], file: 'bolt', rate: 1.0, from: 0, fade: 0.12, gain: 0.8 },
+}
+/** The recorded layer falls linearly to 0 over the last this many seconds of its `fade` (BL-168). */
+export const RECORDED_RAMP = 0.03
+
+/** The bounds of the seeded variation of a reload cue (BL-169): pitch and rate as a fraction, level and partial level in dB, timing in seconds. */
+export const VARIATION = { pitch: 0.03, levelDb: 1.5, rate: 0.03, timing: 0.006, partialDb: 1 }
+/**
+ * The draws of one cue from its seed, pure (BL-169): each is `bound x (2 x hash(seed x 1000 + k) - 1)` with a fixed `k` (1 pitch, 2 level, 3 rate, 4 timing, 5 + i partial i). `level` is a gain
+ * on every layer, `pitch` and `rate` multipliers, `timing` seconds added to the cue's delay, `partial(i)` a gain on partial `i` of a modal layer.
+ */
+export function cueVariation(seed: number): { pitch: number; level: number; rate: number; timing: number; partial: (i: number) => number } {
+  const draw = (k: number): number => 2 * hash(seed * 1000 + k) - 1
+  return {
+    pitch: 1 + VARIATION.pitch * draw(1),
+    level: 10 ** ((VARIATION.levelDb * draw(2)) / 20),
+    rate: 1 + VARIATION.rate * draw(3),
+    timing: VARIATION.timing * draw(4),
+    partial: (i) => 10 ** ((VARIATION.partialDb * draw(5 + i)) / 20),
+  }
+}
+/** BL-157: a cue voice may evict none of these (a nearby blast's boom and ringing, the player's hurt and kill sounds). */
+const PROTECTED = ['hurt', 'kill', 'boom', 'blast', 'ringing']
+const CASING_RATE: Record<GunClass, number> = { pistol: 1.15, smg: 1.05, rifle: 1, lmg: 0.95, marksman: 0.9, shotgun: 0.8, sniper: 0.85, launcher: 1, stamped: 0.97, heavypistol: 0.9, boltsniper: 0.85 }
 
 /** The sea-wash gain by the listener's distance to the west bounds: -12 dB at 0 m, falling linearly to silence at 60 m (Longshore only). */
 export function seaGain(distanceToWest: number): number {
@@ -78,11 +128,21 @@ export interface Voice {
   cancelled: boolean
   bus: 'play' | 'ui'
   src: AudioScheduledSourceNode | null
+  /** The sources of every other layer of a synthesised cue (BL-156): started and stopped with `src`. */
+  extra: AudioScheduledSourceNode[]
+  /** The player's own reload cue (BL-157): it evicts a non-priority voice when the cap is full and is not evicted by one. */
+  priority?: boolean
+  /** The recorded layer of a cue: the buffer name and the playback rate. */
+  recorded?: { file: string; rate: number }
+  /** The seed of a synthesised cue (BL-169), so a test can read its variation with `cueVariation(v.seed)`. */
+  seed?: number
 }
 
 export type SoundStatus = 'starting' | 'on' | 'blocked' | 'muted'
 
 /** Output limiter between masterLp and the destination (proposed numbers, spec BL-112 "Limiter"). */
+/** BL-55 rule 11 (f): the grenade's tick at 2.0, 1.5, 1.0 and 0.5 s left (ticks left in `marks`); the low tick from `highFrom` up, the high one at and under it. Synthesised, no recorded file. */
+export const FUSE_TICK = { marks: [120, 90, 60, 30], highFrom: 60, low: { hz: 1000, gain: 0.3 }, high: { hz: 1600, gain: 0.35 }, seconds: 0.05 }
 export const LIMITER = { threshold: -6, knee: 0, ratio: 20, attack: 0.001, release: 0.2 }
 
 const leads = new WeakMap<AudioBuffer, number>()
@@ -117,6 +177,8 @@ export interface Audio {
   update(state: SimState, events: SimEvent[], dtSec?: number): void
   /** A UI tick (any phase). */
   uiTick(): void
+  /** BL-164: the tink of a bolt casing's first floor contact at `pos`; `cls` and `spin` are those recorded at the ejection. Silent unless the context runs and the clips are decoded. */
+  casingTink(pos: Vec3, cls: GunClass, spin: number): void
   skipped: number
   voices: Voice[]
   /** The live pieces the tests read. */
@@ -176,12 +238,14 @@ export function createAudio(opts: AudioOptions = {}): Audio {
   let sendIn = false
   let lastLive = false
   let lastSlot = -1
+  let lastTick = 0
+  let fuseSeen: number | null = null // the ticks left the last live update saw (null: none)
   let heart: { src: AudioBufferSourceNode; gain: GainNode } | null = null
   let wind = false
   let sea: GainNode | null = null
   let nextThump = 0
   let thumps = 0
-  const prev = new Map<number, { phase: number; steps: number; grounded: boolean }>()
+  const prev = new Map<number, { phase: number; steps: number; grounded: boolean; slot: number; alive: boolean }>()
   const lastPos = { eye: [0, 0, 0] as Vec3 }
 
   const base = (): number => ctx!.currentTime
@@ -297,8 +361,22 @@ export function createAudio(opts: AudioOptions = {}): Audio {
     send?: number
     delay?: number
     bus?: 'play' | 'ui'
-    synth?: (c: AudioContext, out: AudioNode, t: number) => { dur: number; src: AudioScheduledSourceNode }
+    synth?: (c: AudioContext, out: AudioNode, t: number) => Synthesised
     owner?: number
+    priority?: boolean
+  }
+  /**
+   * What a synth callback returns: `src` and every `extra` source are started at the voice's start (a source in `offsets` at that buffer offset) and stopped at its start plus `dur`;
+   * `nodes` are the layer gains, disconnected with the rest when `src` ends. `extra`, `offsets` and `nodes` are optional so a one-layer `osc` or `burst` returns just `{ dur, src }`.
+   */
+  interface Synthesised {
+    dur: number
+    src: AudioScheduledSourceNode
+    extra?: AudioScheduledSourceNode[]
+    offsets?: Map<AudioScheduledSourceNode, number>
+    recorded?: { file: string; rate: number }
+    seed?: number
+    nodes?: AudioNode[]
   }
   const buffer = (name: string): AudioBuffer | null => buffers.get(name.includes('/') ? name : `audio/${name}.ogg`) ?? null
 
@@ -322,10 +400,22 @@ export function createAudio(opts: AudioOptions = {}): Audio {
     }
     for (let i = active.length - 1; i >= 0; i--) if (active[i]!.end <= now) active.splice(i, 1)
     if (active.length >= AUDIO.maxVoices) {
-      const far = active.reduce((a, b) => (b.dist > a.dist ? b : a))
-      if (far.dist <= d) return null // the new voice is the farthest: dropped
-      far.src?.stop()
-      active.splice(active.indexOf(far), 1)
+      // BL-157: a priority voice (the player's own reload cue) evicts the eligible voice that ends first (a non-priority play-bus voice that is not a hurt, kill, boom, blast or ringing);
+      // any other newcomer follows the farthest-first rule of BL-112 but skips priority voices as candidates unless every voice is one
+      let victim: Voice | undefined
+      if (s.priority) {
+        const eligible = active.filter((a) => !a.priority && a.bus === 'play' && !PROTECTED.includes(a.kind))
+        if (eligible.length === 0) return null
+        victim = eligible.reduce((a, b) => (b.end < a.end ? b : a))
+      } else {
+        const rest = active.filter((a) => !a.priority)
+        const pool = rest.length > 0 ? rest : active
+        victim = pool.reduce((a, b) => (b.dist > a.dist ? b : a))
+        if (victim.dist <= d) return null // the new voice is the farthest: dropped
+      }
+      victim.src?.stop()
+      for (const x of victim.extra) x.stop()
+      active.splice(active.indexOf(victim), 1)
     }
     const out = c.createGain()
     out.gain.value = gain
@@ -359,10 +449,11 @@ export function createAudio(opts: AudioOptions = {}): Audio {
     let dur: number
     let rate = s.rate ?? 1
     let lead = 0
+    let made: Synthesised | undefined
     if (s.synth) {
-      const r = s.synth(c, entry, at)
-      src = r.src
-      dur = r.dur
+      made = s.synth(c, entry, at)
+      src = made.src
+      dur = made.dur
       rate = 1
     } else {
       const b = c.createBufferSource()
@@ -383,10 +474,21 @@ export function createAudio(opts: AudioOptions = {}): Audio {
       head.connect(sendGain)
       sendGain.connect(convolver!)
     }
-    if (s.synth) src.start(at)
-    else (src as AudioBufferSourceNode).start(at, lead)
-    if (s.synth) src.stop(at + dur) // a synthesised source is stopped after its length; a recording ends by itself
-    const v: Voice = { kind: s.kind, file: s.file, rate, gain, at, end: at + dur, dist: d, pos: s.pos ? ([...s.pos] as Vec3) : null, lowpass, send: bus === 'play' ? send : 0, hrtf: false, pan: 0, cancelled: false, bus, src }
+    const extra = made?.extra ?? []
+    if (made) {
+      // every source of a synthesised voice starts once now and stops once at its end; a layer that begins later is silent until then by its own gain
+      for (const n of [src, ...extra]) {
+        const offset = made.offsets?.get(n)
+        if (offset === undefined) n.start(at)
+        else (n as AudioBufferSourceNode).start(at, offset)
+        n.stop(at + dur)
+      }
+    } else (src as AudioBufferSourceNode).start(at, lead) // a recording ends by itself
+    const v: Voice = { kind: s.kind, file: s.file, rate, gain, at, end: at + dur, dist: d, pos: s.pos ? ([...s.pos] as Vec3) : null, lowpass, send: bus === 'play' ? send : 0, hrtf: false, pan: 0, cancelled: false, bus, src, extra }
+    if (s.priority) v.priority = true
+    if (made?.recorded) v.recorded = made.recorded
+    if (made?.seed !== undefined) v.seed = made.seed
+    voiceOut.set(v, out)
     active.push(v) // B2 (review 2): every voice counts toward the cap of 24; a voice with no position has distance 0, so it evicts the farthest and is evicted last
     if (panner) {
       const near = active.filter((a) => voicePanner.has(a) || a === v).sort((a, b) => a.dist - b.dist).slice(0, AUDIO.hrtfVoices)
@@ -402,7 +504,7 @@ export function createAudio(opts: AudioOptions = {}): Audio {
     if (api.voices.length > AUDIO.recorded) api.voices.splice(0, api.voices.length - AUDIO.recorded) // B2: a bounded record for the tests and the console
     if (s.owner !== undefined) pending.push({ actorId: s.owner, v })
     // B2: a finished voice lets go of its nodes and leaves `active` and `pending`
-    const nodes: AudioNode[] = [src, out, sendGain, ...chain, ...(panner ? [panner] : [])]
+    const nodes: AudioNode[] = [src, ...extra, ...(made?.nodes ?? []), out, sendGain, ...chain, ...(panner ? [panner] : [])]
     src.onended = () => {
       for (const n of nodes) n.disconnect()
       const a = active.indexOf(v)
@@ -413,6 +515,7 @@ export function createAudio(opts: AudioOptions = {}): Audio {
     return v
   }
   const voicePanner = new WeakMap<Voice, PannerNode>()
+  const voiceOut = new WeakMap<Voice, GainNode>() // the voice's own gain node, so a cancel can fade it (BL-157)
 
   // ---- synthesised sounds (0 bytes) -------------------------------------------------------------------------------------------
   const osc = (type: OscillatorType, f0: number, f1: number, dur: number, peak = 1): Spec['synth'] => (c, out, t) => {
@@ -451,6 +554,129 @@ export function createAudio(opts: AudioOptions = {}): Audio {
       start({ kind: 'thump', pos, gain: 0.9, synth: osc('sine', 120, 40, 0.3) })
     },
     click: (pos?: Vec3, delay = 0) => start({ kind: 'click', pos, delay, gain: 0.5, synth: osc('square', 1800, 900, 0.02) }),
+  }
+
+  // ---- reload cues (BL-153, BL-156, BL-157) -----------------------------------------------------------------------------------------
+  /**
+   * The synth of one reload cue: every layer of its recipe (frequencies times the class's tone), the class's extra layers, and for the cues of `CUE_RECORDED` the recorded clip, all
+   * on their own gain envelopes. `seed` (0 to 1) picks the slice of the noise buffer every noise layer starts at, so no two cues sound alike. The lmg's six muffled kinds go through
+   * one 5 kHz low-pass built here (`start()` only hands over the one entry node), except the layer the table names.
+   */
+  const synthCue = (what: CueName | Recipe, cls: GunClass, seed: number): NonNullable<Spec['synth']> => (c, out, t) => {
+    // a recipe object (the casing's tink) has no name: the lookups keyed by a cue name (the recorded layer, the class extras, the lmg's low-pass) are skipped for it (BL-164)
+    const kind = typeof what === 'string' ? what : null
+    const recipe = kind ? CUE_RECIPES[kind] : (what as Recipe)
+    const tone = CUE_TONE[cls]
+    const cut = kind && tone.lowpass?.kinds.includes(kind) ? tone.lowpass : undefined
+    const nodes: AudioNode[] = []
+    let sink: AudioNode = out
+    if (cut) {
+      const f = c.createBiquadFilter()
+      f.type = 'lowpass'
+      f.frequency.value = cut.hz
+      f.connect(out)
+      sink = f
+      nodes.push(f)
+    }
+    const vary = cueVariation(seed)
+    const pitched = tone.f * vary.pitch // the class tone and the pitch draw move every synthesised frequency; the class extras carry final numbers
+    const layers = [...recipe.layers.map((layer, i): [Layer, number, AudioNode] => [layer, pitched, kind && cut?.bypass[kind] === i + 1 ? out : sink]), ...(kind ? CLASS_EXTRA[cls]?.[kind] ?? [] : []).map((layer): [Layer, number, AudioNode] => [layer, 1, sink])]
+    const sources: AudioScheduledSourceNode[] = []
+    const rec = kind ? CUE_RECORDED[kind] : undefined
+    const buf = rec?.classes.includes(cls) ? buffer(rec.file) : null // a clip that is not decoded yet is skipped: the synthesised layers play
+    // the cue's length first: every source stops at `at + dur`, so a noise layer must start early enough for its buffer to last that long (a shorter buffer would end the voice, and disconnect it, mid-envelope)
+    const dur = Math.max(...layers.map(([l]) => layerEnd(l)), rec && buf ? rec.fade : 0)
+    const offsets = new Map<AudioScheduledSourceNode, number>()
+    for (const [l, mult, to] of layers) {
+      const at = t + (l.at ?? 0)
+      const end = t + layerEnd(l)
+      const share = l.share * vary.level // the level draw is a pure gain on every layer
+      if (l.src === 'modal') {
+        // BL-167: one sine and one gain node per partial; the partial draws are applied before the amplitudes are divided by their sum, so the layer's coherent peak is its share
+        const ps = l.partials!
+        const w = ps.map(([, level], k) => level * vary.partial(k))
+        const total = w.reduce((x, y) => x + y, 0)
+        ps.forEach(([hz, , tau], k) => {
+          const o = c.createOscillator()
+          o.type = 'sine'
+          o.frequency.setValueAtTime(hz * mult, at)
+          const e = c.createGain()
+          e.gain.value = 0
+          modalEnvelope({ amp: (share * w[k]!) / total, tau }, l.strikes).forEach(([dt, v], i) => (i === 0 ? e.gain.setValueAtTime(v, at + dt) : e.gain.linearRampToValueAtTime(v, at + dt)))
+          o.connect(e)
+          e.connect(to)
+          sources.push(o)
+          nodes.push(e)
+        })
+        continue
+      }
+      const e = c.createGain()
+      e.gain.value = 0 // a layer that begins later, or between pulses, is silent until its own envelope says otherwise
+      let src: AudioScheduledSourceNode
+      if (l.src === 'noise') {
+        const fl = l.filter!
+        const b = c.createBufferSource()
+        b.buffer = noise
+        const f = c.createBiquadFilter()
+        f.type = fl.type
+        f.Q.value = fl.Q ?? (fl.type === 'bandpass' ? 1 : 0)
+        f.frequency.setValueAtTime(fl.f0 * mult, at)
+        if (fl.f1 !== undefined) f.frequency.linearRampToValueAtTime(fl.f1 * mult, end)
+        b.connect(f)
+        f.connect(e)
+        offsets.set(b, seed * (noise!.duration - dur))
+        nodes.push(f)
+        src = b
+      } else {
+        const o = c.createOscillator()
+        o.type = l.src
+        const [f0, f1] = Array.isArray(l.f) ? l.f : [l.f!, l.f!]
+        o.frequency.setValueAtTime(f0 * mult, at)
+        o.frequency.linearRampToValueAtTime(f1 * mult, end)
+        o.connect(e)
+        src = o
+      }
+      if (l.pulses) {
+        let from = at
+        l.pulses.peaks.forEach((peak, i) => {
+          e.gain.setValueAtTime(0, from)
+          e.gain.linearRampToValueAtTime(peak * share, from + 0.001)
+          e.gain.linearRampToValueAtTime(0, from + l.pulses!.len)
+          from += l.pulses!.len + (l.pulses!.gaps[i] ?? 0)
+        })
+      } else if (l.env) {
+        // a first rise shorter than ATTACK is lengthened to it (BL-167)
+        l.env.forEach(([dt, v], i) => (i === 0 ? e.gain.setValueAtTime(v * share, at + dt) : e.gain.linearRampToValueAtTime(v * share, at + (i === 1 ? Math.max(dt, l.env![0]![0] + ATTACK) : dt))))
+      } else {
+        e.gain.setValueAtTime(0, at)
+        e.gain.linearRampToValueAtTime(share, at + ATTACK)
+        e.gain.linearRampToValueAtTime(0, end)
+      }
+      e.connect(to)
+      sources.push(src)
+      nodes.push(e)
+    }
+    let recorded: { file: string; rate: number } | undefined
+    if (rec && buf) {
+      const rate = rec.rate * vary.rate
+      const g = rec.gain * vary.level
+      const ramp = Math.min(RECORDED_RAMP, rec.fade)
+      const b = c.createBufferSource()
+      b.buffer = buf
+      b.playbackRate.value = rate
+      const e = c.createGain()
+      e.gain.setValueAtTime(rec.from > 0 ? 0 : g, t) // a clip cut in mid-sound rises over ATTACK instead of stepping
+      if (rec.from > 0) e.gain.linearRampToValueAtTime(g, t + ATTACK)
+      e.gain.setValueAtTime(g, t + rec.fade - ramp)
+      e.gain.linearRampToValueAtTime(0, t + rec.fade)
+      b.connect(e)
+      e.connect(sink)
+      offsets.set(b, leadIn(buf) + rec.from)
+      sources.push(b)
+      nodes.push(e)
+      recorded = { file: rec.file, rate }
+    }
+    return { dur, src: sources[0]!, extra: sources.slice(1), offsets, recorded, seed, nodes }
   }
 
   // ---- helpers over the state --------------------------------------------------------------------------------------------------
@@ -582,11 +808,132 @@ export function createAudio(opts: AudioOptions = {}): Audio {
       src.start()
       heart = { src, gain }
       g!.running.add('heartbeat')
-      api.voices.push({ kind: 'heartbeat', rate: 1, gain: 0.8, at: base(), end: Infinity, dist: 0, pos: null, lowpass: null, send: 0, hrtf: false, pan: 0, cancelled: false, bus: 'play', src })
+      api.voices.push({ kind: 'heartbeat', rate: 1, gain: 0.8, at: base(), end: Infinity, dist: 0, pos: null, lowpass: null, send: 0, hrtf: false, pan: 0, cancelled: false, bus: 'play', src, extra: [] })
     } else if (!low && heart) {
       heart.src.stop()
       heart = null
       g!.running.delete('heartbeat')
+    }
+  }
+
+  /**
+   * Stops the live reload cue voices of an actor (a switch, its death, a dropped queue), or of everyone when the phase leaves `live` (the sim stands still then, so they would play into
+   * the muted bus). A stop is a 10 ms fade of the voice's own gain and a timed stop of every source (no click, BL-157).
+   */
+  const cancelPending = (actorId?: number): void => {
+    const now = base()
+    for (let i = pending.length - 1; i >= 0; i--) {
+      const { actorId: id, v } = pending[i]!
+      if (actorId !== undefined && id !== actorId) continue
+      v.cancelled = true
+      const out = voiceOut.get(v)
+      if (out) {
+        out.gain.setValueAtTime(out.gain.value, now)
+        out.gain.linearRampToValueAtTime(0, now + AUDIO.reload.cancelFade)
+      }
+      for (const n of [v.src, ...v.extra]) n?.stop(now + AUDIO.reload.cancelFade) // (a voice still in its look-ahead ends at its own start: the Web Audio rule for a stop before the start)
+      pending.splice(i, 1)
+      const a = active.indexOf(v)
+      if (a >= 0) active.splice(a, 1) // it is silent within 10 ms: its slot is free
+    }
+  }
+
+  /** One actor's reload in progress (BL-157): the cues still to start. `sched` holds the context time each started cue was scheduled for (-Infinity: dropped or never heard), so a pause can rewind `next`. */
+  interface Queue {
+    weapon: string
+    cls: GunClass
+    T: number
+    N: number
+    mag0: number
+    shell: boolean // a per-shell gun: `next` counts the two cues of the current cycle `k`
+    cues: ReturnType<typeof cuesFor>
+    next: number
+    sched: number[]
+    k: number
+  }
+  const queues = new Map<number, Queue>()
+  /** BL-164: the player's shot cycle in progress: the cues of `BOLT.cues[gun]` still to start; `sched` is the context time each started cue was scheduled for (-Infinity: dropped), so a pause can rewind `next`. */
+  interface BoltQueue {
+    gun: string
+    cls: GunClass
+    tick0: number
+    next: number
+    sched: number[]
+  }
+  let boltQueue: BoltQueue | null = null
+  const dropBolt = (actorId: number): void => {
+    boltQueue = null
+    cancelPending(actorId)
+  }
+  /** Starts every bolt cue inside the look-ahead of the cycle's progress in the state (a pause keeps the queue, as the reload's), and closes the queue (BL-164 path 5). */
+  const runBolt = (state: SimState): void => {
+    const q = boltQueue
+    if (!q) return
+    const me = state.player
+    const s = state.tick - q.tick0
+    const cues = BOLT.cues[q.gun]!
+    while (q.next < cues.length) {
+      const cue = cues[q.next]!
+      const ahead = cue.start - s / 60
+      if (ahead > AUDIO.reload.lookAhead) break
+      if (ahead < -AUDIO.reload.overdue) q.sched[q.next] = -Infinity // late (a frame hitch): dropped without a sound
+      else {
+        const seed = hash(state.tick * 7 + me.id + q.next)
+        const v = start({ kind: cue.kind, pos: me.pos as Vec3, delay: Math.max(0, ahead + cueVariation(seed).timing), gain: AUDIO.reload.baseGain * CUE_TONE[q.cls].gain, synth: synthCue(cue.kind as CueName, q.cls, seed), owner: me.id, priority: true })
+        q.sched[q.next] = v ? v.at : -Infinity
+      }
+      q.next++
+    }
+    // every cue has begun sounding (or the window is over): the queue ends; a cue already sounding is not cut
+    if (s >= boltWindow(q.gun) || (q.next >= cues.length && q.sched[cues.length - 1]! <= base())) boltQueue = null
+  }
+  /** A fresh queue for the reload of `weapon` that actor `a` is in: a start event opens it, and so does the state of a reload whose event was missed. */
+  const newQueue = (weapon: string, a: Actor): Queue => {
+    const row = GUNS[weapon]!
+    const cls = gunClassOf(weapon)
+    const shell = row.pellets !== undefined
+    return { weapon, cls, T: row.reload, N: ticks(row.reload), mag0: a.mag, shell, cues: shell ? [] : cuesFor(cls, a.mag === 0), next: 0, sched: [], k: 0 }
+  }
+  /** Ends the queue and stops its live voices. */
+  const dropQueue = (actorId: number): void => {
+    queues.delete(actorId)
+    cancelPending(actorId)
+  }
+  /** Starts the voice of one cue (the player hears every cue, another actor only loud cues within 25 m of the listener now); returns the time it is scheduled for, -Infinity when none is. */
+  const scheduleCue = (state: SimState, q: Queue, a: Actor, cue: ReturnType<typeof cuesFor>[number], index: number, ahead: number): number => {
+    if (ahead < -AUDIO.reload.overdue) return -Infinity // late (a frame hitch, a background tab): dropped without a sound
+    const mine = a.id === state.player.id
+    if (!mine && (!cue.loud || dist3(lastPos.eye, a.pos) > AUDIO.reload.range)) return -Infinity
+    const seed = hash(state.tick * 7 + a.id + index)
+    const v = start({ kind: cue.kind, pos: a.pos as Vec3, delay: Math.max(0, ahead + cueVariation(seed).timing), gain: AUDIO.reload.baseGain * CUE_TONE[q.cls].gain * (cue.gain ?? 1), synth: synthCue(cue.kind, q.cls, seed), owner: a.id, priority: mine })
+    return v ? v.at : -Infinity
+  }
+  /** Starts every cue that is within the look-ahead, from the progress the actor's own state gives (the same `u` the picture reads, so a pause cannot desynchronise them). */
+  const runQueues = (state: SimState): void => {
+    for (const [id, q] of queues) {
+      const a = actorOf(state, id)!
+      if (!a.reloading) continue // the sim ended it in this frame's ticks (a switch, a death): the next frame's early pass closes the queue, no stray cue starts
+      let list: readonly ReturnType<typeof cuesFor>[number][] = q.cues
+      if (q.shell) {
+        const k = Math.max(0, a.mag - q.mag0)
+        if (k !== q.k) [q.k, q.next, q.sched] = [k, 0, []] // the counter of the cue of this cycle restarts with each shell
+        list = shellCues(k)
+      }
+      const phase = Math.min(1, Math.max(0, 1 - a.reloadTicks / q.N))
+      while (q.next < list.length) {
+        const ahead = (list[q.next]!.at - phase) * q.T
+        if (ahead > AUDIO.reload.lookAhead) break
+        q.sched[q.next] = scheduleCue(state, q, a, list[q.next]!, q.next, ahead)
+        q.next++
+      }
+    }
+  }
+  /** A pause: the cues that had a voice scheduled but not yet sounding start again on return (their voices are stopped with the rest). */
+  const rewindQueues = (): void => {
+    const now = base()
+    for (const q of boltQueue ? [...queues.values(), boltQueue] : queues.values()) {
+      const i = q.sched.findIndex((t) => t > now)
+      if (i >= 0) [q.next, q.sched.length] = [i, i]
     }
   }
 
@@ -596,11 +943,12 @@ export function createAudio(opts: AudioOptions = {}): Audio {
     switch (ev.type) {
       case 'shot': {
         if (!ev.pos || !shooter) return
-        for (let i = pending.length - 1; i >= 0; i--) if (pending[i]!.actorId === ev.actorId) {
-          pending[i]!.v.cancelled = true
-          pending[i]!.v.src?.stop()
-          pending.splice(i, 1)
+        const ownBolt = shooter.id === me.id && isBoltGun(ev.weapon ?? null) && boltFxActive() // BL-164: the player's own bolt shot has the cycle's cues and its casing's tink, not the recorded clip
+        if (ownBolt && me.alive && me.weapon === ev.weapon) { // a shot in the frame of a death or a switch opens no queue (the clip stays suppressed)
+          if (boltQueue) dropBolt(me.id) // a second shot after a sprint replaces the queue (path 7)
+          boltQueue = { gun: ev.weapon!, cls: gunClassOf(ev.weapon ?? null), tick0: ev.tick, next: 0, sched: [] }
         }
+        if (GUNS[ev.weapon ?? '']?.pellets !== undefined) dropQueue(ev.actorId!) // only the interrupting shot of a per-shell gun ends its reload sounds; any other gun's reload sounds (the bolt tail of an AK reload) play on (review 2 R2)
         const cls = gunClassOf(ev.weapon ?? null)
         const row = SHOT_SOUND[cls]
         const d = dist3(lastPos.eye, ev.pos)
@@ -611,7 +959,7 @@ export function createAudio(opts: AudioOptions = {}): Audio {
         else kinds.whoosh(ev.pos)
         if (!far) kinds.body(ev.pos)
         if (ev.suppressed) kinds.click(ev.pos)
-        if (shooter.id === me.id || d <= AUDIO.casing.range) start({ kind: 'casing', file: 'casing', pos: [shooter.pos[0], shooter.pos[1] + 0.1, shooter.pos[2]], rate: CASING_RATE[cls], delay: AUDIO.casing.delay, gain: 0.5 })
+        if (!ownBolt && (shooter.id === me.id || d <= AUDIO.casing.range)) start({ kind: 'casing', file: 'casing', pos: [shooter.pos[0], shooter.pos[1] + 0.1, shooter.pos[2]], rate: CASING_RATE[cls], delay: AUDIO.casing.delay, gain: 0.5 })
         crack(ev, shooter, me, hits)
         return
       }
@@ -647,12 +995,18 @@ export function createAudio(opts: AudioOptions = {}): Audio {
         }
         return
       case 'explosion': {
-        if (ev.weapon !== 'petrel' || !ev.pos) return
+        if (!ev.pos) return
+        // BL-55 rule 7 (d): a big blast (a frag, radius 50) is heard by any listener inside its radius at gain 1.0 with NO travel delay (the voices carry no position, so no
+        // distance delay, fall-off or wall muffling), and rings him; one beyond the radius hears nothing. The Petrel (7 m) is as it was.
+        const big = ev.weapon === 'frag' && (ev.radius ?? 0) >= BIG_BLAST.radius
+        if (ev.weapon !== 'petrel' && !big) return
         const d = dist3(lastPos.eye, ev.pos)
-        start({ kind: 'blast', file: d >= AUDIO.blast.far ? 'blast_far' : 'blast_near', pos: ev.pos, gain: 1 })
-        start({ kind: 'boom', pos: ev.pos, gain: 0.9, synth: osc('sine', 60, 40, 0.8) })
-        start({ kind: 'debris', pos: ev.pos, delay: 0.1, gain: 0.3, synth: burst('highpass', 5000, 3000, 0.5) })
-        if (d <= AUDIO.blast.ring) {
+        if (big && d >= ev.radius!) return
+        const at = big ? undefined : ev.pos
+        start({ kind: 'blast', file: d >= AUDIO.blast.far ? 'blast_far' : 'blast_near', pos: at, gain: 1 })
+        start({ kind: 'boom', pos: at, gain: 0.9, synth: osc('sine', 60, 40, 0.8) })
+        start({ kind: 'debris', pos: at, delay: 0.1, gain: 0.3, synth: burst('highpass', 5000, 3000, 0.5) })
+        if (big || d <= AUDIO.blast.ring) {
           start({ kind: 'ringing', gain: 0.15, synth: osc('sine', 4000, 4000, AUDIO.blast.ringSec) })
           const t = base()
           g!.masterLp.frequency.setValueAtTime(1000, t)
@@ -660,17 +1014,39 @@ export function createAudio(opts: AudioOptions = {}): Audio {
         }
         return
       }
+      case 'animal_hit': // BL-140 rule 12: the "hit on a soldier" row at the hit and a short grunt (110 Hz sawtooth through a 600 Hz low-pass, 0.15 s, gain 0.5), built with the synth helpers
+        if (!ev.pos) return
+        sample('impact_punch_medium', ev.tick, ev.targetId ?? 0, { pos: ev.pos, gain: 0.8 })
+        start({ kind: 'grunt', pos: ev.pos, gain: 0.5, lowpass: 600, synth: osc('sawtooth', 110, 110, 0.15) })
+        return
+      case 'animal_down': // a lower, longer grunt (80 Hz, 0.3 s); `animal_up` is silent
+        if (ev.pos) start({ kind: 'grunt', pos: ev.pos, gain: 0.5, lowpass: 600, synth: osc('sawtooth', 80, 80, 0.3) })
+        return
+      case 'scratch': // BL-148 rule 10: the Raker's scratch plays the "hit on a soldier" voice at its position
+        if (ev.pos) sample('impact_punch_medium', ev.tick, ev.targetId ?? 0, { pos: ev.pos, gain: 0.8 })
+        return
       case 'reload': {
         if (!ev.actorId || !shooter) return
         const row = GUNS[ev.weapon ?? '']
         if (!row) return
-        const pos = shooter.pos as Vec3
-        if (ev.done) return void kinds.click(pos)
-        if (ev.weapon === 'breaker12') for (let t = 0.5; t <= row.reload + 1e-9; t += 0.5) { const v = kinds.click(pos, t); if (v) pending.push({ actorId: ev.actorId, v }) }
-        start({ kind: 'mag', file: 'mag_in', pos, delay: row.reload * 0.3, gain: 0.6, owner: ev.actorId })
-        start({ kind: 'bolt', file: 'bolt', pos, delay: row.reload * 0.75, gain: 0.6, owner: ev.actorId })
+        if (ev.done) {
+          // BL-157: `done` closes the queue (no later cue) and lets the sounding voices, the last cloth included, finish; the click follows the 25 m rule for another actor
+          queues.delete(ev.actorId)
+          if (shooter.id === me.id || dist3(lastPos.eye, shooter.pos) <= AUDIO.reload.range) kinds.click(shooter.pos as Vec3)
+          return
+        }
+        // the start event opens the queue (it replaces the actor's old one); the cues start lazily from `runQueues`, as the reload's progress in the state reaches them
+        if (ev.actorId === me.id) dropBolt(me.id) // path 1: before the reload's own queue opens, so its cues are not cancelled; also after the queue closed, so a bolt_lock still sounding is cut
+        if (queues.has(ev.actorId)) dropQueue(ev.actorId)
+        queues.set(ev.actorId, newQueue(ev.weapon!, shooter))
         return
       }
+      case 'pickup': // BL-132, BL-112: the magazine-seated sound at the crate, only for the player's pickup
+        if (ev.actorId === me.id && ev.pos) start({ kind: 'pickup', file: 'mag_in', pos: ev.pos, rate: 1.0, gain: 0.8 })
+        return
+      case 'refill': // BL-133: the free refill of the player's dry gun reuses the pickup sound, heard at the player (the event has no position)
+        if (ev.actorId === me.id) start({ kind: 'pickup', file: 'mag_in', pos: me.pos, rate: 1.0, gain: 0.8 })
+        return
       case 'spawn':
         if (ev.actorId === me.id) start({ kind: 'spawn', gain: 0.3, synth: osc('sine', 500, 900, 0.18) })
         return
@@ -719,15 +1095,59 @@ export function createAudio(opts: AudioOptions = {}): Audio {
       gr.play.gain.setValueAtTime(live ? 0 : 1, t)
       gr.play.gain.linearRampToValueAtTime(live ? 1 : 0, t + (live ? 0 : AUDIO.fadeOut))
       lastLive = live
+      if (!live) {
+        rewindQueues()
+        cancelPending()
+      }
     }
     for (const ev of events) if (ev.type === 'match_end') start({ kind: 'match_end', bus: 'ui', gain: 0.4, synth: osc('triangle', 440, 220, 0.8) })
     if (live) {
       const hits = events.filter((e) => e.type === 'hit')
       hurtKeys.clear()
+      // BL-157: the cancel detection runs BEFORE the events, so an actor that switched and started a new reload in one frame keeps the new queue
+      if (state.tick < lastTick) {
+        queues.clear() // a new match
+        boltQueue = null // path 6: no stray cue when the tick catches up
+        cancelPending()
+      }
+      lastTick = state.tick
+      const actors = [me, ...state.bots]
+      for (const a of actors) {
+        const st = prev.get(a.id) ?? { phase: 0, steps: 0, grounded: a.grounded, slot: a.slot, alive: a.alive }
+        if (a.slot !== st.slot || (st.alive && !a.alive)) dropQueue(a.id) // a switch or a death ends the reload, finishing voices included
+        st.slot = a.slot
+        st.alive = a.alive
+        prev.set(a.id, st)
+      }
+      let done: Set<number | undefined> | null = null // the actors whose reload finished in this frame, built when a queue needs it
+      for (const [id, q] of queues) {
+        const a = actorOf(state, id)
+        if (!a || a.weapon !== q.weapon) dropQueue(id)
+        else if (!a.reloading) {
+          done ??= new Set(events.filter((e) => e.type === 'reload' && e.done).map((e) => e.actorId))
+          if (done.has(id)) queues.delete(id) // finished: no later cue, the sounding ones play out
+          else dropQueue(id) // cancelled by anything else
+        }
+      }
+      // a reload whose start event was missed (a suspended context, a frame that was not live) still gets its sounds, from the state
+      for (const a of actors) if (a.reloading && a.alive && a.weapon && !queues.has(a.id)) queues.set(a.id, newQueue(a.weapon, a))
+      if (boltQueue && (me.weapon !== boltQueue.gun || !me.alive)) dropBolt(me.id) // paths 2 and 3: a switch, a death
       for (const ev of events) onEvent(ev, state, hits)
+      runQueues(state)
+      runBolt(state)
+      // BL-55 rule 11 (f): one tick per frame at most, for the lowest mark crossed from above; a press (150) and the blast (0) make none
+      const fuseLeft = fuseCountdown(state)?.left ?? null
+      if (fuseLeft !== null) {
+        const crossed = FUSE_TICK.marks.filter((m) => fuseLeft <= m && m < (fuseSeen ?? 150))
+        if (crossed.length) {
+          const t = Math.min(...crossed) > FUSE_TICK.highFrom ? FUSE_TICK.low : FUSE_TICK.high
+          start({ kind: 'fuse', bus: 'play', gain: t.gain, synth: osc('sine', t.hz, t.hz, FUSE_TICK.seconds) })
+        }
+      }
+      fuseSeen = fuseLeft
       // render-side detection (the BL-69 amendment): footsteps from the swing phase, landing, weapon switch, the heartbeat
-      for (const a of [me, ...state.bots]) {
-        const st = prev.get(a.id) ?? { phase: 0, steps: 0, grounded: a.grounded }
+      for (const a of actors) {
+        const st = prev.get(a.id) ?? { phase: 0, steps: 0, grounded: a.grounded, slot: a.slot, alive: a.alive }
         const speed = Math.hypot(a.vel[0], a.vel[2])
         const crouched = a.stance === 'crouch' || a.stance === 'slide'
         const walking = a.alive && a.grounded && speed >= 0.5 && (a.id === me.id || !crouched)
@@ -754,6 +1174,13 @@ export function createAudio(opts: AudioOptions = {}): Audio {
     }
   }
 
+  const casingTink = (pos: Vec3, cls: GunClass, spin: number): void => {
+    if (!AUDIO.enabled || !g || !ctx) return
+    if (!decoded || (ctx.state !== undefined && ctx.state !== 'running')) return // the guard of update(): never queue a voice on a suspended clock
+    // a world sound: priority, and NO owner, so no per-actor cancel and no pause cancel touches it (BL-164)
+    start({ kind: 'casing_tink', pos, gain: AUDIO.reload.baseGain * CUE_TONE[cls].gain * 0.7, synth: synthCue(CASING_TINK, cls, hash(spin + 4)), priority: true })
+  }
+
   const uiTick = (): void => {
     if (AUDIO.enabled && g && ctx) tick(undefined, 'ui', 0.3)
   }
@@ -763,6 +1190,7 @@ export function createAudio(opts: AudioOptions = {}): Audio {
     startAudio,
     update,
     uiTick,
+    casingTink,
     get skipped() {
       return api.skipped
     },

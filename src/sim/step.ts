@@ -1,11 +1,14 @@
 // One sim tick (BL-1, BL-R1): step(state, frames, map) -> events. Pure: no clock, no keyboard, no Math.random.
 import type { MapData } from '../map/map'
-import { EVENT_LOG_CAP, type InputFrame, type SimEvent, type SimState, allActors } from './state'
+import { EVENT_LOG_CAP, type InputFrame, PLAYER_ID, type SimEvent, type SimState, allActors, buttonMask } from './state'
+import { moveAnimals, reviveAnimals, scratchAll } from './animals'
 import { linkDeath, regenerate } from './damage'
+import { stepGrenades } from './grenades'
 import { checkMatchEnd, respawnAll } from './match'
 import { stepMissiles } from './missiles'
 import { stepMovement } from './movement'
-import { tickTimers, weaponControls, weaponFire } from './weapons'
+import { stepPickups, stepRefill } from './pickups'
+import { resupplyDryAi, tickTimers, weaponControls, weaponFire } from './weapons'
 
 /**
  * Advances the state by one tick (1/60 s) and returns the events of that tick. Does nothing unless phase is `live`.
@@ -14,11 +17,18 @@ import { tickTimers, weaponControls, weaponFire } from './weapons'
  */
 export function step(state: SimState, frames: Record<number, InputFrame>, map: MapData): SimEvent[] {
   const events: SimEvent[] = []
-  if (state.phase !== 'live') return events
+  if (state.phase !== 'live') {
+    const f = frames[PLAYER_ID]
+    if (f) state.player.grenadeHeld = (f.buttons & buttonMask('grenade')) !== 0 // a G held outside live is no press edge when the match goes live (BL-55 rule 3)
+    return events
+  }
   state.tick += 1
   if (state.timeLeft > 0) state.timeLeft -= 1
   respawnAll(state, map, events)
   const actors = allActors(state)
+  reviveAnimals(state, actors, map, events) // BL-147 rule 4: animal revive, animal movement, the grenade phase (timers, press or release, flight; BL-55), then the missiles
+  moveAnimals(state, actors, map)
+  stepGrenades(state, frames, actors, map, events)
   stepMissiles(state, actors, map, events) // before the actor loop: a missile launched in tick L first moves in L + 1 (BL-83)
   for (const a of actors) {
     if (!a.alive) continue
@@ -29,8 +39,12 @@ export function step(state: SimState, frames: Record<number, InputFrame>, map: M
     stepMovement(a, frame, actors, map)
     weaponFire(state, a, frame, prev, actors, map, events)
   }
+  for (const a of state.bots) if (a.alive) resupplyDryAi(state, a) // BL-122 item 8b
+  scratchAll(state, actors, map, events) // BL-148 rule 4: after the actor loop, before linkDeath, so a scratched player takes his bodyguards with him
   linkDeath(state, events) // BL-91
   for (const a of actors) regenerate(state, a)
+  stepPickups(state, events, map) // BL-132: expiry, then the player's pickup, then the new drops
+  stepRefill(state, events) // BL-133: after the pickup, so a crate taken in this tick cancels the timer
   checkMatchEnd(state, events)
   if (events.length > 0) state.events.push(...events)
   if (state.events.length > EVENT_LOG_CAP) state.events.splice(0, state.events.length - EVENT_LOG_CAP)

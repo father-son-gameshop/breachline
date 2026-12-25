@@ -3,7 +3,7 @@ import type { MapData, Vec3 } from '../map/map'
 import { type BotBrains, createBotBrains, newBrain, spawnBots, thinkAll } from '../sim/bots'
 import { type Actor, type ButtonName, type Difficulty, type InputFrame, type SimEvent, type SimState, type Team, buttonMask, createActor, createState, emptyFrame, equip } from '../sim/state'
 import { step } from '../sim/step'
-import { BODY } from '../sim/tuning'
+import { BODY, BOT } from '../sim/tuning'
 
 /** An empty 100 x 20 x 100 m arena with the given boxes; the A spawn is at (50, 0, 50). */
 export function arena(boxes: { min: Vec3; max: Vec3; material?: string }[] = []): MapData {
@@ -23,9 +23,14 @@ export function arena(boxes: { min: Vec3; max: Vec3; material?: string }[] = [])
   }
 }
 
-/** A standing enemy `distance` metres north of the player's spawn (the player faces north), added to the bots list. */
+/**
+ * A standing enemy `distance` metres north of the player's spawn (the player faces north), added to the bots list.
+ * It has armour 0 and no helmet, as the kill-count lines of the specs assume (BL-119); a test of the armour rule sets `armour` and `helmet` itself.
+ */
 export function addEnemy(s: { state: SimState }, distance: number, id = 2, team: Team = 'B'): Actor {
   const enemy = createActor(id, team, [50, 0, 50 - distance], 0)
+  enemy.armour = 0
+  enemy.helmet = false
   s.state.bots.push(enemy)
   return enemy
 }
@@ -47,9 +52,9 @@ export interface Held {
  * A match with bots, stepped the way game.tickOnce does it: bot frames from `thinkAll`, the player's frame from `player(tick)`
  * (default: standing still, facing where it spawned). Records every frame set so a run can be replayed (BL-R7).
  */
-export function botWorld(map: MapData, opts: { seed?: number; difficulty?: Difficulty; bots?: boolean; player?: (tick: number) => InputFrame; bodyguard?: { primary: string; secondary: string } | null } = {}) {
+export function botWorld(map: MapData, opts: { seed?: number; difficulty?: Difficulty; bots?: boolean; player?: (tick: number) => InputFrame; bodyguard?: { primary: string; secondary: string } | null; bodyguards?: { primary: string; secondary: string }[] | null } = {}) {
   const seed = opts.seed ?? 1
-  const state = createState(map, { mode: 'tdm', difficulty: opts.difficulty ?? 'regular', seed, bodyguard: opts.bodyguard })
+  const state = createState(map, { mode: 'tdm', difficulty: opts.difficulty ?? 'regular', seed, bodyguard: opts.bodyguard, bodyguards: opts.bodyguards })
   const brains = createBotBrains(seed)
   if (opts.bots !== false) spawnBots(state, brains, map)
   const idle = emptyFrame(state.player.id, state.player.yaw)
@@ -90,11 +95,12 @@ export function addBot(w: { state: SimState; brains: BotBrains }, team: Team, po
   return bot
 }
 
-/** Adds a hand-placed bodyguard (team A, guards the player, GUARD brain; BL-91) to a world from `botWorld`. */
-export function addGuard(w: { state: SimState; brains: BotBrains }, pos: Vec3, yaw = 0, id = 100): Actor {
+/** Adds a hand-placed bodyguard (team A, guards the player, GUARD brain, ORBIT for slot 5; BL-91, BL-142) to a world from `botWorld`. */
+export function addGuard(w: { state: SimState; brains: BotBrains }, pos: Vec3, yaw = 0, id = 100, slot = 1): Actor {
   const bot = addBot(w, 'A', pos, yaw, id)
   bot.guardOf = w.state.player.id
-  w.brains.bots[id] = newBrain(`guard-${id}`, pos, 'GUARD')
+  bot.guardSlot = slot
+  w.brains.bots[id] = newBrain(`guard-${id}`, pos, slot === 5 ? 'ORBIT' : 'GUARD')
   return bot
 }
 
@@ -123,5 +129,21 @@ export function sim(map: MapData, seed = 1) {
       return speeds
     },
     speed: () => Math.hypot(state.player.vel[0], state.player.vel[2]),
+  }
+}
+
+/** The `BOT` lever constants of BL-178 to BL-181 at their off values: with them every lever is off and the bots play as at 78f5781 (BL-177 revert paragraph). */
+export const LEVERS_OFF = { fireRange: 1e9, nearView: -1, nearReactRange: 0, nearPrefer: 0, cornerRange: -1, swapRange: 0, holdCap: 1e9, seekArrive: 1e9, seekDeaf: 0 }
+
+/** Runs `fn` with `BOT` constants replaced by cast (BOT is a readonly `as const` object) and puts the old values back in `finally`, also when `fn` throws. */
+export function withBot<T>(over: Record<string, number>, fn: () => T): T {
+  const bot = BOT as unknown as Record<string, number>
+  for (const k of Object.keys(over)) if (!(k in bot)) throw new Error(`withBot: BOT has no lever '${k}'`)
+  const old = Object.fromEntries(Object.keys(over).map((k) => [k, bot[k]!]))
+  Object.assign(bot, over)
+  try {
+    return fn()
+  } finally {
+    Object.assign(bot, old)
   }
 }

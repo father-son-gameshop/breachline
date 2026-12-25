@@ -1,10 +1,10 @@
 # Breachline
 
-A fast military first-person shooter that runs in a browser tab: you and your squad of bots against a bot team, on two
+A fast military first-person shooter that runs in a browser tab: you and your squad of bots against a bot team, on three
 original maps. Built with TypeScript, [three.js](https://threejs.org/) and Vite. Original world, names, maps and look.
 
 - **Modes:** Team Deathmatch (10:00, most kills wins) and Control (three capture points).
-- **Maps:** Longshore (default; a 120 x 90 m port with two- and three-floor buildings, 8 v 8) and Saltworks (6 v 6).
+- **Maps:** Ridgeline (default; the big map: five bodyguards, animals, 20 v 20 with enterable buildings), Longshore (a 120 x 90 m port, 8 v 8), Saltworks (6 v 6) and Foundry (a 140 x 100 m factory of rooms and corridors under one roof, five bodyguards, 20 v 20, no long shot); the other three load with `?map=longshore`, `?map=saltworks` and `?map=foundry`.
 - **Guns:** eight classes (assault rifle, SMG, shotgun, marksman rifle, sniper, LMG, launcher, pistol), each with its own
   model in first person and on the soldiers.
 - **Bots:** they take cover, use the upper floors, miss sometimes and are never aimbots; one bodyguard stays near you.

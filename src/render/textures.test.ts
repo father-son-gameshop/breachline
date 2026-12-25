@@ -158,6 +158,52 @@ describe('the world image files (BL-105)', () => {
   })
 })
 
+const GUNS_DIR = path.join(root, 'public/textures/guns')
+/** The two wood files of BL-124: path under `public/textures/guns/`, size in bytes (Poly Haven's files API, confirmed by the download) and sha256 of the download. */
+const WOOD_FILES: [string, number, string][] = [
+  ['black_walnut_veneer_01/black_walnut_veneer_01_diff_1k.jpg', 592588, '2598699fd562bb83e2fad1b2d4e02b5d93b29a90f9bec8157b9d6008af2c5cfb'],
+  ['black_walnut_veneer_01/black_walnut_veneer_01_nor_gl_1k.jpg', 403301, '0f5645dc6d17b98cc7b7ed7a2348bed47faf950b79be0f6431d8bec1cfb31a93'],
+]
+
+describe('the gun wood files (BL-124)', () => {
+  it('public/textures/guns holds exactly the two files of the table; CREDITS.md lists each with source page, direct URL, size and sha256 in the format of the world folder; every size and sha256 matches the file on disk; each is an 8-bit JPEG whose size is read from the SOF marker; their sum is at most 1,048,576 bytes', () => {
+    const onDisk = (fs.readdirSync(GUNS_DIR, { recursive: true }) as string[]).filter((f) => fs.statSync(path.join(GUNS_DIR, f)).isFile()).sort()
+    expect(onDisk).toEqual([...WOOD_FILES.map(([f]) => f), 'CREDITS.md'].sort())
+    const credits = fs.readFileSync(path.join(GUNS_DIR, 'CREDITS.md'), 'utf8')
+    expect(credits).toContain('CC0')
+    expect(credits).toContain('https://polyhaven.com/license')
+    expect(credits).toContain('| File | Source page | Direct URL | Bytes | sha256 |')
+    let sum = 0
+    for (const [file, bytes, hash] of WOOD_FILES) {
+      const row = credits.split('\n').find((l) => l.includes(`guns/${file}`))
+      expect(row, `${file} is listed in CREDITS.md`).toBeDefined()
+      expect(row, `${file} source page`).toContain('https://polyhaven.com/a/black_walnut_veneer_01')
+      expect(row, `${file} direct URL`).toContain(`https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/${file}`)
+      expect(row, `${file} size`).toContain(`| ${bytes} |`)
+      expect(row, `${file} sha256`).toContain(hash)
+      const disk = path.join(GUNS_DIR, file)
+      expect(fs.statSync(disk).size, `${file} size on disk`).toBe(bytes)
+      expect(sha256(disk), `${file} sha256 on disk`).toBe(hash)
+      expect(jpegFrame(disk), file).toEqual({ width: 1024, height: 1024, bits: 8 })
+      sum += bytes
+    }
+    expect(sum).toBe(995_889)
+    expect(credits).toContain('Total: 995889 bytes')
+    expect(sum).toBeLessThanOrEqual(1_048_576)
+  })
+
+  it('the graphics memory of the two wood maps, from the headers (1024 x 1024, RGBA8 with a mip chain), is 11,184,810 bytes and at most 12 MiB (12,582,912); the mean level 10 of the shader is the 1 x 1 mip of those maps', () => {
+    let bytes = 0
+    for (const [file] of WOOD_FILES) {
+      const { width, height } = jpegFrame(path.join(GUNS_DIR, file))
+      expect(Math.log2(width)).toBe(10) // WOOD_MEAN_LOD of surface.ts
+      bytes += Math.floor(width * height * 4 * (4 / 3)) // 5,592,405 each, as the spec adds them
+    }
+    expect(bytes).toBe(11_184_810)
+    expect(bytes).toBeLessThanOrEqual(12 * 1024 * 1024)
+  })
+})
+
 describe('the sky file (BL-108)', () => {
   it('the HDR file is a Radiance file ("#?RADIANCE" header, 1024 x 512), its size (1,435,119) and sha256 (the full value in "File" above) are pinned in the test and match the CREDITS.md of the folder', () => {
     const [file, bytes, hash] = SKY_FILE
@@ -383,12 +429,13 @@ describe('WORLD and the loader (BL-105)', () => {
       expect(url.includes('public/'), url).toBe(false)
       expect(fs.existsSync(path.join(root, 'public', url)), `${url} exists under public/`).toBe(true)
     }
-    // the figures: 4 files under textures/figures/ (the fifth is the world's, asked for by its textures/world/ URL)
+    // the figures: 4 files under textures/figures/ (the fifth is the world's, asked for by its textures/world/ URL) and the 2 wood files of BL-124 under textures/guns/
     resetTextureCache()
     const fig = recording()
     expect(await loadFigureDetail({ loader: fig.loader })).not.toBeNull()
-    expect(fig.urls).toHaveLength(5)
+    expect(fig.urls).toHaveLength(7)
     expect(fig.urls.filter((u) => u.startsWith('textures/figures/'))).toHaveLength(4)
+    expect(fig.urls.filter((u) => u.startsWith('textures/guns/'))).toHaveLength(2)
     expect(fig.urls.filter((u) => u.startsWith('textures/world/'))).toEqual(['textures/world/blue_metal_plate/blue_metal_plate_nor_gl_1k.jpg'])
     for (const url of fig.urls) {
       expect(url.startsWith('/'), url).toBe(false)
@@ -397,32 +444,52 @@ describe('WORLD and the loader (BL-105)', () => {
     }
   })
 
-  it('FIGURE_DETAIL pins the tile sizes 3.57, 3.77, 1.015, 0.4 and 2.0 per metre, the strengths 1.0 and 0.7, the 10 s limit and enabled true', () => {
-    expect(FIGURE_DETAIL.perMetre).toEqual({ fab: 3.57, web: 3.77, poly: 1.015, met: 0.4, lea: 2.0 })
-    expect(FIGURE_DETAIL.strength).toEqual({ poly: 0.7, other: 1.0 })
+  it('FIGURE_DETAIL pins the tile sizes 3.57, 3.77, 1.015, 0.4, 2.0 and (wood, BL-124) 1.25 per metre, the strengths 1.0 and 0.7 (wood 1.0), the 10 s limit and enabled true', () => {
+    expect(FIGURE_DETAIL.perMetre).toEqual({ fab: 3.57, web: 3.77, poly: 1.015, met: 0.4, lea: 2.0, wood: 1.25 })
+    expect(FIGURE_DETAIL.strength).toEqual({ poly: 0.7, wood: 1.0, other: 1.0 })
     expect(FIGURE_DETAIL.loadTimeoutMs).toBe(10_000)
+    expect(FIGURE_DETAIL.woodTimeoutMs).toBe(2_000) // BL-124: the optional wood pair has its own, shorter limit (review 2 R4)
     expect(FIGURE_DETAIL.enabled).toBe(true)
   })
 
+  it('a wood pair that never answers holds the figure set for 2 s, not for the 10 s limit of the figure maps (BL-124, review 2 R4)', async () => {
+    vi.useFakeTimers()
+    try {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+      resetTextureCache()
+      const slowWood = (url: string): Promise<THREE.Texture> => (url.includes('black_walnut') ? new Promise<THREE.Texture>(() => undefined) : recording().loader(url))
+      let set: Awaited<ReturnType<typeof loadFigureDetail>> | undefined
+      void loadFigureDetail({ loader: slowWood }).then((s) => (set = s))
+      await vi.advanceTimersByTimeAsync(1900)
+      expect(set, 'still waiting at 1.9 s').toBeUndefined()
+      await vi.advanceTimersByTimeAsync(200)
+      expect(Object.keys(set!), 'resolved by 2.1 s without the wood').toEqual(['fab', 'web', 'lea', 'poly', 'met'])
+      expect(warn).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('FIGURE_DETAIL maps each kind to its file as the table says: camo (0) and fabric (1) to stretch_poplin, web (2) to bi_stretch, poly (3) to weathered_pvc_tank, leather (8) to fabric_leather_02, metal (4) and rail (7) to blue_metal_plate, lens (6) to none; with the tile sizes and strengths of the line above', () => {
-    expect(MK).toMatchObject({ camo: 0, fabric: 1, web: 2, poly: 3, leather: 8, metal: 4, rail: 7, lens: 6 })
-    expect(FIGURE_DETAIL.packOfKind).toEqual({ camo: 'stretch_poplin', fabric: 'stretch_poplin', web: 'bi_stretch', poly: 'weathered_pvc_tank', leather: 'fabric_leather_02', metal: 'blue_metal_plate', rail: 'blue_metal_plate', lens: null })
+    expect(MK).toMatchObject({ camo: 0, fabric: 1, web: 2, poly: 3, leather: 8, metal: 4, rail: 7, lens: 6, wood: 9 })
+    // BL-124: wood (9) to black_walnut_veneer_01, 9 kinds in all
+    expect(FIGURE_DETAIL.packOfKind).toEqual({ camo: 'stretch_poplin', fabric: 'stretch_poplin', web: 'bi_stretch', poly: 'weathered_pvc_tank', leather: 'fabric_leather_02', metal: 'blue_metal_plate', rail: 'blue_metal_plate', lens: null, wood: 'black_walnut_veneer_01' })
     expect(Object.keys(FIGURE_DETAIL.packOfKind).sort()).toEqual(Object.keys(MK).sort())
   })
 
-  it('loadFigureDetail({ loader: stub }) gives the 5 textures (NoColorSpace, RepeatWrapping, mipmaps, anisotropy 8) and resolves null with one console.warn when one file fails or a never-resolving stub passes the limit (timeoutMs 20); it never throws; and with a shared stub loader, loadWorldTextures and loadFigureDetail called one after the other (after one resetTextureCache()) ask the loader for the file blue_metal_plate_nor_gl_1k.jpg once and hand back the same Texture object', async () => {
+  it('loadFigureDetail({ loader: stub }) gives the 7 textures (the diffuse map of the wood in SRGBColorSpace, the other six NoColorSpace; RepeatWrapping, mipmaps, anisotropy 8) and resolves null with one console.warn when one file fails or a never-resolving stub passes the limit (timeoutMs 20); it never throws; and with a shared stub loader, loadWorldTextures and loadFigureDetail called one after the other (after one resetTextureCache()) ask the loader for the file blue_metal_plate_nor_gl_1k.jpg once and hand back the same Texture object', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
     const ok = recording()
     const set = (await loadFigureDetail({ loader: ok.loader }))!
-    expect(Object.keys(set)).toEqual(['fab', 'web', 'lea', 'poly', 'met'])
-    for (const t of Object.values(set)) {
-      expect(t.colorSpace).toBe(THREE.NoColorSpace)
+    expect(Object.keys(set)).toEqual(['fab', 'web', 'lea', 'poly', 'met', 'wood', 'woodDiff'])
+    for (const [key, t] of Object.entries(set)) {
+      expect(t.colorSpace, key).toBe(key === 'woodDiff' ? THREE.SRGBColorSpace : THREE.NoColorSpace)
       expect([t.wrapS, t.wrapT]).toEqual([THREE.RepeatWrapping, THREE.RepeatWrapping])
       expect(t.generateMipmaps).toBe(true)
       expect(t.minFilter).toBe(THREE.LinearMipmapLinearFilter)
       expect(t.anisotropy).toBe(8)
     }
-    expect(new Set(Object.values(set)).size).toBe(5)
+    expect(new Set(Object.values(set)).size).toBe(7)
     expect(warn).not.toHaveBeenCalled()
 
     // one file fails: null and exactly one warning, no throw
@@ -431,11 +498,26 @@ describe('WORLD and the loader (BL-105)', () => {
     expect(await loadFigureDetail({ loader: failOne })).toBeNull()
     expect(warn).toHaveBeenCalledTimes(1)
 
-    // nothing ever answers: null after the limit, one warning
+    // only the wood pair fails or is slow (BL-124, code review B3): the five figure maps are still returned, one warning, no wood keys
+    for (const bad of ['_diff_1k', '_nor_gl_1k.jpg']) {
+      resetTextureCache()
+      warn.mockClear()
+      const failWood = (url: string): Promise<THREE.Texture> => (url.includes('black_walnut') && url.includes(bad) ? Promise.reject(new Error('404')) : recording().loader(url))
+      const partial = (await loadFigureDetail({ loader: failWood }))!
+      expect(Object.keys(partial), bad).toEqual(['fab', 'web', 'lea', 'poly', 'met'])
+      expect(warn, bad).toHaveBeenCalledTimes(1)
+    }
+    resetTextureCache()
+    warn.mockClear()
+    const slowWood = (url: string): Promise<THREE.Texture> => (url.includes('black_walnut') ? new Promise<THREE.Texture>(() => undefined) : recording().loader(url))
+    expect(Object.keys((await loadFigureDetail({ loader: slowWood, timeoutMs: 20 }))!)).toEqual(['fab', 'web', 'lea', 'poly', 'met'])
+    expect(warn).toHaveBeenCalledTimes(1)
+
+    // nothing ever answers: null after the limit, one warning for each of the two sets
     resetTextureCache()
     warn.mockClear()
     expect(await loadFigureDetail({ loader: () => new Promise<THREE.Texture>(() => undefined), timeoutMs: 20 })).toBeNull()
-    expect(warn).toHaveBeenCalledTimes(1)
+    expect(warn).toHaveBeenCalledTimes(2)
 
     // both loaders, one shared stub: the metal plate normal map is asked for once and is the same Texture in both sets
     resetTextureCache()
@@ -443,7 +525,7 @@ describe('WORLD and the loader (BL-105)', () => {
     const world = (await loadWorldTextures({ loader: shared.loader }))!
     const figures = (await loadFigureDetail({ loader: shared.loader }))!
     expect(shared.urls.filter((u) => u.endsWith('blue_metal_plate_nor_gl_1k.jpg'))).toHaveLength(1)
-    expect(shared.urls).toHaveLength(28 + 4)
+    expect(shared.urls).toHaveLength(28 + 6)
     expect(figures.met).toBe(world.metal.nor)
   })
 

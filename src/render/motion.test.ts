@@ -95,3 +95,11 @@ describe('MOTION.enabled false is today (BL-114 to BL-116, H6)', () => {
 })
 
 const gunClassOfId = (id: string): 'rifle' | 'pistol' | 'sniper' | 'launcher' => ({ kestrel: 'rifle', p10: 'pistol', longwatch: 'sniper', petrel: 'launcher' }[id] as 'rifle' | 'pistol' | 'sniper' | 'launcher')
+
+describe('the reload rows of the MOTION table (BL-123)', () => {
+  it('MOTION.reload keeps the shell head and blend times (0.15 s each: the viewgun head of a per-shell gun and the interruption blend, BL-151, BL-154); the pose rows moved to reload.ts (BL-149); `phases`, `at` and `charge` are gone (audio.ts reads the cue lists, BL-157)', () => {
+    expect(MOTION.reload.shell).toEqual({ drop: 0.15, back: 0.15 })
+    expect(Object.keys(MOTION.reload)).toEqual(['shell'])
+    expect('charge' in MOTION).toBe(false)
+  })
+})

@@ -35,6 +35,7 @@ export function paintMk(g: THREE.BufferGeometry, hex: number, mk: number): THREE
   out.setAttribute('color', new THREE.BufferAttribute(col, 3))
   out.setAttribute('mk', new THREE.BufferAttribute(new Float32Array(n).fill(mk), 1))
   out.setAttribute('bao', new THREE.BufferAttribute(new Float32Array(n).fill(1), 1)) // baked occlusion (BL-107): 1 is none; `finish` in kit.ts bakes the real values
+  out.setAttribute('blShift', new THREE.BufferAttribute(new Float32Array(n * 3), 3)) // zero: the figure program reads `position + blShift`; the figure body sets its own (actors.ts), every other part must not leave it to the generic attribute default (fix-2, review 2 render NIT 5)
   out.clearGroups()
   return out
 }

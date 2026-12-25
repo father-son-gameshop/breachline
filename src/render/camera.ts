@@ -5,6 +5,7 @@ import type * as THREE from 'three'
 import { verticalFov } from '../settings'
 import type { Actor, SimEvent, SimState } from '../sim/state'
 import { BODY, FEEDBACK, MOVE } from '../sim/tuning'
+import { BIG_BLAST } from './fxflag'
 import { approach, createFootfall, type Footfall, MOTION, smooth } from './motion'
 
 export interface CameraPose {
@@ -87,7 +88,7 @@ export interface CameraFeel extends Feel {
 export function createFeel(settings: { reducedShake: boolean }, footfall: Footfall = createFootfall()): CameraFeel {
   const c = MOTION.camera
   const mem = { dip: 0, dipT: 1, lastVy: 0, wasGrounded: true, roll: 0 }
-  const shakes: { t: number; amp: number; rollAmp: number }[] = []
+  const shakes: { t: number; sec: number; amp: number; rollAmp: number }[] = []
   const hits: { t: number }[] = []
   const hitKeys = new Set<string>()
   let sprintT = 0
@@ -130,10 +131,12 @@ export function createFeel(settings: { reducedShake: boolean }, footfall: Footfa
       // C6: an explosion shakes by translation and roll, 1 / d up to 8 m; a hit on the player kicks back along the view and rolls
       const eyeY = p.pos[1] + (crouched ? BODY.eyeCrouch : BODY.eyeStand)
       for (const ev of events) {
-        if (ev.type === 'explosion' && ev.pos) {
+        if (ev.type === 'explosion' && ev.pos && p.alive) { // a dead viewer is not shaken, by a frag or a Petrel (fix-2, review 2 render NIT 7)
           const d = Math.hypot(ev.pos[0] - p.pos[0], ev.pos[1] - eyeY, ev.pos[2] - p.pos[2])
-          const a = shakeAmount(d)
-          if (a > 0) shakes.push({ t: 0, amp: c.shake.translation * a, rollAmp: c.shake.roll * a })
+          const big = (ev.radius ?? 0) >= BIG_BLAST.radius
+          // BL-55 rule 7 (c): a big blast shakes by the Petrel's shake at 0 m times (1 - d / radius), for 1.5 s, anywhere inside the radius; the Petrel's is 1 / d up to 8 m for 0.4 s
+          const a = big ? Math.max(0, 1 - d / ev.radius!) : shakeAmount(d)
+          if (a > 0) shakes.push({ t: 0, sec: big ? c.shake.bigSeconds : c.shake.seconds, amp: c.shake.translation * a, rollAmp: c.shake.roll * a })
         } else if (ev.type === 'hit' && ev.targetId === p.id && ev.actorId !== p.id) {
           const key = `${ev.tick}:${ev.actorId}` // F2: the pellets of one shot are one kick
           if (!hitKeys.has(key)) {
@@ -146,11 +149,11 @@ export function createFeel(settings: { reducedShake: boolean }, footfall: Footfa
       let back = 0
       for (let i = shakes.length - 1; i >= 0; i--) {
         const s = shakes[i]!
-        if (s.t >= c.shake.seconds) {
+        if (s.t >= s.sec) {
           shakes.splice(i, 1)
           continue
         }
-        const env = 1 - s.t / c.shake.seconds
+        const env = 1 - s.t / s.sec
         right += s.amp * env * Math.cos(2 * Math.PI * 22 * s.t) * rs
         up += 0.5 * s.amp * env * Math.sin(2 * Math.PI * 31 * s.t) * rs
         roll += s.rollAmp * env * Math.cos(2 * Math.PI * 19 * s.t) * rs

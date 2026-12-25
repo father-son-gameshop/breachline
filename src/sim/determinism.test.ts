@@ -11,12 +11,13 @@ import { step } from './step'
  * 1800 ticks of a scripted match with shooting: sprint, jump, crouch, fire bursts, ADS, reloads and three weapon switches (slot 1 to 2 to 3 to 1, so `slot` and `mags` are replayed),
  * against three test enemies in front of the spawn. The same seed and the same InputFrames must give the same state and events.
  */
-function run(seed: number, primary = 'kestrel'): { state: SimState; events: SimEvent[] } {
+function run(seed: number, primary = 'kestrel'): { state: SimState; events: SimEvent[]; pickupsByTick: SimState['pickups'][] } {
   const s = createState(saltworks, { mode: 'tdm', difficulty: 'regular', seed })
   equip(s.player, primary, 'p10', 'hornet')
   const spawn = s.player.pos
   for (let i = 0; i < 3; i++) s.bots.push(createActor(2 + i, 'B', [spawn[0] + (i - 1) * 0.8, spawn[1], spawn[2] - 9], 0))
   const events: SimEvent[] = []
+  const pickupsByTick: SimState['pickups'][] = []
   for (let t = 0; t < 1800; t++) {
     let buttons = t === 3 ? buttonMask('sprintToggle') : t % 211 === 0 ? buttonMask('jump') : t % 300 === 150 ? buttonMask('crouch') : 0
     if (t % 120 < 50) buttons |= buttonMask('fire')
@@ -27,8 +28,9 @@ function run(seed: number, primary = 'kestrel'): { state: SimState; events: SimE
     if (t >= 900 && t < 905) buttons |= buttonMask('weapon1')
     const moving = t < 20 || t % 500 > 450
     events.push(...step(s, { 1: { id: 1, seq: t, buttons, moveX: moving ? Math.sin(t / 50) : 0, moveZ: moving ? 1 : 0, yaw: 0.15 * Math.sin(t / 90), pitch: -0.05 } }, saltworks))
+    pickupsByTick.push(structuredClone(s.pickups))
   }
-  return { state: s, events }
+  return { state: s, events, pickupsByTick }
 }
 
 afterEach(() => vi.useRealTimers())
@@ -53,6 +55,11 @@ describe('determinism (BL-R2, BL-R3)', () => {
     expect(a).toEqual(run(7, 'breaker12'))
     expect(a.events.filter((e) => e.type === 'hit' && e.weapon === 'breaker12').length).toBeGreaterThan(8) // the script really fires pellets
   })
+  it('two matches with the same seed and the same inputs have equal pickups arrays at every tick over 1,800 ticks, and the script really drops crates (BL-132)', () => {
+    const a = run(7)
+    expect(run(7).pickupsByTick).toEqual(a.pickupsByTick)
+    expect(a.pickupsByTick.some((p) => p.length > 0)).toBe(true)
+  })
   it('a different seed gives a different state', () => {
     expect(run(7).state).not.toEqual(run(8).state)
     expect(run(7).events).not.toEqual(run(8).events)
@@ -74,9 +81,9 @@ describe('determinism (BL-R2, BL-R3)', () => {
     }
     expect(w.state.rng).toBe(gun0)
   })
-  it('a match with a bodyguard replays identically', { timeout: 30_000 }, () => {
+  it('a match with a bodyguard replays identically (seed 12: with the bots of BL-178 to BL-182 the bodyguard and the player of seed 11 no longer die in this Saltworks match)', { timeout: 30_000 }, () => {
     const play = () => {
-      const w = botWorld(saltworks, { seed: 11, bodyguard: { primary: 'harrier', secondary: 'p10' }, player: (t) => ({ id: 1, seq: t, buttons: t % 90 < 30 ? buttonMask('fire') : 0, moveX: Math.sin(t / 40), moveZ: 1, yaw: 0.3 * Math.sin(t / 70), pitch: 0 }) })
+      const w = botWorld(saltworks, { seed: 12, bodyguard: { primary: 'harrier', secondary: 'p10' }, player: (t) => ({ id: 1, seq: t, buttons: t % 90 < 30 ? buttonMask('fire') : 0, moveX: Math.sin(t / 40), moveZ: 1, yaw: 0.3 * Math.sin(t / 70), pitch: 0 }) })
       w.tick(3600)
       return { state: w.state, events: w.events, brains: w.brains }
     }
@@ -84,6 +91,28 @@ describe('determinism (BL-R2, BL-R3)', () => {
     expect(play()).toEqual(a)
     expect(a.state.bots[0]!.guardOf).toBe(1)
     expect(a.state.bots[0]!.deaths + a.state.player.deaths).toBeGreaterThan(0) // the match really fights
+  })
+  it('a match in which two bots start dry replays identically: the dry switch and the resupply are in the replay (BL-122 item 8, review S2)', { timeout: 30_000 }, () => {
+    const play = () => {
+      const w = botWorld(saltworks, { seed: 11, player: (t) => ({ id: 1, seq: t, buttons: t % 90 < 30 ? buttonMask('fire') : 0, moveX: Math.sin(t / 40), moveZ: 1, yaw: 0.3 * Math.sin(t / 70), pitch: 0 }) })
+      const [switcher, resupplied] = w.state.bots.filter((b) => b.team === 'B')
+      switcher!.mag = 0 // no round in hand, a loaded second gun: it switches
+      switcher!.reserve = [0, 0, switcher!.reserve[2]]
+      resupplied!.mag = 0 // no round anywhere: both reserves are refilled after BOT.resupplyTicks without a shot
+      resupplied!.mags = [0, 0, 0]
+      resupplied!.reserve = [0, 0, 0]
+      const trace: [number, number][] = []
+      for (let t = 0; t < 700; t++) {
+        w.tick(1)
+        trace.push([switcher!.slot, resupplied!.reserve.reduce((a, b) => a + b, 0)])
+      }
+      return { state: w.state, events: w.events, brains: w.brains, trace }
+    }
+    const a = play()
+    expect(play()).toEqual(a)
+    expect(a.trace.some(([slot]) => slot === 2), 'the dry bot switched to its other gun').toBe(true)
+    expect(a.trace[0]![1]).toBe(0)
+    expect(a.trace.some(([, reserve]) => reserve > 0), 'the dry bot was resupplied').toBe(true)
   })
   it('a Longshore match replays identically', () => {
     const play = () => {

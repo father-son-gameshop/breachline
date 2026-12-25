@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
+import { stateLine } from './stateline.js'
 import { BOT, MATCH, ticks } from '../../src/sim/tuning'
-import { GUARD_LEASH, SPAWN_DEATH_TICKS, bodyguardMetrics, outOfMap, parseLog, renderMarkdown, runMetrics, spawnDeaths, stuckActors, summarize, ttkByGun, upperFloorShare } from './metrics.js'
+import { GUARD_LEASH, SPAWN_DEATH_TICKS, bodyguardMetrics, firstContactTick, killsPerMinute, paceOf, stuckLimit, outOfMap, parseLog, paceKey, renderMarkdown, runMetrics, spawnDeaths, stuckActors, summarize, ttkByGun, upperFloorShare, dryAiCounts, dryAiShare, pickupsTaken } from './metrics.js'
 
 const map = { bounds: { min: [0, 0, 0], max: [80, 12, 60] } }
 const ev = (tick, e) => ({ type: 'event', tick, event: { tick, ...e } })
@@ -57,6 +58,7 @@ describe('average TTK per gun (C12)', () => {
   it('a respawn clears the clock; a self-kill has no TTK', () => {
     expect(ttkByGun([hit(100, 7), spawn(200, 7), hit(900, 7), kill(910, 1, 7)]).kestrel.avgTicks).toBe(10)
     expect(ttkByGun([hit(100, 7), kill(110, 7, 7)])).toEqual({})
+    expect(ttkByGun([hit(100, 7), ev(300, { type: 'kill', targetId: 7, weapon: 'scratch' })])).toEqual({}) // a scratch kill has no actorId: no `scratch` row (fix-1, review 1 robot SHOULD 4)
   })
 })
 
@@ -104,10 +106,10 @@ describe('stuck and out-of-map (C12)', () => {
     const lines = seq(12, () => actors().map((a) => (a.id === 2 ? { ...a, state: 'ENGAGE' } : a)))
     expect(stuckActors(lines, m)).toEqual([7])
   })
-  it('a bot that is ENGAGE 1.4 m from a cover point at the last sample and pinned in extent is stuck', () => {
-    const m = { ...map, coverPoints: [{ pos: [21.4, 0, 10] }] }
+  it('a bot that is ENGAGE 1.4 m from a cover point (the 2026-12-18 playtest saw RETREAT bots resting 1.27 to 1.36 m from cover) is not stuck; 1.6 m away, pinned in extent, it is stuck (COVER_HOLD_RADIUS 1.5)', () => {
     const lines = seq(12, () => actors().map((a) => (a.id === 2 ? { ...a, state: 'ENGAGE' } : a)))
-    expect(stuckActors(lines, m).sort()).toEqual([2, 7])
+    expect(stuckActors(lines, { ...map, coverPoints: [{ pos: [21.4, 0, 10] }] })).toEqual([7])
+    expect(stuckActors(lines, { ...map, coverPoints: [{ pos: [21.6, 0, 10] }] }).sort()).toEqual([2, 7])
   })
   it('a bot 3 m above a cover point is not holding cover', () => {
     const lines = seq(12, () => actors().map((a) => (a.id === 2 ? { ...a, state: 'ENGAGE' } : a)))
@@ -147,6 +149,13 @@ describe('stuck and out-of-map (C12)', () => {
     expect(stuckActors(as(23, 'GUARD')).sort()).toEqual([2, 7]) // 13 m
     expect(stuckActors(as(20, 'ROAM')).sort()).toEqual([2, 7])
   })
+  it('bodyguard 5 (guardSlot 5) in ENGAGE within 12 m of the player is not stuck, an ORBIT bot at any distance is counted like any bot, and a slot 5 beyond 12 m is counted (BL-141, BL-143)', () => {
+    const as = (x, st, guardSlot) => seq(12, () => actors().map((a) => (a.id === 2 ? { ...a, pos: [x, 0, 10], state: st, guardSlot } : a)))
+    expect(stuckActors(as(20, 'ENGAGE', 5))).toEqual([7])
+    expect(stuckActors(as(20, 'ENGAGE', 3)).sort()).toEqual([2, 7])
+    expect(stuckActors(as(23, 'ENGAGE', 5)).sort()).toEqual([2, 7])
+    expect(stuckActors(as(20, 'ORBIT', 5)).sort()).toEqual([2, 7])
+  })
   it('the GUARD hold is read at the window\'s last sample (BL-49, C12): GUARD only at the last is held, GUARD only at the first is stuck', () => {
     const as = (f) => seq(11, (i) => actors().map((a) => (a.id === 2 ? { ...a, pos: [20, 0, 10], state: f(i) } : a))) // 11 samples = exactly one 600-tick window
     expect(stuckActors(as((i) => (i === 10 ? 'GUARD' : 'ROAM')))).toEqual([7])
@@ -159,6 +168,44 @@ describe('stuck and out-of-map (C12)', () => {
       { id: 10, team: 'B', pos: [NaN, 0, 5], alive: true, hp: 1, state: 'ROAM' },
     ] })
     expect(outOfMap([state(0), state(60, bad)], map.bounds)).toBe(3)
+  })
+})
+
+describe('dry AI samples (C12, BL-122 item 8)', () => {
+  const ammo = (slot, mag, mags, reserve) => ({ slot, mag, mags, reserve })
+  const full = ammo(0, 30, [0, 0, 12], [90, 0, 36])
+  const dryBoth = ammo(0, 0, [0, 0, 0], [0, 0, 0])
+  const at = (id, a, over = {}) => ({ id, team: 'B', pos: [40, 0, 40], alive: true, hp: 100, state: 'ROAM', ...a, ...over })
+  it('dryAiShare counts the alive bot and bodyguard samples with no round in either gun and ignores the player and dead actors', () => {
+    const lines = [
+      state(0, [at(1, dryBoth, { team: 'A', state: 'PLAYER' }), at(2, full), at(3, dryBoth), at(4, dryBoth, { alive: false }), at(5, dryBoth, { state: 'GUARD' })]),
+      state(60, [at(1, dryBoth, { team: 'A', state: 'PLAYER' }), at(2, full), at(3, full), at(5, full, { state: 'GUARD' })]),
+    ]
+    expect(dryAiCounts(lines)).toEqual({ dry: 2, alive: 6 }) // the dry player and the dead bot are left out
+    expect(dryAiShare(lines)).toBeCloseTo(2 / 6)
+    expect(dryAiShare([])).toBe(0)
+  })
+  it('an actor is dry only when both guns are: a round in the magazine or the reserve of either gun, on either slot, is not dry; index 1 is ignored', () => {
+    const one = (a) => dryAiCounts([state(0, [at(2, a)])]).dry
+    expect(one(dryBoth)).toBe(1)
+    expect(one(ammo(0, 1, [0, 0, 0], [0, 0, 0]))).toBe(0) // a round in hand
+    expect(one(ammo(0, 0, [0, 0, 0], [5, 0, 0]))).toBe(0) // a reserve in hand
+    expect(one(ammo(0, 0, [0, 0, 3], [0, 0, 0]))).toBe(0) // a magazine in the other gun
+    expect(one(ammo(0, 0, [0, 0, 0], [0, 0, 7]))).toBe(0) // a reserve in the other gun
+    expect(one(ammo(2, 0, [4, 0, 0], [0, 0, 0]))).toBe(0) // slot 2 in hand, a magazine in slot 1
+    expect(one(ammo(2, 0, [0, 0, 0], [0, 0, 0]))).toBe(1)
+    expect(one(ammo(0, 0, [0, 9, 0], [0, 9, 0]))).toBe(1) // the unused middle entries do not count
+  })
+  it('a log without the ammo fields counts no sample, and the report carries the per-run and pooled share', () => {
+    expect(dryAiCounts([state(0)])).toEqual({ dry: 0, alive: 0 })
+    const m = runMetrics([{ ...run(), mapId: 'longshore' }, state(0, [at(2, dryBoth), at(3, full)])], map)
+    expect(m.dryAiShare).toBeCloseTo(0.5)
+    expect(summarize([m]).pooledByMap.longshore.dryShare).toBeCloseTo(0.5)
+    const md = renderMarkdown([m])
+    expect(md).toContain('## Dry AI samples')
+    expect(md).toContain('| 1 | 1 | 2 | 50.00% |')
+    expect(dryAiCounts([state(0, [at(2, { mag: 0, mags: [0, 0, 0], reserve: [0, 0, 0] })])])).toEqual({ dry: 0, alive: 0 }) // a reserve with no slot is skipped
+    expect(renderMarkdown([{ ...run(), mapId: 'longshore' }].map((r) => runMetrics([r, state(0)], map)))).toContain('| 1 | 0 | 0 | n/a |')
   })
 })
 
@@ -240,17 +287,20 @@ describe('bodyguard metrics (C12 Bodyguard row, BL-101)', () => {
     { type: 'end', tick: 301, result: 'draw', score: { A: 0, B: 0 }, maxDecisionMs: 412 },
   ]
   it('counts his ENGAGE share of his alive samples, his kills (no link kill, no self kill, none by others), the near-player share and the slowest decision', () => {
-    const g = bodyguardMetrics(lines)
+    const rows = bodyguardMetrics(lines)
+    expect(rows).toHaveLength(1)
+    const g = rows[0]
     expect(g.id).toBe(2)
+    expect(g.slot).toBe(1) // an older log has no guardSlot: the one guard is slot 1
     expect(g.engageShare).toBeCloseTo(2 / 5) // 5 alive samples, 2 in ENGAGE
     expect(g.kills).toBe(2)
     expect(g.nearShare).toBeCloseTo(3 / 4) // both alive in 4 samples; within 12 m in 3 of them (the 20 m one is out)
     expect(g.maxDecisionMs).toBe(412)
   })
   it('a run without a GUARD actor has no bodyguard numbers, and the report shows them', () => {
-    expect(bodyguardMetrics([run(), state(0), { type: 'end', tick: 1, result: 'draw', maxDecisionMs: 90 }])).toEqual({ id: null, engageShare: null, kills: 0, nearShare: null, near: 0, both: 0, maxDecisionMs: 90 })
+    expect(bodyguardMetrics([run(), state(0), { type: 'end', tick: 1, result: 'draw', maxDecisionMs: 90 }])).toEqual([])
     const md = renderMarkdown([runMetrics(lines, map), runMetrics([run(), state(0)], map)])
-    expect(md).toContain('| 1 | 40.00% | 2 | 75.00% | 412 |')
+    expect(md).toContain('| 1 | 1 | 40.00% | 2 | 75.00% | 412 |')
     expect(md).toContain('| 2 | n/a | n/a | n/a | n/a |')
   })
   it('pooledByMap sums the samples of the runs of one map (C12, BL-94, BL-101: across all matches)', () => {
@@ -274,5 +324,166 @@ describe('constants tied to the sim (C12, BL-91)', () => {
   it('the metric copies of the guard leash and the spawn-death window equal the sim values', () => {
     expect(GUARD_LEASH).toBe(BOT.guardLeash)
     expect(SPAWN_DEATH_TICKS).toBe(ticks(MATCH.spawnProtect))
+  })
+})
+
+describe('pickups taken (C12, C14, BL-132)', () => {
+  const pick = (tick) => ev(tick, { type: 'pickup', actorId: 1, pos: [1, 0, 2], gained: [30, 32, 12] })
+  it('pickupsTaken counts the pickup events of a run, and the report prints the pickups per match for each run and pooled per map', () => {
+    const a = runMetrics([{ ...run(), mapId: 'longshore' }, state(0), pick(100), kill(110, 1, 7), pick(200), pick(300)], map)
+    const b = runMetrics([{ ...run(), mapId: 'longshore' }, state(0)], map)
+    expect(pickupsTaken([state(0), pick(1), hit(2, 7)])).toBe(1)
+    expect([a.pickupsTaken, b.pickupsTaken]).toEqual([3, 0])
+    expect(summarize([a, b]).pooledByMap.longshore.pickups).toBe(3)
+    const md = renderMarkdown([a, b])
+    expect(md).toContain('## Pickups taken')
+    expect(md).toContain('| 1 | 3 |')
+    expect(md).toContain('| 2 | 0 |')
+    expect(md).toContain('Pooled over the 2 run(s) on longshore: 3 pickups taken = 1.50 per run.')
+  })
+  it("the state line built by the agent's stateLine has pickups as a number (the count of crates on the ground, 0 for a build without crates) and every actor's slot, mag, mags and reserve, so dryAiCounts can read it (BL-132 acceptance, review C1, C2)", () => {
+    const gun = (over = {}) => ({ id: 2, team: 'B', pos: [1, 0, 2], alive: true, hp: 100, armour: 0, state: 'ROAM', slot: 0, mag: 0, mags: [0, 0, 0], reserve: [0, 0, 0], ...over })
+    const view = { tick: 120, score: { A: 0, B: 0 }, points: [], pickups: [{ id: 1 }, { id: 2 }, { id: 3 }], player: gun({ id: 1, team: 'A', state: undefined, weapon: 'kestrel' }), bots: [gun()] }
+    const line = JSON.parse(JSON.stringify(stateLine(view)))
+    expect(line.pickups).toBe(3)
+    expect(stateLine({ ...view, pickups: undefined }).pickups).toBe(0)
+    for (const a of line.actors) expect(Object.keys(a)).toEqual(expect.arrayContaining(['slot', 'mag', 'mags', 'reserve']))
+    expect(dryAiCounts([line])).toEqual({ dry: 1, alive: 1 }) // the one bot has no round in either gun
+  })
+})
+
+describe('pace at 45 actors (BL-139, BL-141, C12 Pace)', () => {
+  // actors: 1 player and 2 (team A), 7 and 8 (team B); id 99 is an animal or a box (not an actor)
+  const base = [run(), state(0, [...actors(), { id: 8, team: 'B', pos: [41, 0, 40], alive: true, hp: 100, state: 'ROAM' }])]
+  const hitBy = (tick, actorId, targetId, over = {}) => ev(tick, { type: 'hit', actorId, targetId, damage: 30, weapon: 'kestrel', zone: 'body', ...over })
+  it('firstContactTick returns the tick of the first hit on an actor by the other team, ignores a hit on a box, a hit on a teammate and a hit on an animal, and is null for a run with none', () => {
+    const box = ev(50, { type: 'hit', actorId: 1, weapon: 'kestrel', pos: [0, 0, 0] })
+    expect(firstContactTick([...base, box, hitBy(60, 1, 2), hitBy(70, 1, 99), hitBy(500, 1, 7), hitBy(600, 7, 1)])).toBe(500)
+    expect(firstContactTick([...base, box, hitBy(60, 1, 2), hitBy(70, 1, 99)])).toBeNull()
+    expect(firstContactTick(base)).toBeNull()
+  })
+  it('firstContactTick takes the teams from the first state line and the shooter of a drone hit as ownerId (review 1, B10)', () => {
+    expect(firstContactTick([...base, hitBy(300, 500, 7, { weapon: 'wasp', ownerId: 2 })])).toBe(300) // drone 500 owned by 2 (team A) hits 7 (team B)
+    expect(firstContactTick([...base, hitBy(300, 500, 2, { weapon: 'wasp', ownerId: 2 })])).toBeNull() // the owner's own team
+    expect(firstContactTick([...base, state(10, actors().map((a) => ({ ...a, team: 'B' }))), hitBy(300, 1, 7)])).toBe(300) // a later state line does not change the teams
+  })
+  it('firstContactTick reads the team of each actor from the actors[] of the first state line, not from a bots[] field (review 2, B5)', () => {
+    const old = { ...state(0), bots: [{ id: 7, team: 'A' }, { id: 1, team: 'A' }] }
+    expect(firstContactTick([run(), old, hitBy(200, 1, 7)])).toBe(200)
+  })
+  it('killsPerMinute counts the kills after first contact, not link kills or self-kills, over the minutes from first contact to the last tick; null with no contact', () => {
+    const lines = [...base, kill(10, 1, 7), hitBy(3600, 1, 7), kill(3700, 2, 7), kill(4000, 7, 2), ev(4100, { type: 'kill', targetId: 2, weapon: 'link' }), kill(4200, 7, 7), ev(4300, { type: 'kill', targetId: 2, weapon: 'scratch' }), { type: 'end', tick: 10800, result: 'draw', score: { A: 0, B: 0 } }]
+    // contact at 3600, the end at 10800: 2 minutes; the kills at 3700 and 4000 count, the one at 10 is before, link, self and scratch kills are not kills
+    expect(paceOf(lines)).toEqual({ kills: 2, minutes: 2 })
+    expect(killsPerMinute(lines)).toBe(1)
+    expect(killsPerMinute(base)).toBeNull()
+  })
+  it('a kill event with no actorId and weapon scratch is a death of its target and a kill for nobody', () => {
+    const m = runMetrics([...base, ev(100, { type: 'kill', targetId: 2, weapon: 'scratch' })], map)
+    expect(m.botKD).toEqual({ kills: 0, deaths: 1 })
+    expect(m.killsBySide).toEqual({ A: 0, B: 0 })
+  })
+  it('the stuck limit for a run is 2 when the run has more than 24 actors (read from the first state line) and 1 otherwise', () => {
+    const many = Array.from({ length: 25 }, (_, i) => ({ id: i + 1, team: i % 2 ? 'B' : 'A', pos: [i, 0, 0], alive: true, hp: 100, state: 'ROAM' }))
+    expect(stuckLimit([run(), state(0, many)])).toBe(2)
+    expect(stuckLimit([run(), state(0, many.slice(0, 24))])).toBe(1)
+    expect(stuckLimit([run()])).toBe(1)
+    expect(runMetrics([run(), state(0, many)], map)).toMatchObject({ actorCount: 25, stuckLimit: 2 })
+  })
+  const partialRun = (seconds, kills) => runMetrics([{ ...run(), mapId: 'ridgeline', seconds }, ...base.slice(1), hitBy(1800, 1, 7), ...kills.map((t) => kill(t, 2, 7)), { type: 'end', tick: seconds * 60, result: 'draw', score: { A: 0, B: 0 }, partial: seconds < 600, seconds }], map)
+  const fullRun = (kills) => partialRun(600, kills)
+  it('a partial 300 s run is marked partial and is not pooled with full runs for kills a minute', () => {
+    const p = summarize([fullRun([2000, 2100]), partialRun(300, [2000])]).pooledByMap.ridgeline.pace
+    expect(Object.keys(p)).toEqual(['full', 'partial (300 s)'])
+    expect(p.full).toMatchObject({ runs: 1, kills: 2 })
+    expect(p['partial (300 s)']).toMatchObject({ runs: 1, kills: 1 })
+    expect(partialRun(300, []).partial).toBe(true)
+    expect(fullRun([]).partial).toBe(false)
+  })
+  it('two partial 300 s runs are pooled with each other for kills a minute, so the default Ridgeline matrix has a pooled figure, and a partial 300 s run and a partial 120 s run are not pooled together', () => {
+    const p = summarize([partialRun(300, [2000, 2100]), partialRun(300, [2000]), partialRun(120, [2000])]).pooledByMap.ridgeline.pace
+    expect(Object.keys(p)).toEqual(['partial (300 s)', 'partial (120 s)'])
+    expect(p['partial (300 s)']).toMatchObject({ runs: 2, kills: 3, withContact: 2, within45: 2 }) // the contact tick 1800 is within 2,700
+    expect(p['partial (300 s)'].minutes).toBeCloseTo(2 * (18000 - 1800) / 3600)
+    expect(p['partial (300 s)'].killsPerMinute).toBeCloseTo(3 / p['partial (300 s)'].minutes)
+    expect(p['partial (120 s)'].runs).toBe(1)
+  })
+  it('a run with no end line (a crash) is never pooled with the full runs (fix-1, review 1 robot SHOULD 5)', () => {
+    const crashed = runMetrics([{ ...run(), mapId: 'ridgeline', seconds: 600 }, ...base.slice(1), hitBy(1800, 1, 7), kill(2000, 2, 7)], map) // no `end` line
+    expect(crashed.ended).toBe(false)
+    expect(paceKey(crashed)).toBe('unfinished')
+    expect(paceKey({ partial: false, seconds: 300 })).toBe('partial (300 s)') // a hand-built object with no `ended` field falls back to the head
+    const p = summarize([fullRun([2000]), crashed]).pooledByMap.ridgeline.pace
+    expect(Object.keys(p)).toEqual(['full', 'unfinished'])
+    expect(p.full.runs).toBe(1)
+  })
+  it('a Control run with --seconds 300 that ends at the score limit before 300 s has partial false on its end line and is pooled with the full runs, not with the partial 300 s ones (fix-2, review 2 robot SHOULD 6)', () => {
+    const early = runMetrics([{ ...run(), mapId: 'ridgeline', seconds: 300 }, ...base.slice(1), hitBy(1800, 1, 7), { type: 'end', tick: 12000, result: 'win', score: { A: 200, B: 10 }, partial: false, seconds: 300 }], map)
+    expect(early.partial).toBe(false)
+    expect(paceKey(early)).toBe('full')
+    const noFlag = runMetrics([{ ...run(), mapId: 'ridgeline', seconds: 300 }, ...base.slice(1), hitBy(1800, 1, 7), { type: 'end', tick: 18000, result: 'draw', score: { A: 0, B: 0 } }], map) // an end line from before the flag: a full run, as runMetrics says
+    expect(paceKey(noFlag)).toBe('full')
+    const p = summarize([fullRun([2000]), early, partialRun(300, [2000])]).pooledByMap.ridgeline.pace
+    expect(Object.keys(p)).toEqual(['full', 'partial (300 s)'])
+    expect(p.full.runs).toBe(2)
+    expect(p['partial (300 s)'].runs).toBe(1)
+  })
+  it('paceOf of a long log with no end line does not overflow the call arguments (fix-1, review 1 robot NIT 10)', () => {
+    const lines = [...base, hitBy(100, 1, 7), ...Array.from({ length: 200_000 }, (_, i) => ({ type: 'console', tick: i, level: 'warning', text: 'x' }))]
+    expect(paceOf(lines)).toMatchObject({ kills: 0 })
+    expect(paceOf(lines).minutes).toBeCloseTo((199_999 - 100) / 3600)
+  })
+  it('the report prints first contact and kills a minute per run and pooled per map, with the targets 45 s and 22 a minute beside them', () => {
+    const md = renderMarkdown([partialRun(300, [2000, 2100]), partialRun(300, [2000])])
+    expect(md).toContain('| 1 | ridgeline | partial (300 s) | 1800 | 0.44 |')
+    expect(md).toMatch(/Pooled over the 2 partial \(300 s\) run\(s\) on ridgeline: 3 kills over 9\.00 minutes = 0\.33 a minute \(target 22 a minute\); first contact within 45 s in 2 of 2 run\(s\) \(target 45 s\)\./)
+  })
+  it('a --seconds partial run is exempt from the six-screen coverage, and the coverage list says the grenade is not used by the robot (player feature, BL-55)', () => {
+    const md = renderMarkdown([partialRun(300, [])])
+    expect(md).toContain('(partial run: exempt from the six-screen coverage, BL-141)')
+    expect(md).toContain('- grenade: not used by the robot (player feature, BL-55)')
+    expect(renderMarkdown([fullRun([])])).not.toContain('exempt from the six-screen coverage')
+  })
+})
+
+describe('five bodyguards (BL-141 (d), (e), BL-142)', () => {
+  const player = { id: 1, team: 'A', pos: [10, 0, 10], alive: true, hp: 100, state: 'PLAYER' }
+  const guard = (slot, x, st = 'GUARD', alive = true) => ({ id: slot + 1, team: 'A', pos: [x, 0, 10], alive, hp: 100, state: st, guardSlot: slot })
+  const foe = { id: 30, team: 'B', pos: [90, 0, 90], alive: true, hp: 100, state: 'ROAM', guardSlot: null }
+  const sample = (tick, guards) => state(tick, [player, ...guards, foe])
+  const lines = [
+    { ...run(), mapId: 'ridgeline' },
+    sample(0, [1, 2, 3, 4, 5].map((n) => guard(n, 14))),
+    sample(60, [guard(1, 14), guard(2, 14), guard(3, 14), guard(4, 40), guard(5, 40, 'ORBIT')]),
+    sample(120, [guard(1, 14, 'ENGAGE'), guard(2, 14), guard(3, 14), guard(4, 40), guard(5, 14, 'ENGAGE')]),
+    kill(10, 2, 30), kill(20, 6, 30), kill(30, 6, 30), kill(40, 3, 3), kill(50, 4, 30, 'link'),
+    { type: 'end', tick: 121, result: 'draw', score: { A: 0, B: 0 }, maxDecisionMs: 77 },
+  ]
+  it('bodyguardMetrics gives one row per guardSlot, and n/a for a run with none', () => {
+    const rows = bodyguardMetrics(lines)
+    expect(rows.map((r) => [r.slot, r.id])).toEqual([[1, 2], [2, 3], [3, 4], [4, 5], [5, 6]])
+    expect(rows.map((r) => r.kills)).toEqual([1, 0, 0, 0, 2]) // slot 2 killed himself and slot 3 has a link kill: neither counts
+    expect(rows.map((r) => [r.near, r.both])).toEqual([[3, 3], [3, 3], [3, 3], [1, 3], [2, 3]])
+    expect(rows[0].engageShare).toBeCloseTo(1 / 3)
+    expect(rows[4].engageShare).toBeCloseTo(1 / 3) // ORBIT is not ENGAGE
+    expect(rows.every((r) => r.maxDecisionMs === 77)).toBe(true)
+    expect(bodyguardMetrics([run(), state(0)])).toEqual([])
+    expect(renderMarkdown([runMetrics([run(), state(0)], map)])).toContain('| 1 | n/a | n/a | n/a | n/a | n/a |')
+  })
+  it('pooledByMap gives the near-player share per bodyguard slot, and the report prints the 90% target for each', () => {
+    const r = runMetrics(lines, { bounds: { min: [-9, -9, -9], max: [999, 99, 999] } })
+    const m = summarize([r, r]).pooledByMap.ridgeline
+    expect(m.slots[1]).toMatchObject({ near: 6, both: 6, nearShare: 1 })
+    expect(m.slots[4]).toMatchObject({ near: 2, both: 6 })
+    expect(m.near).toBe(24) // (3 + 3 + 3 + 1 + 2) per run, two runs
+    const md = renderMarkdown([r, r])
+    expect(md).toContain('slot 1: 6 of 6 = 100.00% (target 90% met)')
+    expect(md).toContain('slot 4: 2 of 6 = 33.33% (target 90% missed)')
+  })
+  it('the state line entry carries guardSlot and the state ORBIT', () => {
+    const b = (over) => ({ id: 3, team: 'A', pos: [1, 0, 2], alive: true, hp: 100, armour: 0, state: 'ORBIT', slot: 0, mag: 1, mags: [0, 0, 0], reserve: [0, 0, 0], guardSlot: 5, ...over })
+    const view = { tick: 60, score: { A: 0, B: 0 }, points: [], player: b({ id: 1, state: undefined, weapon: 'kestrel', guardSlot: undefined }), bots: [b({}), b({ id: 4, state: 'ROAM', guardSlot: undefined })] }
+    const line = JSON.parse(JSON.stringify(stateLine(view)))
+    expect(line.actors.map((a) => [a.id, a.state, a.guardSlot])).toEqual([[1, 'PLAYER', undefined], [3, 'ORBIT', 5], [4, 'ROAM', null]])
   })
 })

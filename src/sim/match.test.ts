@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest'
+import { foundry } from '../map/foundry'
 import { longshore } from '../map/longshore'
+import { ridgeline } from '../map/ridgeline'
 import { saltworks } from '../map/saltworks'
 import type { MapData, Vec3 } from '../map/map'
 import { guardSpot } from './bots'
@@ -7,7 +9,7 @@ import { addBot, addEnemy, addGuard, arena, botWorld, mask, pitchAt, sim } from 
 import { blast } from './damage'
 import { checkMatchEnd, chooseSpawn, respawn } from './match'
 import { actorName, bodyAlpha, fallProgress } from './selectors'
-import { type SimEvent, type SimState, allActors, createActor, emptyFrame, equip, teamSize } from './state'
+import { type Actor, type SimEvent, type SimState, allActors, createActor, emptyFrame, equip, teamSize } from './state'
 import { step } from './step'
 import { BOT, DEATH, GUNS, HEALTH, MATCH, ticks } from './tuning'
 
@@ -53,18 +55,53 @@ describe('respawn (BL-31, BL-43)', () => {
     expect(w.state.player.hp).toBe(HEALTH.max)
     expect(w.state.player.pos).toEqual([50, 0, 50])
   })
-  it('the player keeps instant refill after a respawn (BL-16): an emptied magazine refills in the same tick', () => {
+  it('at match start and after every respawn each of the three loadout guns of the human has a full magazine and a full reserve, and so have the two guns of the bodyguard and of each bot (BL-122)', () => {
+    const full = (a: Actor): void => {
+      const l = a.loadout!
+      const guns = [l.primary, l.primary2, l.secondary]
+      expect([a.mag, a.mags[1], a.mags[2]], `actor ${a.id} mags`).toEqual([GUNS[l.primary]!.mag, l.primary2 ? GUNS[l.primary2]!.mag : 0, GUNS[l.secondary]!.mag])
+      expect(a.reserve, `actor ${a.id} reserve`).toEqual(guns.map((g) => (g ? GUNS[g]!.reserve : 0)))
+    }
+    const w = botWorld(saltworks, { seed: 2, bodyguard: { primary: 'longwatch', secondary: 'p10' } })
+    for (const a of allActors(w.state)) full(a)
+    for (const a of allActors(w.state)) {
+      a.mag = 0
+      a.mags = [0, 0, 0]
+      a.reserve = [0, 0, 0]
+      kill(w, a)
+    }
+    w.tick(ticks(MATCH.respawn) + 2)
+    for (const a of allActors(w.state)) {
+      expect(a.alive, `actor ${a.id}`).toBe(true)
+      full(a)
+    }
+  })
+  it('a respawned human has no instant refill: firing the last round leaves mag 0 (BL-122, replaces the BL-16 test)', () => {
     const w = botWorld(arena(), { bots: false })
     w.tick(5)
     kill(w, w.state.player)
     w.tick(ticks(MATCH.respawn) + 1)
-    expect(w.state.player.alive).toBe(true)
-    expect(w.state.player.instantRefill).toBe(true)
-    w.state.player.mag = 1
     const p = w.state.player
+    expect(p.alive).toBe(true)
+    p.mag = 1
     step(w.state, { [p.id]: { ...emptyFrame(p.id, p.yaw), buttons: mask('fire') } }, w.map)
-    expect(p.mag).toBe(GUNS.kestrel!.mag)
-    expect(w.state.player.reloading).toBe(false)
+    expect(p.mag).toBe(0)
+    expect(p.reloading).toBe(false)
+  })
+  it('dying in the middle of a reload and respawning clears the reload: reloading false, reloadTicks 0, mag and reserve full again (BL-122, review S3)', () => {
+    const w = botWorld(arena(), { bots: false })
+    const p = w.state.player
+    p.mag = 4
+    p.reserve[0] = 30
+    step(w.state, { [p.id]: { ...emptyFrame(p.id, p.yaw), buttons: mask('reload') } }, w.map)
+    w.tick(10)
+    expect([p.reloading, p.reloadTicks > 0]).toEqual([true, true])
+    kill(w, p)
+    w.tick(ticks(MATCH.respawn) + 1)
+    expect(p.alive).toBe(true)
+    expect([p.reloading, p.reloadTicks, p.mag, p.reserve[0]]).toEqual([false, 0, GUNS.kestrel!.mag, GUNS.kestrel!.reserve])
+    w.tick(ticks(GUNS.kestrel!.reload) + 5) // nothing of the old reload finishes later
+    expect([p.mag, p.reserve[0]]).toEqual([GUNS.kestrel!.mag, GUNS.kestrel!.reserve])
   })
   it('after a respawn the human has the same three guns, slot 1 in hand, full magazines (BL-90)', () => {
     const w = botWorld(arena(), { bots: false })
@@ -80,7 +117,7 @@ describe('respawn (BL-31, BL-43)', () => {
     expect(p.loadout).toEqual({ primary: 'longwatch', primary2: 'wren', secondary: 'p10' })
     expect([p.slot, p.weapon, p.mag, p.mags[1], p.mags[2]]).toEqual([0, 'longwatch', GUNS.longwatch!.mag, GUNS.wren!.mag, GUNS.p10!.mag])
   })
-  it('the player keeps the Extended mag across a respawn (BL-16): magazine and instant refill stay at 45', () => {
+  it('the player keeps the Extended mag across a respawn (BL-16): the magazine is 45 and the reserve stays 90 (BL-122)', () => {
     const w = botWorld(arena(), { bots: false })
     const p = w.state.player
     p.attachment = 'extmag'
@@ -90,9 +127,7 @@ describe('respawn (BL-31, BL-43)', () => {
     expect(p.alive).toBe(true)
     expect(p.attachment).toBe('extmag')
     expect(p.mag).toBe(45)
-    p.mag = 1
-    step(w.state, { [p.id]: { ...emptyFrame(p.id, p.yaw), buttons: mask('fire') } }, w.map)
-    expect(p.mag).toBe(45)
+    expect(p.reserve[0]).toBe(90)
   })
   it('a bot killed in a real match comes back: every kill is followed by a spawn of that bot', { timeout: 30_000 }, () => {
     const w = botWorld(saltworks, { seed: 3 })
@@ -185,6 +220,40 @@ describe('Team Deathmatch (BL-42)', () => {
     expect(all.filter((a) => a.team === 'A')).toHaveLength(teamSize(saltworks))
     expect(all.filter((a) => a.team === 'B')).toHaveLength(teamSize(saltworks))
     expect(w.state.player.team).toBe('A')
+  })
+  it('25 and 20 per team at start on Ridgeline, with and without bodyguards; 6 and 6 on Saltworks and 8 and 8 on Longshore (BL-134, BL-146)', () => {
+    for (const bodyguard of [undefined, null, { primary: 'kestrel', secondary: 'p10' }]) {
+      const all = allActors(botWorld(ridgeline, { bodyguard }).state)
+      expect([all.filter((a) => a.team === 'A').length, all.filter((a) => a.team === 'B').length]).toEqual([25, 20])
+    }
+    for (const [map, n] of [[saltworks, 6], [longshore, 8]] as const) {
+      const all = allActors(botWorld(map).state)
+      expect([all.filter((a) => a.team === 'A').length, all.filter((a) => a.team === 'B').length]).toEqual([n, n])
+    }
+  })
+  it('25 and 20 per team at start on Foundry (BL-185, BL-134 line run on the fourth map)', () => {
+    const all = allActors(botWorld(foundry).state)
+    expect([all.filter((a) => a.team === 'A').length, all.filter((a) => a.team === 'B').length]).toEqual([25, 20])
+    expect(all).toHaveLength(45)
+  })
+  it.each([['ridgeline', 28, ridgeline], ['foundry', 26, foundry]] as const)('on %s 20 actors of one team that die in one tick respawn in the step 180 ticks later on 20 different pads, no two boxes overlap (the %i pads)', { timeout: 60_000 }, (_name, _pads, map) => {
+    const w = botWorld(map)
+    const team = w.state.bots.filter((b) => b.team === 'B')
+    expect(team).toHaveLength(20)
+    const diedAt = w.state.tick
+    for (const b of team) kill(w, b)
+    const spawns: SimEvent[] = []
+    for (let t = 0; t <= ticks(MATCH.respawn) + 1; t++) {
+      w.tick()
+      spawns.push(...w.events.splice(0).filter((e) => e.type === 'spawn' && team.some((b) => b.id === e.actorId)))
+    }
+    expect(spawns).toHaveLength(20)
+    expect(new Set(spawns.map((e) => e.tick)).size).toBe(1) // all in the same step
+    expect(spawns[0]!.tick - diedAt).toBeLessThanOrEqual(ticks(MATCH.respawn) + 1)
+    const pads = spawns.map((e) => e.pos!.join())
+    expect(new Set(pads).size).toBe(20)
+    const at = team.map((b) => b.pos)
+    for (let i = 0; i < at.length; i++) for (let j = i + 1; j < at.length; j++) expect(Math.abs(at[i]![0] - at[j]![0]) >= 0.6 || Math.abs(at[i]![2] - at[j]![2]) >= 0.6, `${i} and ${j} overlap`).toBe(true)
   })
   /** The player shoots a 10 HP enemy 5 m ahead on the next tick. */
   const lethalShot = (score: { A: number; B: number }) => {

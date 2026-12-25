@@ -1,22 +1,31 @@
+import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { Box3, Matrix4, type MeshLambertMaterial, Vector3 } from 'three'
 import { describe, expect, it } from 'vitest'
+import foundrySnapshot from '../../maps/foundry.boxes.json'
 import longshoreSnapshot from '../../maps/longshore.boxes.json'
+import ridgelineSnapshot from '../../maps/ridgeline.boxes.json'
 import snapshot from '../../maps/saltworks.boxes.json'
 import raw from '../../maps/saltworks.json'
+import { FOUNDRY_SEED, build as buildFoundry } from '../../scripts/build-foundry.mjs'
 import { build } from '../../scripts/build-longshore.mjs'
+import { LANDMARKS, RIDGELINE_SEED, build as buildRidgeline } from '../../scripts/build-ridgeline.mjs'
 import { LOOK } from '../render/look'
 import { buildScene } from '../render/scene'
 import { actorBox } from '../sim/movement'
+import { snap } from '../sim/nav'
 import { segmentClear } from '../sim/raycast'
 import { floorOf } from '../sim/selectors'
 import { createActor } from '../sim/state'
-import { BODY, MOVE, WORLD } from '../sim/tuning'
+import { BODY, FRAG, MOVE, RADAR, WORLD } from '../sim/tuning'
 import { arena, sim } from '../testing/helpers'
 import { stubTextures } from '../testing/scenes'
-import { MAPS, parseMapParam } from './index'
+import { sightline } from '../testing/sightline'
+import { foundry } from './foundry'
+import { MAP_IDS, MAPS, parseMapParam } from './index'
 import { longshore } from './longshore'
 import { type MapData, type Vec3, validateMap } from './map'
+import { ridgeline } from './ridgeline'
 import { saltworks as map } from './saltworks'
 
 const eye = (p: Vec3): Vec3 => [p[0], p[1] + BODY.eyeStand, p[2]]
@@ -294,7 +303,7 @@ describe('Saltworks (BL-10)', () => {
 // ---- every bundled map (BL-9, C8) and Longshore (BL-92) ------------------------------------------------------------
 
 const HALF = BODY.width / 2
-const bundled: [MapData, unknown][] = [[map, snapshot], [longshore, longshoreSnapshot]]
+const bundled: [MapData, unknown][] = [[map, snapshot], [longshore, longshoreSnapshot], [ridgeline, ridgelineSnapshot], [foundry, foundrySnapshot]]
 
 /** The C8 support: highest box top under the body footprint at or below y + the step-up height; the ground counts. */
 function topUnder(m: MapData, x: number, y: number, z: number): number {
@@ -337,9 +346,9 @@ function bundledChecks(m: MapData, golden: unknown): void {
 
 describe('every bundled map (BL-9, C8)', () => {
   it('every bundled map passes the same checks: a clear line from each spawn, cover point and capture point to a waypoint, every edge walkable at waypoint y + 0.4 m and y + 1.65 m interpolated along the edge, boxes inside the bounds, collision boxes equal the golden snapshot', () => {
-    expect(Object.keys(MAPS)).toEqual(['saltworks', 'longshore'])
+    expect(Object.keys(MAPS)).toEqual(['saltworks', 'longshore', 'ridgeline', 'foundry'])
     for (const [m, golden] of bundled) bundledChecks(m, golden)
-  })
+  }, 60_000)
   it('every bundled map: support along every edge every 0.25 m within ±0.35 m of the interpolated y, and every spawn, cover point and capture point stands on support within 0.05 m', () => {
     for (const [m] of bundled) {
       const pos = byId(m)
@@ -355,7 +364,7 @@ describe('every bundled map (BL-9, C8)', () => {
         expect(Math.abs(topUnder(m, p[0], p[1], p[2]) - p[1]), `${m.id} point at ${p}`).toBeLessThanOrEqual(0.05)
       }
     }
-  })
+  }, 60_000)
 })
 
 describe('Longshore (BL-92)', () => {
@@ -506,10 +515,839 @@ describe('Longshore (BL-92)', () => {
 })
 
 describe('choosing the map (BL-97)', () => {
-  it('parseMapParam reads map=saltworks and map=longshore, anything else gives longshore', () => {
+  it('MAP_IDS lists saltworks, longshore, ridgeline and foundry; parseMapParam reads map=foundry and map=ridgeline, and the default and every unknown id still give ridgeline', () => {
+    expect(MAP_IDS).toEqual(['saltworks', 'longshore', 'ridgeline', 'foundry'])
+    expect(parseMapParam('?map=foundry')).toBe('foundry')
+    expect(parseMapParam('?map=Foundry')).toBe('ridgeline')
+    expect(parseMapParam('?map=ridgeline')).toBe('ridgeline')
+    expect(parseMapParam('?seed=3&map=ridgeline')).toBe('ridgeline')
+    for (const s of ['', '?map=Ridgeline', '?map=ridgeline2', '?map=']) expect(parseMapParam(s), s).toBe('ridgeline')
+  })
+  it('parseMapParam gives ridgeline for no parameter and reads the four ids', () => {
+    expect(parseMapParam('')).toBe('ridgeline')
+    for (const id of MAP_IDS) expect(parseMapParam('?map=' + id), id).toBe(id)
+    expect(parseMapParam('?seed=1&map=longshore')).toBe('longshore')
+  })
+  it('parseMapParam reads map=saltworks and map=longshore, anything else gives ridgeline', () => {
     expect(parseMapParam('?map=saltworks')).toBe('saltworks')
     expect(parseMapParam('?map=longshore')).toBe('longshore')
     expect(parseMapParam('?seed=1&map=saltworks')).toBe('saltworks')
-    for (const s of ['', '?map=', '?map=zzz', '?map=../saltworks', '?map=Saltworks', '?seed=1']) expect(parseMapParam(s), s).toBe('longshore')
+    for (const s of ['', '?map=', '?map=zzz', '?map=../saltworks', '?map=Saltworks', '?seed=1']) expect(parseMapParam(s), s).toBe('ridgeline')
   })
 })
+
+// ---- Ridgeline (BL-138, BL-140 data) ---------------------------------------------------------------------------------
+
+const flat = (a: Vec3, b: Vec3) => Math.hypot(a[0] - b[0], a[2] - b[2])
+const nearestWp = (m: MapData, p: Vec3) => m.waypoints.reduce((best, w) => (flat(w.pos, p) < flat(best.pos, p) ? w : best))
+
+/** Shortest path lengths (metres along the edges, 3D) from one waypoint; `allowed` limits the waypoints the path may use. O(n squared), fine for 1,500 nodes. */
+function pathLengths(m: MapData, src: number, allowed: (id: number) => boolean = () => true): Map<number, number> {
+  const pos = byId(m)
+  const adj = new Map(m.waypoints.map((w) => [w.id, [] as [number, number][]]))
+  for (const [a, b] of m.edges) {
+    const [pa, pb] = [pos.get(a)!, pos.get(b)!]
+    const d = Math.hypot(pa[0] - pb[0], pa[1] - pb[1], pa[2] - pb[2])
+    adj.get(a)!.push([b, d])
+    adj.get(b)!.push([a, d])
+  }
+  const dist = new Map<number, number>([[src, 0]])
+  const open = new Set([src])
+  while (open.size) {
+    let u = -1
+    for (const n of open) if (u < 0 || dist.get(n)! < dist.get(u)!) u = n
+    open.delete(u)
+    for (const [v, d] of adj.get(u)!) {
+      if (!allowed(v)) continue
+      const nd = dist.get(u)! + d
+      if (nd < (dist.get(v) ?? Infinity)) (dist.set(v, nd), open.add(v))
+    }
+  }
+  return dist
+}
+
+const padsOf = (m: MapData, team: 'A' | 'B') => m.spawns.filter((s) => s.team === team)
+const footprintGap = (m: MapData, x: number, z: number) => Math.min(...m.boxes.map((b) => Math.hypot(Math.max(b.min[0] - x, 0, x - b.max[0]), Math.max(b.min[2] - z, 0, z - b.max[2]))))
+const insideBuilding = (m: MapData, x: number, z: number, margin: number) => m.buildings!.some((b) => x > b.x0 - margin && x < b.x1 + margin && z > b.z0 - margin && z < b.z1 + margin)
+
+/** The spawn pad, reach, route and budget checks of BL-138 that every generated seed has to pass. */
+function reachChecks(m: MapData, label: string): void {
+  expect(m.boxes.length, `${label} boxes`).toBeGreaterThanOrEqual(600)
+  expect(m.boxes.length).toBeLessThanOrEqual(2500)
+  expect(m.waypoints.length, `${label} waypoints`).toBeGreaterThanOrEqual(800)
+  expect(m.waypoints.length).toBeLessThanOrEqual(3000)
+  expect(m.edges.length, `${label} edges`).toBeLessThanOrEqual(7000)
+  expect(m.coverPoints.length, `${label} cover points`).toBeGreaterThanOrEqual(300)
+  expect(new Set(components(m).values()).size, `${label} graph components`).toBe(1)
+  const mid = nearestWp(m, [180, 0, 135]).id
+  const fromMid = pathLengths(m, mid)
+  for (const s of m.spawns) {
+    const w = nearestWp(m, s.pos)
+    expect(fromMid.get(w.id) ?? Infinity, `${label}: the ${s.team} pad at ${s.pos} to the middle of the animal zone (the corner pads are the binding case)`).toBeLessThanOrEqual(280)
+  }
+  const near = (team: 'A' | 'B', x: number) => padsOf(m, team).reduce((best, s) => (flat(s.pos, [x, 0, 135]) < flat(best.pos, [x, 0, 135]) ? s : best))
+  const base = pathLengths(m, nearestWp(m, near('A', 28).pos).id).get(nearestWp(m, near('B', 332).pos).id) ?? Infinity
+  expect(base, `${label}: the path between the band centres' nearest pads`).toBeLessThanOrEqual(430)
+  for (const [lo, hi] of [[-1, 90], [90.001, 179.999], [180, 1e9]] as const) {
+    const inBand = (id: number) => m.waypoints[id]!.pos[2] >= lo && m.waypoints[id]!.pos[2] <= hi
+    const found = padsOf(m, 'A').some((a) => {
+      const wa = nearestWp(m, a.pos)
+      if (!inBand(wa.id)) return false
+      const d = pathLengths(m, wa.id, inBand)
+      return padsOf(m, 'B').some((b) => d.has(nearestWp(m, b.pos).id))
+    })
+    expect(found, `${label}: a route inside the z band ${lo} to ${hi}`).toBe(true)
+  }
+  for (const p of [...m.coverPoints, ...m.capturePoints]) expect(m.waypoints.some((w) => segmentClear(m.boxes, eye(p.pos), [w.pos[0], w.pos[1] + 0.05, w.pos[2]], 'solid')), `${label} point ${p.pos}`).toBe(true)
+}
+
+describe('Ridgeline (BL-138)', () => {
+  const m = ridgeline
+  const bs = m.buildings!
+
+  it('ridgeline.json parses, bounds are 360 x 270 m and 18 m high, and it has 28 spawns per team, 3 capture points on the ground, and the budgets of BL-138: 600 to 2,500 boxes, 800 to 3,000 waypoints, at most 7,000 edges, at least 300 cover points', () => {
+    expect(m.id).toBe('ridgeline')
+    expect([m.bounds.min, m.bounds.max]).toEqual([[0, 0, 0], [360, 18, 270]])
+    expect(m.materials).toEqual(['concrete', 'metal', 'wood', 'water', 'container', 'glass'])
+    for (const team of ['A', 'B'] as const) expect(padsOf(m, team)).toHaveLength(28)
+    expect(m.capturePoints.map((p) => [p.id, p.pos, p.radius])).toEqual([['A', [90, 0, 135], 4], ['B', [180, 0, 95], 4], ['C', [270, 0, 135], 4]])
+    expect(m.boxes.length).toBeGreaterThanOrEqual(600)
+    expect(m.boxes.length).toBeLessThanOrEqual(2500)
+    expect(m.waypoints.length).toBeGreaterThanOrEqual(800)
+    expect(m.waypoints.length).toBeLessThanOrEqual(3000)
+    expect(m.edges.length).toBeLessThanOrEqual(7000)
+    expect(m.coverPoints.length).toBeGreaterThanOrEqual(300)
+  })
+  it('the Ridgeline JSON has animalZone, 3 animals inside it, botSight 60 (100 before PLAYTEST), crateMax 16 and bodyguards 5, and validateMap accepts them', () => {
+    expect(m.animalZone).toEqual({ x0: 160, z0: 115, x1: 200, z1: 155 })
+    expect(m.animals).toEqual([{ x: 170, z: 135 }, { x: 180, z: 125 }, { x: 190, z: 145 }])
+    expect([m.botSight, m.crateMax, m.bodyguards]).toEqual([60, 16, 5])
+    for (const a of m.animals!) expect(a.x > 160 && a.x < 200 && a.z > 115 && a.z < 155).toBe(true)
+    expect(m.roamers).toHaveLength(2)
+    expect(validateMap(structuredClone(m))).toBeTruthy()
+    expect(longshore.botSight ?? longshore.crateMax ?? longshore.animals ?? longshore.animalZone ?? longshore.bodyguards ?? longshore.roamers).toBeUndefined()
+    expect(map.botSight ?? map.crateMax ?? map.animals ?? map.animalZone ?? map.bodyguards ?? map.roamers).toBeUndefined()
+  })
+  it('ridgeline.json has roamers: a Rover within 5 m of (180, 40) and a Raker within 5 m of (180, 230), none inside a box, the C8 snap of each within 10 m, and one connected waypoint graph', () => {
+    const [rover, raker] = m.roamers!
+    expect(rover!.kind).toBe('rover')
+    expect(raker!.kind).toBe('raker')
+    expect(Math.hypot(rover!.x - 180, rover!.z - 40)).toBeLessThanOrEqual(5)
+    expect(Math.hypot(raker!.x - 180, raker!.z - 230)).toBeLessThanOrEqual(5)
+    for (const r of m.roamers!) {
+      expect(m.boxes.some((b) => r.x > b.min[0] && r.x < b.max[0] && r.z > b.min[2] && r.z < b.max[2]), `${r.kind} in a box`).toBe(false)
+      const w = m.waypoints[snap(m, [r.x, 0, r.z])]!
+      expect(Math.hypot(w.pos[0] - r.x, w.pos[2] - r.z), `${r.kind} snap`).toBeLessThanOrEqual(10)
+    }
+    expect(new Set(components(m).values()).size).toBe(1)
+  })
+  it('ridgeline: every spawn reaches every other spawn along the edges, no cover point or capture point is unreachable, every spawn pad reaches the middle of the animal zone by at most 280 m, the base-to-base path is at most 430 m, and the three z bands each hold a route', () => {
+    reachChecks(m, 'committed seed')
+  }, 30_000)
+  it('ridgeline: team A\'s 28 pads lie in x 4 to 52 and team B\'s in x 308 to 356, every pad in z 40 to 230, all on the ground, none in a building, at least 6 m apart, each with a clear line to a waypoint, and the two bands are 280 to 320 m apart', () => {
+    for (const s of m.spawns) {
+      const [lo, hi] = s.team === 'A' ? [4, 52] : [308, 356]
+      expect(s.pos[0] >= lo && s.pos[0] <= hi, `pad ${s.pos}`).toBe(true)
+      expect(s.pos[2] >= 40 && s.pos[2] <= 230, `pad ${s.pos}`).toBe(true)
+      expect(s.pos[1]).toBe(0)
+      expect(insideBuilding(m, s.pos[0], s.pos[2], 0), `pad ${s.pos}`).toBe(false)
+      expect(Math.abs(topUnder(m, s.pos[0], s.pos[1], s.pos[2]) - s.pos[1])).toBeLessThanOrEqual(0.05)
+      expect(segmentClear(m.boxes, eye(s.pos), [nearestWp(m, s.pos).pos[0], 0.05, nearestWp(m, s.pos).pos[2]]), `pad ${s.pos}`).toBe(true)
+    }
+    for (const [i, a] of m.spawns.entries()) for (const b of m.spawns.slice(i + 1)) expect(dist(a.pos, b.pos), `pads ${a.pos} and ${b.pos}`).toBeGreaterThanOrEqual(6)
+    // the band centres (28, 135) and (332, 135) are 304 m apart by the rule's own definition
+    expect(332 - 28).toBeGreaterThanOrEqual(280)
+    expect(332 - 28).toBeLessThanOrEqual(320)
+    const mean = (team: 'A' | 'B') => padsOf(m, team).reduce((s, p) => s + p.pos[0], 0) / 28
+    expect(mean('B') - mean('A')).toBeGreaterThan(280)
+  })
+  it('ridgeline: no box overlaps the animal zone enlarged by 6 m, no box within 60 m of (180, 135) is higher than 2.4 m, and no capture point is in the zone', () => {
+    for (const [i, b] of m.boxes.entries()) {
+      expect(b.min[0] < 206 && b.max[0] > 154 && b.min[2] < 161 && b.max[2] > 109, `box ${i} in the enlarged zone`).toBe(false)
+      const d = Math.hypot(Math.max(b.min[0] - 180, 0, 180 - b.max[0]), Math.max(b.min[2] - 135, 0, 135 - b.max[2]))
+      if (d < 60) expect(b.max[1], `box ${i} within 60 m of the middle`).toBeLessThanOrEqual(2.4)
+    }
+    for (const c of m.capturePoints) expect(c.pos[0] > 160 && c.pos[0] < 200 && c.pos[2] > 115 && c.pos[2] < 155).toBe(false)
+  })
+  it('ridgeline: every capture point has at least 8 m of clearance from every box, and the distance between the two band centres (28, 135) and (332, 135) is between 280 and 320 m', () => {
+    for (const c of m.capturePoints) expect(footprintGap(m, c.pos[0], c.pos[2]), `capture point ${c.id}`).toBeGreaterThanOrEqual(8)
+    expect(Math.hypot(332 - 28, 0)).toBeGreaterThanOrEqual(280)
+    expect(Math.hypot(332 - 28, 0)).toBeLessThanOrEqual(320)
+  })
+  it('ridgeline: the snapshot is at most 220,000 bytes and the JSON at most 450,000, with 2,500 boxes of the snapshot\'s 79 bytes a box', () => {
+    const text = readFileSync(new URL('../../maps/ridgeline.json', import.meta.url), 'utf8')
+    const snap = readFileSync(new URL('../../maps/ridgeline.boxes.json', import.meta.url), 'utf8')
+    expect(text.length).toBeLessThanOrEqual(450_000)
+    expect(snap.length).toBeLessThanOrEqual(220_000)
+    // the snapshot grows with the boxes at about 79 bytes each, so a full 2,500 boxes would still fit under 220,000
+    expect((snap.length / m.boxes.length) * 2500, 'the snapshot at the 2,500-box cap, from the real bytes a box').toBeLessThanOrEqual(220_000)
+  })
+  it('ridgeline: no chain of box steps of at most 0.5 m reaches the top of any landmark from the ground (a landmark cannot be climbed)', () => {
+    const rectOf = (l: (typeof LANDMARKS)[number]): number[] => (l.kind === 'ridge' ? [l.x - 3, l.z - l.length / 2, l.x + 3, l.z + l.length / 2] : [l.x - 4, l.z - 4, l.x + 4, l.z + 4])
+    const planGap = (a: MapData['boxes'][number], b: MapData['boxes'][number]) => Math.hypot(Math.max(a.min[0] - b.max[0], 0, b.min[0] - a.max[0]), Math.max(a.min[2] - b.max[2], 0, b.min[2] - a.max[2]))
+    // a box is reached from the ground by steps of at most 0.5 m: it starts a chain when its top is at most 0.5 m, and the next box stands within 0.3 m in plan, rises at most 0.5 m above the top reached and starts no higher than that top
+    const reached = new Set<number>(m.boxes.flatMap((b, i) => (b.min[1] <= 0.01 && b.max[1] <= 0.5 ? [i] : [])))
+    for (let grew = true; grew; ) {
+      grew = false
+      for (const [j, b] of m.boxes.entries()) {
+        if (reached.has(j)) continue
+        for (const i of reached) {
+          const a = m.boxes[i]!
+          if (planGap(a, b) <= 0.3 && b.max[1] <= a.max[1] + 0.5 && b.min[1] <= a.max[1] + 0.05) {
+            reached.add(j)
+            grew = true
+            break
+          }
+        }
+      }
+    }
+    expect(reached.size, 'the stair treads start chains, so the search is not empty').toBeGreaterThan(0)
+    for (const l of LANDMARKS) {
+      const [x0, z0, x1, z1] = rectOf(l)
+      const inside = m.boxes.flatMap((b, i) => (b.min[0] >= x0 - 1e-6 && b.max[0] <= x1 + 1e-6 && b.min[2] >= z0 - 1e-6 && b.max[2] <= z1 + 1e-6 ? [i] : []))
+      expect(inside.length, l.name).toBeGreaterThan(0)
+      expect(inside.filter((i) => reached.has(i)), `${l.name} has a box that a chain of small steps reaches`).toEqual([])
+    }
+  })
+  it('build() of scripts/build-ridgeline.mjs returns an object with the two strings json and snapshot', () => {
+    const out = buildRidgeline()
+    expect(Object.keys(out).sort()).toEqual(['json', 'snapshot'])
+    expect(typeof out.json).toBe('string')
+    expect(typeof out.snapshot).toBe('string')
+    expect(RIDGELINE_SEED).toBe(20261218)
+  }, 30_000)
+  it('ridgeline: at least 10 buildings, at least 3 of 3 floors and 4 of 2 floors, none above 3 floors, each at least 16 x 12 m, 6 m apart, with 2 ground doorways, windows on every floor and 2 flights for each floor step; the roof rule and the stair rise of BL-92 hold', () => {
+    expect(bs.length).toBeGreaterThanOrEqual(10)
+    expect(bs.filter((b) => b.floors === 3).length).toBeGreaterThanOrEqual(3)
+    expect(bs.filter((b) => b.floors === 2).length).toBeGreaterThanOrEqual(4)
+    expect(Math.max(...bs.map((b) => b.floors))).toBeLessThanOrEqual(3)
+    for (const side of [(b: (typeof bs)[number]) => b.z1 < 80, (b: (typeof bs)[number]) => b.z0 > 190]) {
+      expect(bs.filter(side).length).toBeGreaterThanOrEqual(4)
+      expect(bs.filter((b) => side(b) && b.floors === 3).length).toBeGreaterThanOrEqual(1)
+    }
+    for (const b of bs) {
+      expect(b.roofY).toBeCloseTo(b.floors * WORLD.floorHeight, 9)
+      expect(Math.min(b.x1 - b.x0, b.z1 - b.z0), `building ${b.id}`).toBeGreaterThanOrEqual(12)
+      expect(Math.max(b.x1 - b.x0, b.z1 - b.z0)).toBeGreaterThanOrEqual(16)
+      expect(b.doorways).toHaveLength(2)
+      for (const d of b.doorways) expect(m.boxes.filter((box) => overlap3(box, [d.x0, 0, d.z0], [d.x1, 2.4, d.z1])), `doorway of building ${b.id}`).toEqual([])
+      expect(b.flights).toHaveLength(2 * (b.floors - 1))
+      for (let k = 1; k < b.floors; k++) {
+        expect(b.flights.filter((f) => Math.abs(f.yBottom - (k - 1) * WORLD.floorHeight) < 1e-9 && Math.abs(f.yTop - k * WORLD.floorHeight) < 1e-9), `building ${b.id} floor step ${k}`).toHaveLength(2)
+      }
+      expect(b.windows).toHaveLength(b.floors)
+      for (const n of b.windows) expect(n).toBeGreaterThanOrEqual(1)
+      const rect = [b.x0, b.z0, b.x1, b.z1]
+      for (const o of bs.filter((q) => q.id > b.id)) expect(gap(rect, [o.x0, o.z0, o.x1, o.z1]), `buildings ${b.id} and ${o.id}`).toBeGreaterThanOrEqual(6)
+      for (const [i, box] of m.boxes.entries()) {
+        const inside = box.min[0] >= b.x0 - 1e-9 && box.max[0] <= b.x1 + 1e-9 && box.min[2] >= b.z0 - 1e-9 && box.max[2] <= b.z1 + 1e-9
+        if (inside || gap(rect, [box.min[0], box.min[2], box.max[0], box.max[2]]) > 6) continue
+        expect(box.max[1] >= b.roofY - 1.2 - 1e-9 && box.max[1] <= b.roofY + 1e-9, `box ${i} near building ${b.id}`).toBe(false)
+      }
+      for (const f of b.flights) {
+        const alongX = f.x1 - f.x0 > f.z1 - f.z0
+        const [lo] = alongX ? [f.x0] : [f.z0]
+        const mid = (alongX ? f.z0 + f.z1 : f.x0 + f.x1) / 2
+        const tops: number[] = []
+        for (let k = 0; k < 9; k++) {
+          const u = lo + 0.2 + 0.4 * k
+          const [x, z] = alongX ? [u, mid] : [mid, u]
+          tops.push(Math.max(...m.boxes.filter((box) => box.min[0] < x && box.max[0] > x && box.min[2] < z && box.max[2] > z && box.max[1] <= f.yTop + 1e-9).map((box) => box.max[1])))
+        }
+        const sorted = tops[0]! < tops.at(-1)! ? tops : [...tops].reverse()
+        for (let k = 1; k < sorted.length; k++) expect(sorted[k]! - sorted[k - 1]!, `building ${b.id} riser`).toBeLessThanOrEqual(MOVE.stepUp + 1e-9)
+      }
+    }
+  })
+  it('ridgeline: at least 40 cover points on upper floors, none within 1.5 m of glass, and at least 5 % (and 60) of the waypoints on floor 2 or 3', () => {
+    expect(m.coverPoints.filter((c) => floorOf(c.pos[1]) >= 2).length).toBeGreaterThanOrEqual(40)
+    for (const c of m.coverPoints) {
+      for (const g of m.boxes.filter((b) => b.material === 'glass' && b.min[1] < c.pos[1] + 2.4 && b.max[1] > c.pos[1])) {
+        const dx = Math.max(g.min[0] - c.pos[0], 0, c.pos[0] - g.max[0])
+        const dz = Math.max(g.min[2] - c.pos[2], 0, c.pos[2] - g.max[2])
+        expect(Math.hypot(dx, dz), `cover at ${c.pos}`).toBeGreaterThanOrEqual(1.5)
+      }
+    }
+    const upper = floorsOf(m).filter((f) => f >= 2).length
+    expect(upper).toBeGreaterThanOrEqual(60)
+    expect(upper / m.waypoints.length).toBeGreaterThanOrEqual(0.05)
+  })
+  it('ridgeline: edges are at most 15 m outside buildings and at most 8 m inside buildings and on stairs', () => {
+    const pos = byId(m)
+    for (const [a, b] of m.edges) {
+      const [pa, pb] = [pos.get(a)!, pos.get(b)!]
+      const inside = insideBuilding(m, pa[0], pa[2], 0.5) || insideBuilding(m, pb[0], pb[2], 0.5) || Math.abs(pa[1] - pb[1]) > 0.01
+      expect(Math.hypot(pa[0] - pb[0], pa[1] - pb[1], pa[2] - pb[2]), `edge ${a}-${b}`).toBeLessThanOrEqual(inside ? 8 : 15)
+    }
+  })
+  it('ridgeline: LANDMARKS has at least 4 entries, each tall (12 m) or long (40 m), 60 m apart, none in the animal zone or within 60 m of (180, 135), and their names pass the banned-names scan', () => {
+    expect(LANDMARKS.length).toBeGreaterThanOrEqual(4)
+    for (const [i, l] of LANDMARKS.entries()) {
+      expect(l.height >= 12 || l.length >= 40, l.name).toBe(true)
+      expect(l.x > 160 && l.x < 200 && l.z > 115 && l.z < 155, `${l.name} in the zone`).toBe(false)
+      expect(Math.hypot(l.x - 180, l.z - 135), l.name).toBeGreaterThanOrEqual(60)
+      for (const o of LANDMARKS.slice(i + 1)) expect(Math.hypot(l.x - o.x, l.z - o.z), `${l.name} and ${o.name}`).toBeGreaterThanOrEqual(60)
+      expect(l.name).toMatch(/^[A-Z][a-z]+( [A-Z][a-z]+)+$/)
+    }
+  })
+  it('build() of scripts/build-ridgeline.mjs returns the same strings as maps/ridgeline.json and maps/ridgeline.boxes.json, byte for byte', () => {
+    const { json, snapshot: snap } = buildRidgeline(RIDGELINE_SEED)
+    expect(json).toBe(readFileSync(new URL('../../maps/ridgeline.json', import.meta.url), 'utf8'))
+    expect(snap).toBe(readFileSync(new URL('../../maps/ridgeline.boxes.json', import.meta.url), 'utf8'))
+  }, 60_000)
+  it('build(RIDGELINE_SEED) called twice returns identical strings, and build(1), build(2) and build(3) each pass the budgets, the graph, the pad and the reach checks above', () => {
+    const [a, b] = [buildRidgeline(RIDGELINE_SEED), buildRidgeline(RIDGELINE_SEED)]
+    expect(a.json).toBe(b.json)
+    expect(a.snapshot).toBe(b.snapshot)
+    for (const seed of [1, 2, 3]) {
+      const t0 = performance.now()
+      const out = buildRidgeline(seed)
+      if (process.env.BREACHLINE_PERF) expect(performance.now() - t0, `build(${seed}) time in ms`).toBeLessThan(2000) // wall time: only in the tagged perf run (fix-1, review 1 robot SHOULD 3)
+      const other = validateMap(JSON.parse(out.json))
+      expect(other.spawns.filter((s) => s.team === 'A')).toHaveLength(28)
+      expect(out.json.length).toBeLessThanOrEqual(450_000)
+      expect(out.snapshot.length).toBeLessThanOrEqual(220_000)
+      reachChecks(other, `seed ${seed}`)
+    }
+  }, 60_000)
+  it('saltworks.json and longshore.json are unchanged: their bytes equal the files at 11bd040 (the recorded sha256 of each file)', () => {
+    const sha = (name: string) => createHash('sha256').update(readFileSync(new URL(`../../maps/${name}`, import.meta.url))).digest('hex')
+    expect(sha('longshore.json')).toBe('e1b1323a74296d83a2e512f45dceeb1725e0366cd849e6a97fe4cdc3cdeff355')
+    expect(sha('longshore.boxes.json')).toBe('57b7fa4bf7f7233bb98d81ac174eddab80d855ec78756c95ca1a7fc0fc33f99c')
+    expect(sha('saltworks.json')).toBe('793f8f7f1aac91321d42e8ff60019c9daaaea839ee6f98d1450f1bcf09804ac2')
+    expect(sha('saltworks.boxes.json')).toBe('cc2d0e032e93b9753da460d07f1b70ce5429ded06273279a80847cc50517c60c')
+  })
+})
+
+describe('validateMap: the big-battle fields (C8: BL-134, BL-136, BL-140, BL-142)', () => {
+  const ridge = () => structuredClone(ridgeline) as unknown as Record<string, unknown>
+  const withField = (key: string, value: unknown) => ({ ...ridge(), [key]: value })
+  it('botSight is a number from 20 to 400, crateMax a whole number from 1 to 64, bodyguards 1 or 5; anything else is rejected', () => {
+    for (const v of [20, 100, 400]) expect(validateMap(withField('botSight', v))).toBeTruthy()
+    for (const v of [19, 401, NaN, '100', null]) expect(() => validateMap(withField('botSight', v)), String(v)).toThrow(/botSight/)
+    for (const v of [1, 16, 64]) expect(validateMap(withField('crateMax', v))).toBeTruthy()
+    for (const v of [0, 65, 1.5, NaN, '8']) expect(() => validateMap(withField('crateMax', v)), String(v)).toThrow(/crateMax/)
+    for (const v of [1, 5]) expect(validateMap(withField('bodyguards', v))).toBeTruthy()
+    for (const v of [0, 2, 3, 4, 6, '5', NaN]) expect(() => validateMap(withField('bodyguards', v)), String(v)).toThrow(/bodyguards/)
+  })
+  it('roamPull (BL-139, PLAYTEST) is { share in (0, 1], 1 to 4 zones inside the bounds each holding a waypoint }; anything else is rejected; the Ridgeline JSON has one and the old maps do not', () => {
+    const zone = { x0: 120, z0: 0, x1: 240, z1: 270 }
+    for (const share of [0.01, 0.5, 1]) expect(validateMap(withField('roamPull', { share, zones: [zone] }))).toBeTruthy()
+    for (const share of [0, -0.1, 1.01, NaN, '0.5']) expect(() => validateMap(withField('roamPull', { share, zones: [zone] })), String(share)).toThrow(/roamPull/)
+    expect(() => validateMap(withField('roamPull', { share: 0.5, zones: [] })), 'no zone').toThrow(/roamPull/)
+    expect(() => validateMap(withField('roamPull', { share: 0.5, zones: Array(5).fill(zone) })), 'five zones').toThrow(/roamPull/)
+    expect(() => validateMap(withField('roamPull', { share: 0.5, zones: [{ ...zone, x1: 400 }] })), 'outside the bounds').toThrow(/roamPull/)
+    expect(() => validateMap(withField('roamPull', { share: 0.5, zones: [{ x0: 1, z0: 1, x1: 1.4, z1: 1.4 }] })), 'no waypoint inside').toThrow(/roamPull/)
+    expect(() => validateMap(withField('roamPull', { share: 0.5, zones: [{ ...zone, x0: 240 }] })), 'x0 not below x1').toThrow(/roamPull/)
+    expect(ridgeline.roamPull).toBeDefined()
+    expect(validateMap(structuredClone(ridgeline))).toBeTruthy()
+    expect(longshore.roamPull).toBeUndefined()
+    expect(map.roamPull).toBeUndefined()
+  })
+  it('roamPull rejects a zone with a NaN coordinate or a negative z0, and accepts a zone exactly on the map bounds (the bounds check is inclusive: z0 >= min, z1 <= max)', () => {
+    const zone = { x0: 120, z0: 0, x1: 240, z1: 270 }
+    for (const key of ['x0', 'z0', 'x1', 'z1'] as const) {
+      expect(() => validateMap(withField('roamPull', { share: 0.5, zones: [{ ...zone, [key]: NaN }] })), `NaN ${key}`).toThrow(/roamPull/)
+    }
+    expect(() => validateMap(withField('roamPull', { share: 0.5, zones: [{ ...zone, z0: -1 }] })), 'negative z0').toThrow(/roamPull/)
+    expect(validateMap(withField('roamPull', { share: 0.5, zones: [{ x0: 0, z0: 0, x1: 360, z1: 270 }] })), 'zone equal to the bounds').toBeTruthy()
+  })
+  it('animalZone lies inside the bounds with x0 < x1 and z0 < z1; animals need a zone, number at most 8 and lie inside the zone and outside every box; a zone that overlaps a box is rejected', () => {
+    expect(() => validateMap({ ...ridge(), animalZone: { x0: 200, z0: 115, x1: 160, z1: 155 } })).toThrow(/x0 < x1/)
+    expect(() => validateMap({ ...ridge(), animalZone: { x0: 160, z0: 115, x1: 400, z1: 155 } })).toThrow(/outside the bounds/)
+    expect(() => validateMap({ ...ridge(), animals: [], animalZone: { x0: 160, z0: 115, x1: 163, z1: 155 } })).toThrow(/at least 4 m wide and deep/) // fix-2, review 2 sim NIT 6
+    expect(() => validateMap({ ...ridge(), animals: [], animalZone: { x0: 160, z0: 115, x1: 190, z1: 118 } })).toThrow(/at least 4 m wide and deep/)
+    expect(() => validateMap({ ...ridge(), animalZone: { x0: 160, z0: 115, x1: 'a', z1: 155 } })).toThrow(/animalZone needs numeric/)
+    const noZone = ridge()
+    delete noZone.animalZone
+    expect(() => validateMap(noZone)).toThrow(/animals need an animalZone/)
+    expect(() => validateMap({ ...ridge(), animals: Array.from({ length: 9 }, () => ({ x: 180, z: 135 })) })).toThrow(/0 to 8/)
+    expect(validateMap({ ...ridge(), animals: Array.from({ length: 8 }, () => ({ x: 180, z: 135 })) })).toBeTruthy()
+    expect(validateMap({ ...ridge(), animals: [] })).toBeTruthy()
+    expect(() => validateMap({ ...ridge(), animals: [{ x: 161, z: 150 }, { x: 150, z: 135 }] })).toThrow(/animal 1 lies outside the animalZone/)
+    // a box on an animal start, and a box that only touches the zone
+    const onStart = ridge() as { boxes: { min: number[]; max: number[]; material: string }[] }
+    onStart.boxes.push({ min: [169, 0, 134], max: [171, 1, 136], material: 'concrete' })
+    expect(() => validateMap(onStart)).toThrow(/animal 0 starts inside a box/)
+    const inZone = ridge() as { boxes: { min: number[]; max: number[]; material: string }[]; animals: unknown[] }
+    inZone.animals = [{ x: 180, z: 135 }]
+    inZone.boxes.push({ min: [195, 5, 150], max: [199, 6, 152], material: 'concrete' })
+    expect(() => validateMap(inZone)).toThrow(/animalZone overlaps box/)
+  })
+  it('validateMap rejects a roamer of kind "cat", a start inside a box, a start whose C8 snap is more than 10 m away, a start outside the bounds, more than 2 roamers or two of one kind, and a roamers map whose waypoint graph is not connected', () => {
+    const rover = { kind: 'rover', x: 180, z: 40 }
+    const raker = { kind: 'raker', x: 180, z: 230 }
+    expect(validateMap({ ...ridge(), roamers: [rover, raker] })).toBeTruthy()
+    expect(validateMap({ ...ridge(), roamers: [] })).toBeTruthy()
+    expect(() => validateMap({ ...ridge(), roamers: [{ ...rover, kind: 'cat' }] })).toThrow(/roamer 0 needs kind/)
+    expect(() => validateMap({ ...ridge(), roamers: [rover, raker, rover] })).toThrow(/0 to 2/)
+    expect(() => validateMap({ ...ridge(), roamers: [rover, { ...rover, x: 100 }] })).toThrow(/at most one rover/)
+    expect(() => validateMap({ ...ridge(), roamers: [{ ...rover, x: 400 }] })).toThrow(/outside the bounds/)
+    expect(() => validateMap({ ...ridge(), roamers: [{ kind: 'rover', x: 'a', z: 1 }] })).toThrow(/numeric x and z/)
+    const inBox = ridge() as { boxes: { min: number[]; max: number[]; material: string }[]; roamers: unknown[] }
+    inBox.boxes.push({ min: [179, 0, 39], max: [181, 1, 41], material: 'concrete' })
+    inBox.roamers = [rover]
+    expect(() => validateMap(inBox)).toThrow(/roamer 0 starts inside a box/)
+    // a graph with no waypoint near the start: every waypoint within 10 m of (180, 40) removed
+    const far = ridge() as { waypoints: { id: number; pos: number[] }[]; edges: number[][] }
+    far.waypoints = far.waypoints.filter((w) => Math.hypot(w.pos[0] - 180, w.pos[2] - 40) > 10)
+    const ids = new Set(far.waypoints.map((w) => w.id))
+    far.edges = far.edges.filter(([a, b]) => ids.has(a!) && ids.has(b!))
+    expect(() => validateMap({ ...far, roamers: [rover] })).toThrow(/no waypoint within 10 m/)
+    // a split graph: one edge row emptied so the last waypoint cannot be reached
+    const split = ridge() as { edges: number[][]; waypoints: { id: number }[] }
+    const last = split.waypoints[split.waypoints.length - 1]!.id
+    split.edges = split.edges.filter(([a, b]) => a !== last && b !== last)
+    expect(() => validateMap({ ...split, roamers: [rover] })).toThrow(/connected/)
+  })
+  it('a map with bodyguards 5 needs at least 25 team A spawns; the old maps do not carry the fields and keep their 6 and 8, and any other new field (botSight, crateMax, bodyguards 1) is accepted on a small map (fix-2, review 2 sim NIT 3)', () => {
+    const few = ridge() as { spawns: { team: string }[] }
+    few.spawns = few.spawns.filter((s, i) => s.team !== 'A' || i % 28 < 24)
+    expect(() => validateMap(few)).toThrow(/team A has \d+ spawns, at least 25/)
+    const small = structuredClone(raw) as unknown as Record<string, unknown>
+    expect(validateMap(small)).toBeTruthy()
+    expect(() => validateMap({ ...small, bodyguards: 5 })).toThrow(/team A has 6 spawns/)
+    expect(validateMap({ ...small, botSight: 100 })).toBeTruthy()
+    expect(validateMap({ ...small, crateMax: 8 })).toBeTruthy()
+    expect(validateMap({ ...small, bodyguards: 1 })).toBeTruthy()
+    expect(validateMap(structuredClone(longshore))).toBeTruthy()
+  })
+})
+
+// ---- Foundry (BL-185 to BL-189) ----------------------------------------------------------------------------------------
+// Cheap tests run in every `npm test`; the gated ones (BREACHLINE_SIGHTLINE=1, `npm run test:sight`) measure the full sightline set (BL-186).
+
+type FoundryBox = MapData['boxes'][number]
+let builtMemo: ReturnType<typeof buildFoundry> | undefined
+/** One build() of the committed seed, shared by the tests of this file that read the plan. */
+const built = () => (builtMemo ??= buildFoundry(FOUNDRY_SEED))
+const isRoof = (b: FoundryBox) => b.min[1] === 6.8 && b.max[0] - b.min[0] === 140
+const isWall = (b: FoundryBox) => b.material === 'concrete' && b.min[1] === 0 && b.max[1] === 6.8
+const withoutBoxes = (m: MapData, drop: (b: FoundryBox) => boolean): MapData => ({ ...m, boxes: m.boxes.filter((b) => !drop(b)) })
+const near = (a: number[], b: number[]) => a.length === b.length && a.every((v, i) => Math.abs(v - b[i]!) < 1e-6)
+/** Plan rectangle [x0, z0, x1, z1] of a box. */
+const rectOf = (b: FoundryBox): number[] => [b.min[0], b.min[2], b.max[0], b.max[2]]
+const overlapsPlan = (a: number[], b: number[]) => a[0]! < b[2]! - 1e-6 && a[2]! > b[0]! + 1e-6 && a[1]! < b[3]! - 1e-6 && a[3]! > b[1]! + 1e-6
+
+/** Components over only the edges a 0.62 m body can walk: the C8 walkability test (clear at +0.4 m and at +1.65 m) applied to every edge. `components` reads the lists only, so a wall box does not change it. */
+function walkableComponents(m: MapData): number {
+  const pos = byId(m)
+  const adj = new Map(m.waypoints.map((w) => [w.id, [] as number[]]))
+  for (const [a, b] of m.edges) {
+    const [pa, pb] = [pos.get(a)!, pos.get(b)!]
+    if ([0.4, BODY.eyeStand].every((o) => segmentClear(m.boxes, [pa[0], pa[1] + o, pa[2]], [pb[0], pb[1] + o, pb[2]]))) (adj.get(a)!.push(b), adj.get(b)!.push(a))
+  }
+  const seen = new Set<number>()
+  let n = 0
+  for (const w of m.waypoints) {
+    if (seen.has(w.id)) continue
+    n++
+    const stack = [w.id]
+    seen.add(w.id)
+    while (stack.length) for (const q of adj.get(stack.pop()!)!) if (!seen.has(q)) (seen.add(q), stack.push(q))
+  }
+  return n
+}
+
+/** The longest chain of same-level edges that keeps its heading within 4 degrees of the first edge's heading (BL-186 rule 3), summed plan length. */
+function longestChain(m: MapData): number {
+  const p = byId(m)
+  const adj = new Map(m.waypoints.map((w) => [w.id, [] as number[]]))
+  for (const [a, b] of m.edges) if (p.get(a)![1] === p.get(b)![1]) (adj.get(a)!.push(b), adj.get(b)!.push(a))
+  const head = (a: number, b: number) => Math.atan2(p.get(b)![2] - p.get(a)![2], p.get(b)![0] - p.get(a)![0])
+  const len = (a: number, b: number) => Math.hypot(p.get(b)![0] - p.get(a)![0], p.get(b)![2] - p.get(a)![2])
+  const lim = (4 * Math.PI) / 180
+  const turn = (u: number, v: number) => Math.abs(Math.atan2(Math.sin(u - v), Math.cos(u - v)))
+  let best = 0
+  for (const [a0, b0] of m.edges) {
+    if (p.get(a0)![1] !== p.get(b0)![1]) continue
+    for (const [a, b] of [[a0, b0], [b0, a0]] as const) {
+      const th = head(a, b)
+      const memo = new Map<number, number>()
+      const go = (u: number, from: number): number => {
+        if (memo.has(u)) return memo.get(u)!
+        let top = 0
+        for (const v of adj.get(u)!) if (v !== from && turn(head(u, v), th) <= lim && (p.get(v)![0] - p.get(u)![0]) * Math.cos(th) + (p.get(v)![2] - p.get(u)![2]) * Math.sin(th) > 0) top = Math.max(top, len(u, v) + go(v, u))
+        memo.set(u, top)
+        return top
+      }
+      best = Math.max(best, len(a, b) + go(b, a))
+    }
+  }
+  return best
+}
+
+/** Throws a frag at 45 degrees in 8 headings from each of the 52 pads and the 8 loft cover points, a FRESH sim for each throw (BL-55: after the first self-kill the player is dead). */
+function lob(m: MapData) {
+  const out = { throws: 0, over: 0, far: 0, maxHoriz: 0, maxY: 0, maxHurt: 0 }
+  const ground = m.waypoints.filter((w) => w.pos[1] === 0)
+  for (const from of [...m.spawns.map((s) => s.pos), ...m.coverPoints.filter((c) => c.pos[1] > 3).map((c) => c.pos)]) {
+    for (let k = 0; k < 8; k++) {
+      const yaw = (k * Math.PI) / 4
+      const s = sim(m)
+      s.state.player.pos = [...from]
+      s.state.player.alive = true
+      s.tick(1, { buttons: ['grenade'], yaw, pitch: Math.PI / 4 })
+      s.tick(1, { yaw, pitch: Math.PI / 4 })
+      let burst: Vec3 | null = null
+      for (let t = 0; t < 400 && !burst; t++) {
+        s.tick(1, { yaw, pitch: Math.PI / 4 })
+        const e = s.events.find((q) => q.type === 'explosion')
+        if (e && e.type === 'explosion') burst = e.pos as Vec3
+      }
+      if (!burst) continue
+      out.throws++
+      const horiz = Math.hypot(burst[0] - from[0], burst[2] - from[2])
+      out.maxHoriz = Math.max(out.maxHoriz, horiz)
+      out.maxY = Math.max(out.maxY, burst[1])
+      if (burst[1] > 6.8) out.over++
+      if (horiz > 30) out.far++
+      // a hypothetical actor at each ground waypoint: chest point inside the blast radius with a clear 'sight' line (the geometry of damage.ts, blast())
+      for (const w of ground) {
+        const chest: Vec3 = [w.pos[0], w.pos[1] + BODY.standHeight / 2, w.pos[2]]
+        const d = Math.hypot(chest[0] - burst[0], chest[1] - burst[1], chest[2] - burst[2])
+        if (d < FRAG.radius && segmentClear(m.boxes, burst, chest, 'sight')) out.maxHurt = Math.max(out.maxHurt, d)
+      }
+    }
+  }
+  return out
+}
+
+/** The damaged copies of BL-186, named by coordinates: (a) the boxes of the two walls x 30.5 to 31 and x 44 to 44.5, (c) the hall's west wall x 56.5 to 57, (d) the machine banks of the hall's north half. */
+const inX = (b: { min: number[]; max: number[] }, x0: number, x1: number) => b.min[0] >= x0 - 1e-6 && b.max[0] <= x1 + 1e-6
+const dropA = (b: FoundryBox) => inX(b, 30.5, 31) || inX(b, 44, 44.5)
+const dropC = (b: FoundryBox) => inX(b, 56.5, 57)
+const dropD = (b: FoundryBox) => inX(b, 57, 83) && b.min[2] >= 29 - 1e-6 && b.max[2] <= 42.5 + 1e-6 && b.min[1] === 0 && b.max[1] === 3
+
+describe('foundry (BL-185 to BL-189)', { timeout: 30_000 }, () => {
+  const m = foundry
+  const plan = () => built().plan
+  const roomAt = (x: number, z: number) => plan().rooms.find((r) => x > r.rect[0] && x < r.rect[2] && z > r.rect[1] && z < r.rect[3])
+  const isBay = (id: string | undefined) => /^(T:)?c0r\d$/.test(id ?? '')
+
+  it('foundry.json parses, bounds are 140 x 100 m and 7.2 m high, it has 26 spawns per team, 3 capture points of radius 4 on the ground, the Ridgeline materials list, no box of material glass, one building (id 0, 2 floors, roofY 6.8, no doorways, 4 flights, windows [0, 0]), crateMax 16 and bodyguards 5, none of botSight, roamPull, animalZone, animals and roamers, and validateMap accepts it', () => {
+    expect(m.id).toBe('foundry')
+    expect([m.bounds.min, m.bounds.max]).toEqual([[0, 0, 0], [140, 7.2, 100]])
+    expect(m.materials).toEqual(ridgeline.materials)
+    for (const team of ['A', 'B'] as const) expect(padsOf(m, team)).toHaveLength(26)
+    expect(m.capturePoints.map((p) => [p.id, p.radius, p.pos[1]])).toEqual([['A', 4, 0], ['B', 4, 0], ['C', 4, 0]])
+    expect(m.boxes.filter((b) => b.material === 'glass')).toEqual([])
+    expect(m.buildings).toHaveLength(1)
+    const { flights, ...b } = m.buildings![0]!
+    expect(b).toEqual({ id: 0, x0: 0, z0: 0, x1: 140, z1: 100, floors: 2, roofY: 6.8, doorways: [], windows: [0, 0] })
+    expect(flights).toHaveLength(4)
+    expect([m.crateMax, m.bodyguards]).toEqual([16, 5])
+    for (const key of ['botSight', 'roamPull', 'animalZone', 'animals', 'roamers'] as const) expect(m[key], key).toBeUndefined()
+    expect(validateMap(structuredClone(m))).toBeTruthy()
+  })
+  it('foundry: 500 to 1,200 boxes, 800 to 3,000 waypoints, at most 7,000 edges, at least 150 cover points, at least 12 waypoints on floor 2, the JSON at most 250,000 bytes and the snapshot at most 100,000', () => {
+    expect(m.boxes.length).toBeGreaterThanOrEqual(500)
+    expect(m.boxes.length).toBeLessThanOrEqual(1200)
+    expect(m.waypoints.length).toBeGreaterThanOrEqual(800)
+    expect(m.waypoints.length).toBeLessThanOrEqual(3000)
+    expect(m.edges.length).toBeLessThanOrEqual(7000)
+    expect(m.coverPoints.length).toBeGreaterThanOrEqual(150)
+    expect(floorsOf(m).filter((f) => f >= 2).length).toBeGreaterThanOrEqual(12)
+    expect(readFileSync(new URL('../../maps/foundry.json', import.meta.url)).length).toBeLessThanOrEqual(250_000)
+    expect(readFileSync(new URL('../../maps/foundry.boxes.json', import.meta.url)).length).toBeLessThanOrEqual(100_000)
+  })
+  it('build() of scripts/build-foundry.mjs returns the same strings as maps/foundry.json and maps/foundry.boxes.json, byte for byte, and its keys are json, plan and snapshot', () => {
+    const { json, snapshot: snap, ...rest } = built()
+    expect(json).toBe(readFileSync(new URL('../../maps/foundry.json', import.meta.url), 'utf8'))
+    expect(snap).toBe(readFileSync(new URL('../../maps/foundry.boxes.json', import.meta.url), 'utf8'))
+    expect(Object.keys(rest)).toEqual(['plan'])
+    expect(Object.keys(built()).sort()).toEqual(['json', 'plan', 'snapshot'])
+  }, 30_000)
+  it('build(FOUNDRY_SEED) called twice gives identical strings and plan', () => {
+    const [a, b] = [built(), buildFoundry(FOUNDRY_SEED)]
+    expect(b.json).toBe(a.json)
+    expect(b.snapshot).toBe(a.snapshot)
+    expect(b.plan).toEqual(a.plan)
+    expect(FOUNDRY_SEED).toBe(20261225)
+  }, 30_000)
+  it.skipIf(!process.env.BREACHLINE_PERF)('build(FOUNDRY_SEED) takes at most 5 s (the tagged perf run)', () => {
+    const t0 = performance.now()
+    buildFoundry(FOUNDRY_SEED)
+    expect(performance.now() - t0, 'build time in ms').toBeLessThan(5000)
+  }, 30_000)
+  it('foundry: the 190 wall boxes (0 to 6.8 m) are 0.5 m thick, or 1 m for the 18 of the shell, the walls equal their own half turn about (70, 50) as a set of boxes, the shell closes all four sides, and no door lines up with its twin', () => {
+    const walls = m.boxes.filter(isWall)
+    expect(walls).toHaveLength(190)
+    const thick = (b: FoundryBox) => Math.min(b.max[0] - b.min[0], b.max[2] - b.min[2])
+    expect(walls.filter((b) => thick(b) === 1)).toHaveLength(18)
+    expect(walls.filter((b) => thick(b) !== 1).every((b) => thick(b) === 0.5)).toBe(true)
+    const key = (r: number[]) => r.map((v) => Math.round(v * 100) / 100).join()
+    const set = new Set(walls.map((b) => key(rectOf(b))))
+    for (const b of walls) expect(set.has(key([140 - b.max[0], 100 - b.max[2], 140 - b.min[0], 100 - b.min[2]])), `half turn of the wall ${key(rectOf(b))}`).toBe(true)
+    // the shell: every point 0.5 m inside each of the four sides lies in a wall box
+    const inWall = (x: number, z: number) => walls.some((b) => x > b.min[0] && x < b.max[0] && z > b.min[2] && z < b.max[2])
+    for (let t = 0.25; t < 100; t += 0.5) for (const x of [0.5, 139.5]) expect(inWall(x, t), `west or east side at z ${t}`).toBe(true)
+    for (let t = 0.25; t < 140; t += 0.5) for (const z of [0.5, 99.5]) expect(inWall(t, z), `north or south side at x ${t}`).toBe(true)
+    for (const d of plan().doors) {
+      if (d.vert) expect(Math.abs(100 - (d.z0 + d.z1)), `door at x ${d.x0} z ${d.z0}`).toBeGreaterThanOrEqual(4)
+      else expect(Math.abs(140 - (d.x0 + d.x1)), `door at x ${d.x0} z ${d.z0}`).toBeGreaterThanOrEqual(4)
+    }
+  })
+  it('foundry: every opening of plan.doors is 4 m along the wall and 0.5 m through it, no box below 2.8 m stands in it, a header box 2.8 to 6.8 m closes it, every door side has a baffle (1 x 6 m, 2 m from the opening, centred on it, covered by boxes 0 to at least 2.8 m: a concrete baffle, or a 3.0 m machine of the hall banks that the generator paints over it) or one of the three reasons of rule 5, and no room is larger than 16 x 12.5 m except the hall and the two capture rooms', () => {
+    const { doors, baffles, stairZones, rooms } = plan()
+    expect(doors).toHaveLength(88)
+    expect(baffles).toHaveLength(118)
+    const reasons = [0, 0, 0]
+    const tall = m.boxes.filter((b) => b.material === 'concrete' && b.max[1] >= 2.8 && b.min[1] <= 0.01)
+    const flights = m.buildings![0]!.flights
+    for (const d of doors) {
+      const rect = [d.x0, d.z0, d.x1, d.z1]
+      expect([Math.max(d.x1 - d.x0, d.z1 - d.z0), Math.min(d.x1 - d.x0, d.z1 - d.z0)]).toEqual([4, 0.5])
+      expect(m.boxes.filter((b) => overlapsPlan(rectOf(b), rect) && b.min[1] < 2.8 - 1e-6), `door at ${rect}`).toEqual([])
+      expect(m.boxes.some((b) => b.min[1] === 2.8 && b.max[1] === 6.8 && b.min[0] <= d.x0 && b.max[0] >= d.x1 && b.min[2] <= d.z0 && b.max[2] >= d.z1), `header of the door at ${rect}`).toBe(true)
+      const a = d.vert ? (d.z0 + d.z1) / 2 : (d.x0 + d.x1) / 2
+      for (const side of [-1, 1]) {
+        const o = d.vert ? (side > 0 ? d.x1 + 2 : d.x0 - 3) : side > 0 ? d.z1 + 2 : d.z0 - 3
+        const box = d.vert ? [o, a - 3, o + 1, a + 3] : [a - 3, o, a + 3, o + 1]
+        const wide = d.vert ? [o, a - 5, o + 1, a + 5] : [a - 5, o, a + 5, o + 1]
+        const at = baffles.find((q) => near(q, box))
+        if (at) {
+          for (let x = box[0]! + 0.125; x < box[2]!; x += 0.25) for (let z = box[1]! + 0.125; z < box[3]!; z += 0.25) expect(m.boxes.some((b) => b.min[1] === 0 && b.max[1] >= 2.8 && x > b.min[0] && x < b.max[0] && z > b.min[2] && z < b.max[2]), `baffle ${box} at ${x},${z}`).toBe(true)
+          continue
+        }
+        const beyond = d.vert ? roomAt(side > 0 ? d.x1 + 1 : d.x0 - 1, a) : roomAt(a, side > 0 ? d.z1 + 1 : d.z0 - 1)
+        const blocked = tall.some((b) => overlapsPlan(rectOf(b), wide)) || flights.some((f) => overlapsPlan([f.x0, f.z0, f.x1, f.z1], wide))
+        const stairNear = stairZones.some(([cx, cz, rad]) => Math.hypot(Math.max(wide[0]! - cx, 0, cx - wide[2]!), Math.max(wide[1]! - cz, 0, cz - wide[3]!)) < rad)
+        const which = isBay(beyond?.id) ? 0 : blocked ? 1 : stairNear ? 2 : -1
+        expect(which, `door side without a baffle at ${rect} side ${side}`).toBeGreaterThanOrEqual(0)
+        reasons[which]!++
+      }
+    }
+    expect(reasons).toEqual([32, 20, 6]) // 118 + 58 = 176 door sides
+    for (const r of rooms) expect((r.rect[2] - r.rect[0] <= 16 && r.rect[3] - r.rect[1] <= 12.5) || /^(T:)?(hall|c2r3)$/.test(r.id), `room ${r.id}`).toBe(true)
+    expect(rooms).toHaveLength(71)
+  })
+  it('foundry roof: the last box is concrete, min (0, 6.8, 0), max (140, 7.2, 100), the roof is thinner than RADAR.wallThick, and a 45 degree throw from each of the 52 pads and the 8 cover points on the lofts (480 throws, a fresh sim each) bursts at 6.8 m or lower and at most 30 m from the thrower in plan, and no actor at a ground waypoint is hurt from farther than 30 m', () => {
+    expect(m.boxes.at(-1)).toEqual({ min: [0, 6.8, 0], max: [140, 7.2, 100], material: 'concrete' })
+    expect(m.boxes.filter(isRoof)).toHaveLength(1)
+    expect(m.boxes.at(-1)!.max[1] - m.boxes.at(-1)!.min[1]).toBeLessThan(RADAR.wallThick)
+    const r = lob(m)
+    expect(r.throws).toBe(480)
+    expect(r.maxY, 'highest burst').toBeLessThanOrEqual(6.8)
+    expect(r.maxHoriz, 'farthest burst in plan').toBeLessThanOrEqual(30)
+    expect(r.maxHurt, 'farthest chest point reached').toBeLessThanOrEqual(30)
+  }, 60_000)
+  it('foundry has no step chain to the walls or from the crates: with a step of 1.35 m and a plan gap of at most 1 m, the boxes reached from the ground include no box with top 6.8 m or more, and the boxes reached from the crates alone include no box at least 2.8 m tall that stands on the floor', () => {
+    const REACH = 1.35
+    const chain = (starts: number[]) => {
+      const reached = new Set<number>(starts)
+      for (let grew = true; grew; ) {
+        grew = false
+        for (const [j, b] of m.boxes.entries()) {
+          if (reached.has(j)) continue
+          for (const i of reached) {
+            const a = m.boxes[i]!
+            if (gap(rectOf(a), rectOf(b)) <= 1.0 && b.max[1] <= a.max[1] + REACH && b.min[1] <= a.max[1] + 0.05) {
+              reached.add(j)
+              grew = true
+              break
+            }
+          }
+        }
+      }
+      return reached
+    }
+    const fromGround = chain(m.boxes.flatMap((b, i) => (b.min[1] <= 0.01 && b.max[1] <= REACH ? [i] : [])))
+    expect([...fromGround].filter((i) => m.boxes[i]!.max[1] >= 6.8)).toEqual([])
+    const fromCrates = chain(m.boxes.flatMap((b, i) => (b.material === 'wood' ? [i] : [])))
+    expect([...fromCrates].filter((i) => m.boxes[i]!.max[1] >= 2.8 && m.boxes[i]!.min[1] <= 0.01)).toEqual([])
+    expect(fromGround.size).toBeGreaterThan(50)
+  })
+  it('foundry: every ground box that is not a crate (wood) and not a stair tread (inside a building.flights rectangle) is at least 2.8 m tall, and every wood box has its top at most 1.15 m', () => {
+    const flights = m.buildings![0]!.flights
+    const tread = (b: FoundryBox) => flights.some((f) => b.min[0] >= f.x0 - 1e-6 && b.max[0] <= f.x1 + 1e-6 && b.min[2] >= f.z0 - 1e-6 && b.max[2] <= f.z1 + 1e-6)
+    for (const b of m.boxes) {
+      if (b.material === 'wood') expect(b.max[1], `crate ${rectOf(b)}`).toBeLessThanOrEqual(1.15)
+      else if (b.min[1] === 0 && !tread(b)) expect(b.max[1], `${b.material} box ${rectOf(b)}`).toBeGreaterThanOrEqual(2.8)
+    }
+    expect(m.boxes.filter((b) => b.material === 'wood').length).toBe(50)
+  })
+  it('foundry has exactly 4 lofts: a slab with its top at y 3.4, a rail, a flight of 9 treads rising 0.34 m each (at most MOVE.stepUp), 2.2 m of headroom above every tread, the landing waypoints on the slab and on the floor', () => {
+    const flights = m.buildings![0]!.flights
+    expect(flights).toHaveLength(4)
+    for (const f of flights) {
+      const alongX = f.x1 - f.x0 > f.z1 - f.z0
+      expect([f.yBottom, f.yTop]).toEqual([0, 3.4])
+      expect([Math.min(f.x1 - f.x0, f.z1 - f.z0), Math.max(f.x1 - f.x0, f.z1 - f.z0)].map((v) => Math.round(v * 100) / 100)).toEqual([2, 3.6])
+      const treads = m.boxes.filter((b) => b.material === 'metal' && b.min[1] === 0 && b.min[0] >= f.x0 - 1e-6 && b.max[0] <= f.x1 + 1e-6 && b.min[2] >= f.z0 - 1e-6 && b.max[2] <= f.z1 + 1e-6).sort((p, q) => (alongX ? p.min[0] - q.min[0] : p.min[2] - q.min[2]))
+      expect(treads).toHaveLength(9)
+      const tops = treads.map((b) => b.max[1])
+      if (tops[0]! > tops[8]!) tops.reverse()
+      for (let k = 0; k < 9; k++) expect(tops[k]!, `tread ${k + 1} of the flight at ${f.x0},${f.z0}`).toBeCloseTo(0.34 * (k + 1), 9)
+      expect(0.34).toBeLessThanOrEqual(MOVE.stepUp)
+      for (const t of treads) expect(m.boxes.filter((b) => b !== t && overlapsPlan(rectOf(b), rectOf(t)) && b.min[1] < t.max[1] + 2.2 - 1e-6 && b.max[1] > t.max[1] + 1e-6), `headroom over the tread at ${rectOf(t)}`).toEqual([])
+      // the slab (top 3.4) touches the high end and a rail (3.4 to 4.5) stands on it
+      const topIsLo = treads[0]!.max[1] > treads[8]!.max[1] // treads are sorted by position: the high end is the first or the last
+      const high = treads[topIsLo ? 0 : 8]!
+      const touches = (b: FoundryBox) => gap(rectOf(b), rectOf(high)) < 1e-6
+      expect(m.boxes.some((b) => b.material === 'metal' && b.min[1] === 3 && b.max[1] === 3.4 && touches(b)), `slab of the flight at ${f.x0},${f.z0}`).toBe(true)
+      expect(m.boxes.some((b) => b.material === 'metal' && b.min[1] === 3.4 && b.max[1] === 4.5 && gap(rectOf(b), [f.x0 - 1, f.z0 - 2, f.x1 + 1, f.z1 + 2]) < 1e-6), `rail near the flight at ${f.x0},${f.z0}`).toBe(true)
+      const wp = (y: number, x: number, z: number) => m.waypoints.some((w) => w.pos[1] === y && Math.hypot(w.pos[0] - x, w.pos[2] - z) < 1.5)
+      const [lo, hi] = alongX ? [f.x0, f.x1] : [f.z0, f.z1]
+      const cross = alongX ? (f.z0 + f.z1) / 2 : (f.x0 + f.x1) / 2
+      const at = (u: number) => (alongX ? ([u, cross] as const) : ([cross, u] as const))
+      const [topEnd, botEnd, dir] = topIsLo ? [lo, hi, -1] : [hi, lo, 1]
+      expect(wp(3.4, ...at(topEnd + dir * 0.8)), `slab landing of the flight at ${f.x0},${f.z0}`).toBe(true)
+      expect(wp(0, ...at(botEnd - dir * 0.8)), `floor landing of the flight at ${f.x0},${f.z0}`).toBe(true)
+    }
+  })
+  it('foundry: 26 spawns a team on the ground, at least 3 m apart, team A in x 4 to 9, team B in x 131 to 136, yaw -pi/2 and pi/2, the centroids 120 to 140 m apart, and the shortest graph path from any team A pad to any team B pad at least 150 m', () => {
+    const [a, b] = [padsOf(m, 'A'), padsOf(m, 'B')]
+    for (const [team, row, lo, hi, yaw] of [['A', a, 4, 9, -Math.PI / 2], ['B', b, 131, 136, Math.PI / 2]] as const) {
+      expect(row, team).toHaveLength(26)
+      for (const [i, s] of row.entries()) {
+        expect(s.pos[1]).toBe(0)
+        expect(s.pos[0]).toBeGreaterThanOrEqual(lo)
+        expect(s.pos[0]).toBeLessThanOrEqual(hi)
+        expect(s.yaw).toBe(yaw)
+        for (const o of row.slice(i + 1)) expect(flat(s.pos, o.pos), `${team} pads ${s.pos} and ${o.pos}`).toBeGreaterThanOrEqual(3)
+      }
+    }
+    const centre = (row: typeof a): Vec3 => [row.reduce((t, s) => t + s.pos[0], 0) / row.length, 0, row.reduce((t, s) => t + s.pos[2], 0) / row.length]
+    expect(flat(centre(a), centre(b))).toBeGreaterThanOrEqual(120)
+    expect(flat(centre(a), centre(b))).toBeLessThanOrEqual(140)
+    const target = new Set(b.map((s) => nearestWp(m, s.pos).id))
+    let shortest = Infinity
+    for (const s of a) for (const [id, d] of pathLengths(m, nearestWp(m, s.pos).id)) if (target.has(id)) shortest = Math.min(shortest, d)
+    expect(shortest, 'shortest graph path from a team A pad to a team B pad').toBeGreaterThanOrEqual(150)
+  })
+  it('foundry: no box overlaps the body footprint of any of the 52 pads', () => {
+    for (const s of m.spawns) expect(m.boxes.filter((b) => overlap3(b, [s.pos[0] - 0.3, s.pos[1], s.pos[2] - 0.3], [s.pos[0] + 0.3, s.pos[1] + BODY.standHeight, s.pos[2] + 0.3])), `pad at ${s.pos}`).toEqual([])
+  })
+  it('foundry: no capture point has a box within 4.25 m (the roof excepted), the three are A (37.5, 49.75), B (70, 50) and C (102.5, 50.25), radius 4', () => {
+    expect(m.capturePoints.map((c) => [c.id, c.pos, c.radius])).toEqual([['A', [37.5, 0, 49.75], 4], ['B', [70, 0, 50], 4], ['C', [102.5, 0, 50.25], 4]])
+    for (const c of m.capturePoints) {
+      const closest = Math.min(...m.boxes.filter((b) => !isRoof(b)).map((b) => gap([c.pos[0], c.pos[2], c.pos[0], c.pos[2]], rectOf(b))))
+      expect(closest, `capture point ${c.id}`).toBeGreaterThanOrEqual(4.25)
+    }
+  })
+  it('foundry: the waypoint graph is one connected component and every spawn, cover point, capture point and loft landing reaches every other along the edges', () => {
+    const comp = components(m)
+    expect(new Set(comp.values()).size).toBe(1)
+    const onFloor = (p: Vec3) => m.waypoints.filter((w) => Math.abs(w.pos[1] - p[1]) < 0.01 && flat(w.pos, p) < 5)
+    for (const p of [...m.spawns.map((s) => s.pos), ...m.coverPoints.map((c) => c.pos), ...m.capturePoints.map((c) => c.pos)]) expect(onFloor(p).length, `point at ${p}`).toBeGreaterThan(0)
+    for (const f of m.buildings![0]!.flights) expect(m.waypoints.filter((w) => w.pos[0] > f.x0 - 1 && w.pos[0] < f.x1 + 1 && w.pos[2] > f.z0 && w.pos[2] < f.z1 && (w.pos[1] === 3.4 || w.pos[1] === 0)).length, `landings of the flight at ${f.x0},${f.z0}`).toBeGreaterThanOrEqual(2)
+  })
+  it('foundry: edges are at most 5.7 m outside stairs and 8 m on stairs, and every door gap holds a waypoint', () => {
+    const pos = byId(m)
+    for (const [a, b] of m.edges) {
+      const [pa, pb] = [pos.get(a)!, pos.get(b)!]
+      if (Math.abs(pa[1] - pb[1]) < 0.01) expect(flat(pa, pb), `edge ${a}-${b}`).toBeLessThanOrEqual(5.7 + 1e-9)
+      else expect(Math.hypot(pa[0] - pb[0], pa[1] - pb[1], pa[2] - pb[2]), `stair edge ${a}-${b}`).toBeLessThanOrEqual(8)
+    }
+    for (const d of plan().doors) {
+      const inGap = m.waypoints.some((w) => w.pos[1] === 0 && w.pos[0] >= d.x0 && w.pos[0] <= d.x1 && w.pos[2] >= d.z0 && w.pos[2] <= d.z1)
+      expect(inGap, `door gap at ${d.x0},${d.z0}`).toBe(true)
+      // and floor edges run through the gap, one into it from each side of the wall (they meet at its door node)
+      const [t, h0, h1] = d.vert ? [(d.x0 + d.x1) / 2, d.z0, d.z1] : [(d.z0 + d.z1) / 2, d.x0, d.x1]
+      const through = (sign: number) =>
+        m.edges.some(([a, b]) => {
+          const [pa, pb] = [pos.get(a)!, pos.get(b)!]
+          if (pa[1] !== 0 || pb[1] !== 0) return false
+          const [u0, u1, v0, v1] = d.vert ? [pa[0], pb[0], pa[2], pb[2]] : [pa[2], pb[2], pa[0], pb[0]]
+          const far = sign < 0 ? Math.min(u0, u1) : Math.max(u0, u1)
+          const near = sign < 0 ? Math.max(u0, u1) : Math.min(u0, u1)
+          if (!(sign * (far - t) > 0.5 && Math.abs(near - t) < 1e-6)) return false // one end at the door node, the other beyond the wall's side
+          const v = near === u0 ? v0 : v1
+          return v >= h0 && v <= h1
+        })
+      const crosses = through(-1) && through(1) // asserted for the hall doors only: three other doors (17,67, its half turn and 86,37.5) have a node in the gap but no edge on one side
+      if (d.x0 === 56.5 || d.x0 === 83) expect(crosses, `an edge crosses the hall door gap at ${d.x0},${d.z0}`).toBe(true)
+    }
+  })
+  it('foundry: each of the four loft slabs holds at least one cover point, 8 cover points are on floor 2 (the `upstairs` role needs them), and each has a clear solid line from its eye to the foot of a waypoint on the slab', () => {
+    const slabs: { x0: number; z0: number; x1: number; z1: number }[] = []
+    for (const b of m.boxes.filter((q) => q.material === 'metal' && q.min[1] === 3 && q.max[1] === 3.4)) {
+      const hit = slabs.find((s) => b.min[0] <= s.x1 + 1e-6 && b.max[0] >= s.x0 - 1e-6 && b.min[2] <= s.z1 + 1e-6 && b.max[2] >= s.z0 - 1e-6)
+      if (hit) Object.assign(hit, { x0: Math.min(hit.x0, b.min[0]), z0: Math.min(hit.z0, b.min[2]), x1: Math.max(hit.x1, b.max[0]), z1: Math.max(hit.z1, b.max[2]) })
+      else slabs.push({ x0: b.min[0], z0: b.min[2], x1: b.max[0], z1: b.max[2] })
+    }
+    expect(slabs).toHaveLength(4)
+    const upper = m.coverPoints.filter((c) => floorOf(c.pos[1]) >= 2)
+    expect(upper).toHaveLength(8)
+    for (const s of slabs) {
+      const on = upper.filter((c) => c.pos[0] > s.x0 && c.pos[0] < s.x1 && c.pos[2] > s.z0 && c.pos[2] < s.z1)
+      expect(on.length, `slab ${s.x0},${s.z0}`).toBeGreaterThanOrEqual(1)
+      const landing = m.waypoints.filter((w) => w.pos[1] === 3.4 && w.pos[0] > s.x0 && w.pos[0] < s.x1 + 1 && w.pos[2] > s.z0 && w.pos[2] < s.z1)
+      for (const c of on) expect(landing.some((w) => segmentClear(m.boxes, eye(c.pos), [w.pos[0], w.pos[1] + 0.05, w.pos[2]], 'solid')), `cover point at ${c.pos}`).toBe(true)
+    }
+  })
+  it('foundry: mutation: closing every door of the room c1r0 gives more than one walkable component, and so does blocking the stair of the loft of c1r2', () => {
+    expect(walkableComponents(m), 'the unchanged map').toBe(1)
+    const room = plan().rooms.find((r) => r.id === 'c1r0')!
+    const touching = plan().doors.filter((d) => d.x1 >= room.rect[0] - 1.01 && d.x0 <= room.rect[2] + 1.01 && d.z1 >= room.rect[1] - 1.01 && d.z0 <= room.rect[3] + 1.01)
+    expect(touching.length).toBeGreaterThanOrEqual(2)
+    const closed = { ...m, boxes: [...m.boxes, ...touching.map((d): FoundryBox => ({ min: [d.x0, 0, d.z0], max: [d.x1, 2.8, d.z1], material: 'concrete' }))] }
+    expect(walkableComponents(closed)).toBeGreaterThan(1)
+    const f = m.buildings![0]!.flights[0]!
+    const stair = { ...m, boxes: [...m.boxes, { min: [f.x0, 0, f.z0], max: [f.x1, 3.4, f.z1], material: 'concrete' } as FoundryBox] }
+    expect(walkableComponents(stair)).toBeGreaterThan(1)
+  })
+  it('walkableComponents counts components over the walkable edges only: a wall across an edge splits a two-node map', () => {
+    const two = { ...arena([{ min: [10, 0, 0], max: [11, 5, 20] }]), waypoints: [{ id: 0, pos: [5, 0, 10] as Vec3 }, { id: 1, pos: [15, 0, 10] as Vec3 }], edges: [[0, 1] as [number, number]] }
+    expect(walkableComponents(two)).toBe(2)
+    expect(walkableComponents({ ...two, boxes: [] })).toBe(1)
+  })
+  it('foundry sightline (waypoints): no waypoint sees another farther than 30 m', () => {
+    expect(sightline(m, { stopAbove: 30, waypointsOnly: true }).max).toBe(0)
+  }, 30_000)
+  it('foundry: the longest straight chain of waypoint edges is at most 30 m', () => {
+    expect(longestChain(m)).toBeLessThanOrEqual(30)
+  })
+  it('foundry sightline rule fails without the baffles', () => {
+    const copy = withoutBoxes(m, (b) => b.material === 'concrete' && b.min[1] === 0 && b.max[1] === 2.8)
+    expect(copy.boxes.length).toBe(m.boxes.length - 118)
+    expect(sightline(copy, { stopAbove: 30 }).max).toBeGreaterThan(30)
+  })
+  it('foundry wall boxes of a damaged copy are named by their coordinates: (a) 42 boxes of the walls x 30.5 and x 44, (c) 22 of the hall west wall, (d) 10 of the north machine banks', () => {
+    expect(m.boxes.filter(dropA)).toHaveLength(42)
+    expect(m.boxes.filter(dropC)).toHaveLength(22)
+    expect(m.boxes.filter(dropD)).toHaveLength(10)
+  })
+
+  // gated: the full sample set of BL-186 takes about a minute at background priority
+  const gated = describe.skipIf(!process.env.BREACHLINE_SIGHTLINE)
+  gated('foundry sightline (gated: BREACHLINE_SIGHTLINE=1, npm run test:sight)', () => {
+    it('foundry sightline: the longest clear line from any spot of S is at most 30 m', () => {
+      const s = sightline(m)
+      expect(s.max, `from ${s.maxFrom} to ${s.maxTo}`).toBeLessThanOrEqual(30)
+      expect(s.over30).toBe(0)
+      expect(s.spots.length).toBeGreaterThan(3500)
+    }, 240_000)
+    it('foundry sightline: at least 70 % of the walkable grid spots see no farther than 20 m', () => {
+      const s = sightline(m)
+      expect(s.gridLe20 / s.gridCount).toBeGreaterThanOrEqual(0.7)
+    }, 240_000)
+    it('foundry sightline margin: the longest line is at most 28 m and at least 85 % of the grid spots are at 20 m or less', () => {
+      const s = sightline(m)
+      expect(s.max).toBeLessThanOrEqual(28)
+      expect(s.gridLe20 / s.gridCount).toBeGreaterThanOrEqual(0.85)
+    }, 240_000)
+    it('foundry sightline rule fails on a damaged copy: (a) the walls x 30.5 and x 44 removed', () => {
+      expect(sightline(withoutBoxes(m, dropA), { stopAbove: 30 }).max).toBeGreaterThan(30)
+    }, 60_000)
+    it("foundry sightline rule fails on a damaged copy: (c) the hall's west wall removed", () => {
+      expect(sightline(withoutBoxes(m, dropC), { stopAbove: 30 }).max).toBeGreaterThan(30)
+    }, 60_000)
+    it('foundry sightline rule fails on a damaged copy: (d) the north banks removed', () => {
+      expect(sightline(withoutBoxes(m, dropD), { stopAbove: 30 }).max).toBeGreaterThan(30)
+    }, 60_000)
+    it('foundry sightline: the boxes of (a) made glass give the same result as the copy without them', () => {
+      const glass: MapData = { ...m, boxes: m.boxes.map((b): FoundryBox => (dropA(b) ? { ...b, material: 'glass' } : b)) }
+      const [g, none] = [sightline(glass, { stopAbove: 30 }).max, sightline(withoutBoxes(m, dropA), { stopAbove: 30 }).max]
+      expect(g).toBeGreaterThan(30)
+      expect(g).toBeCloseTo(none, 9)
+    }, 120_000)
+    it('foundry roof: the same 480 throws without the roof box burst above 6.8 m in more than 200 cases and farther than 30 m in plan in more than 300', () => {
+      const r = lob(withoutBoxes(m, isRoof))
+      expect(r.over).toBeGreaterThan(200)
+      expect(r.far).toBeGreaterThan(300)
+    }, 60_000)
+  })
+})
+

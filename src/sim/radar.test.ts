@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import type { Building } from '../map/map'
-import { arena, sim } from '../testing/helpers'
+import { longshore } from '../map/longshore'
+import { ridgeline } from '../map/ridgeline'
+import { arena, botWorld, sim } from '../testing/helpers'
 import { createActor } from './state'
 import { floorOf, radarModel } from './selectors'
 
@@ -30,8 +32,16 @@ describe('radarModel (BL-96, BL-59)', () => {
     expect(radius('kestrel')).toBe(45)
     expect(radius('hornet')).toBe(25)
     expect(radius('hailstone')).toBe(80)
-    expect(radius('breaker12')).toBe(20) // rangeFar 12 clamps up
+    expect(radius('breaker12')).toBe(20) // rangeFar 14 clamps up
     expect(radius(null)).toBe(20)
+  })
+  it('the radius with the AK-47 in hand is 50 m, and the Breaker-12\'s stays 20 m (its 14 m `rangeFar` is below the 20 m floor)', () => {
+    const radius = (w: string) => {
+      const { map, state } = setup(w)
+      return radarModel(state, map, 1)!.radius
+    }
+    expect(radius('ak47')).toBe(50) // BL-96, BL-176: rangeFar 40 before
+    expect(radius('breaker12')).toBe(20)
   })
   it('a dead player has no radar: radarModel returns null', () => {
     const { map, state } = setup()
@@ -151,5 +161,35 @@ describe('radarModel (BL-96, BL-59)', () => {
       expect(mx).toBeCloseTo(0, 6)
       expect(mz).toBeCloseTo(-8, 6) // +forward is up: negative z on the canvas
     }
+  })
+})
+
+describe('guard flag of the radar (BL-96 guard ring)', () => {
+  const picks = (n: number) => Array.from({ length: n }, () => ({ primary: 'kestrel', secondary: 'p10' }))
+  it("the guard flag: blips of the viewer's own living bodyguards have guard true (five on Ridgeline with all five inside the range, one on Longshore), and every enemy, ordinary team-mate or out-of-range actor has guard false or no blip; the blip count and the 3 m snapping are unchanged", () => {
+    for (const [map, n] of [[ridgeline, 5], [longshore, 1]] as const) {
+      const w = botWorld(map, { bodyguards: picks(n) })
+      w.state.player.weapon = 'longwatch' // 80 m
+      // put one enemy and one ordinary mate beside the player so the no-flag claims below are not vacuous
+      const p = w.state.player.pos
+      w.state.bots.find((a) => a.team === 'B' && a.alive)!.pos = [p[0] + 4, p[1], p[2]]
+      w.state.bots.find((a) => a.team === 'A' && a.alive && a.guardOf !== 1 && a.id !== 1)!.pos = [p[0] - 4, p[1], p[2]]
+      const blips = radarModel(w.state, map, 1)!.blips
+      const flagged = blips.filter((b) => b.guard)
+      expect(flagged, map.id).toHaveLength(n)
+      expect(blips.some((b) => b.team === 'B'), `${map.id} an enemy blip exists`).toBe(true) // so the no-flag claims below are not vacuous
+      expect(blips.some((b) => b.team === 'A' && !b.guard), `${map.id} an ordinary mate blip exists`).toBe(true)
+      for (const b of blips) expect(b.guard, `${map.id} ${b.id}`).toBe(w.state.bots.find((a) => a.id === b.id)!.guardOf === 1)
+      for (const b of blips.filter((x) => x.team === 'B')) expect(b.guard).toBe(false)
+      expect(flagged.every((b) => b.exact)).toBe(true)
+      const bare = radarModel(botWorld(map, { bodyguards: null }).state, map, 1)!
+      expect(bare.blips.some((b) => b.guard)).toBe(false)
+    }
+    const w = botWorld(ridgeline, { bodyguards: picks(5) })
+    w.state.player.weapon = 'longwatch'
+    w.state.bots.find((a) => a.guardSlot === 1)!.alive = false
+    expect(radarModel(w.state, ridgeline, 1)!.blips.filter((b) => b.guard)).toHaveLength(4)
+    w.state.bots.find((a) => a.guardSlot === 2)!.pos = [5000, 0, 5000] // far from the player: out of range, no blip
+    expect(radarModel(w.state, ridgeline, 1)!.blips.filter((b) => b.guard)).toHaveLength(3)
   })
 })

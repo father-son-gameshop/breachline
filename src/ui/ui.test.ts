@@ -3,7 +3,10 @@ import { beforeEach, describe, expect, it, type Mock, vi } from 'vitest'
 import { actInput, createGame, leaveMatch, parseStartParams, runFrame, startMatch, stepTicks, takeEvents, type Game } from '../game'
 import { createHud } from './hud'
 import { MAPS, parseMapParam } from '../map'
+import { longshore } from '../map/longshore'
+import { ridgeline } from '../map/ridgeline'
 import { saltworks } from '../map/saltworks'
+import { GUNS } from '../sim/tuning'
 import { magSize } from '../sim/weapons'
 import { createUi, type Ui } from './overlays'
 
@@ -91,10 +94,38 @@ describe('loadout screen (BL-57, BL-82, C14)', () => {
     expect(selected('primary2')).toEqual(['loadout-primary2-hornet'])
     expect(selected('secondary')).toEqual(['loadout-secondary-p10'])
   })
+  it('the secondary row of the loadout screen has loadout-secondary-p10, -glock18 and -deagle, labelled with the display names (BL-129)', () => {
+    open()
+    const row = [...document.querySelectorAll<HTMLElement>('[data-test^="loadout-secondary-"]')]
+    expect(row.map((b) => b.dataset.test)).toEqual(['loadout-secondary-p10', 'loadout-secondary-glock18', 'loadout-secondary-deagle'])
+    expect(row.map((b) => b.textContent)).toEqual(['P-10', 'Glock-18', 'Desert Eagle'])
+  })
+  it.each(['p10', 'glock18', 'deagle'] as const)('a match started with the secondary %s picked gives the player that gun in slot 3 with a full magazine and reserve, and the bodyguard row offers it (BL-129)', (gun) => {
+    open()
+    pick(`loadout-secondary-${gun}`)
+    expect(selected('secondary')).toEqual([`loadout-secondary-${gun}`])
+    expect(q(`loadout-guard-secondary-${gun}`)).toBeTruthy()
+    q('loadout-start').click()
+    const p = game.state.player
+    expect(p.loadout).toMatchObject({ secondary: gun })
+    expect([p.mags[2], p.reserve[2]]).toEqual([GUNS[gun]!.mag, GUNS[gun]!.reserve])
+    actInput(game, { buttons: { weapon3: true } })
+    stepTicks(game, 1)
+    expect(p.weapon).toBe(gun)
+  })
+  it.each(['glock18', 'deagle'] as const)('the bodyguard picked with the secondary %s carries it (BL-91, BL-129)', (gun) => {
+    open()
+    pick(`loadout-guard-secondary-${gun}`)
+    q('loadout-start').click()
+    expect(game.state.bodyguard).toEqual({ primary: 'kestrel', secondary: gun })
+    expect(game.state.bots.find((b) => b.id === 2)!.loadout).toMatchObject({ secondary: gun })
+  })
   it('the loadout screen has loadout-primary2-<gunId> for every primary, between the primary and secondary rows (BL-90)', () => {
     open()
     const ids = [...document.querySelectorAll<HTMLElement>('[data-test^="loadout-primary-"]')].map((b) => b.dataset.test!.slice('loadout-primary-'.length))
-    expect(ids).toHaveLength(9)
+    expect(ids).toHaveLength(15) // 18 guns minus the three secondaries (BL-129)
+    expect(ids).toEqual(expect.arrayContaining(['ak47', 'awp', 'aug', 'p90', 'xm1014', 'm249']))
+    expect(ids).not.toEqual(expect.arrayContaining(['glock18']))
     for (const id of ids) expect(q(`loadout-primary2-${id}`), id).toBeTruthy()
     const order = [...document.querySelectorAll<HTMLElement>('[data-test^="loadout-"]')].map((b) => b.dataset.test!)
     expect(order.indexOf('loadout-primary-kestrel')).toBeLessThan(order.indexOf('loadout-primary2-kestrel'))
@@ -124,9 +155,10 @@ describe('loadout screen (BL-57, BL-82, C14)', () => {
   it('the loadout screen has loadout-guard-primary-<gunId> for every hitscan primary and not the Petrel, defaults Kestrel and P-10, and loadout-start passes them', () => {
     open()
     const ids = [...document.querySelectorAll<HTMLElement>('[data-test^="loadout-guard-primary-"]')].map((b) => b.dataset.test!.slice('loadout-guard-primary-'.length))
-    expect(ids).toEqual(['kestrel', 'hornet', 'breaker12', 'longwatch', 'harrier', 'gannet', 'wren', 'hailstone'])
+    expect(ids).toEqual(['kestrel', 'hornet', 'breaker12', 'longwatch', 'harrier', 'gannet', 'wren', 'hailstone', 'ak47', 'awp', 'aug', 'p90', 'xm1014', 'm249'])
     expect(document.querySelector('[data-test="loadout-guard-primary-petrel"]')).toBeNull()
-    expect(document.querySelectorAll('[data-test^="loadout-guard-secondary-"]')).toHaveLength(1)
+    const guardSecondaries = [...document.querySelectorAll<HTMLElement>('[data-test^="loadout-guard-secondary-"]')].map((b) => b.dataset.test!.slice('loadout-guard-secondary-'.length))
+    expect(guardSecondaries).toEqual(['p10', 'glock18', 'deagle'])
     expect(selected('guard-primary')).toEqual(['loadout-guard-primary-kestrel'])
     expect(selected('guard-secondary')).toEqual(['loadout-guard-secondary-p10'])
     pick('loadout-guard-primary-hailstone')
@@ -154,10 +186,10 @@ describe('loadout screen (BL-57, BL-82, C14)', () => {
   })
   it('the new guns, the Petrel and the Hailstone included, are selectable at level 1 without any unlock', () => {
     open()
-    for (const id of ['kestrel', 'hornet', 'breaker12', 'longwatch', 'harrier', 'gannet', 'wren', 'petrel', 'hailstone']) {
+    for (const id of ['kestrel', 'hornet', 'breaker12', 'longwatch', 'harrier', 'gannet', 'wren', 'petrel', 'hailstone', 'ak47', 'awp', 'aug', 'p90', 'xm1014', 'm249']) {
       expect(q(`loadout-primary-${id}`).hasAttribute('disabled'), id).toBe(false)
     }
-    expect(q('loadout-secondary-p10').hasAttribute('disabled')).toBe(false)
+    for (const id of ['p10', 'glock18', 'deagle']) expect(q(`loadout-secondary-${id}`).hasAttribute('disabled'), id).toBe(false)
   })
   it('a match started from the screen with the Petrel picked: one missile shot kills two enemy bots standing together (BL-83, BL-84)', () => {
     open()
@@ -186,15 +218,16 @@ describe('loadout screen (BL-57, BL-82, C14)', () => {
     expect([a!.alive, b!.alive]).toEqual([false, false])
     expect(ev.filter((e) => e.type === 'kill' && e.weapon === 'petrel' && e.actorId === p.id)).toHaveLength(2)
   })
-  it.each([['harrier', 15], ['gannet', 60], ['wren', 20], ['hailstone', 100]] as const)('a match started from the screen with %s picked gives the player that gun, full magazine, and shots with it', (gun, mag) => {
+  it.each([['harrier', 15], ['gannet', 60], ['wren', 20], ['hailstone', 100], ['ak47', 50], ['awp', 5], ['aug', 30], ['p90', 50], ['xm1014', 7], ['m249', 100]] as const)('a match started from the screen with %s picked gives the player that gun, full magazine and reserve, and shots with it', (gun, mag) => {
     open()
     pick(`loadout-primary-${gun}`)
     expect(selected('primary')).toEqual([`loadout-primary-${gun}`])
     q('loadout-start').click()
     const p = game.state.player
     expect(game.state.phase).toBe('live')
-    expect(p).toMatchObject({ weapon: gun, mag, instantRefill: true, loadout: { primary: gun, secondary: 'p10' } })
+    expect(p).toMatchObject({ weapon: gun, mag, loadout: { primary: gun, secondary: 'p10' } })
     expect(magSize(p)).toBe(mag)
+    expect(p.reserve).toEqual([GUNS[gun]!.reserve, GUNS.hornet!.reserve, GUNS.p10!.reserve]) // a full reserve for each slot (BL-122)
     actInput(game, { buttons: { fire: true } })
     stepTicks(game, 30)
     const shots = takeEvents(game).filter((e) => e.type === 'shot' && e.actorId === p.id)
@@ -210,11 +243,11 @@ describe('loadout screen (BL-57, BL-82, C14)', () => {
     q('loadout-start').click()
     expect(game.state.player.loadout).toEqual({ primary: 'wren', primary2: 'hornet', secondary: 'p10' })
   })
-  it('a match started without the screen (URL parameters or __game.start) has the default loadout and the instant refill flag', () => {
+  it('a match started without the screen (URL parameters or __game.start) has the default loadout and no instantRefill field', () => {
     make('?seed=5')
-    expect(game.state.player).toMatchObject({ weapon: 'kestrel', mag: 30, instantRefill: true, loadout: { primary: 'kestrel', secondary: 'p10' } })
+    expect(game.state.player).toMatchObject({ weapon: 'kestrel', mag: 30, loadout: { primary: 'kestrel', secondary: 'p10' } })
     startMatch(game, { mode: 'tdm', difficulty: 'regular', seed: 6 })
-    expect(game.state.player).toMatchObject({ weapon: 'kestrel', instantRefill: true })
+    expect(game.state.player).toMatchObject({ weapon: 'kestrel' })
   })
 })
 
@@ -269,12 +302,65 @@ describe('parseStartParams', () => {
     expect(game.state.phase).toBe('menu')
     expect(shown(q('start-overlay'))).toBe(true)
   })
+  it('parseStartParams is unchanged: ?perSide=8 in the URL does not start a match and is not read (BL-141, BL-146: perSide has no URL carrier)', () => {
+    expect(parseStartParams('?perSide=8')).toBeNull()
+    expect(parseStartParams('?map=ridgeline&perSide=8')).toBeNull()
+    expect(parseStartParams('?perSide=8&seed=3', () => 1)).toEqual({ mode: 'tdm', difficulty: 'regular', seed: 3 }) // the start options carry no perSide
+    make('?map=ridgeline&perSide=8')
+    expect(game.state.phase).toBe('menu')
+  })
   it('?map=saltworks&seed=1 starts a match on Saltworks', () => {
     const search = '?map=saltworks&seed=1'
     game = createGame(MAPS[parseMapParam(search)])
     make(search)
     expect(game.state.phase).toBe('live')
     expect(game.state.mapId).toBe('saltworks')
+  })
+  it('with no map parameter the production start path starts a Ridgeline match: mapId ridgeline, 5 bodyguards (guardSlot 1 to 5), 5 animals and 45 actors (BL-97)', () => {
+    const search = '?seed=1'
+    game = createGame(MAPS[parseMapParam(search)])
+    make(search)
+    expect(game.state.phase).toBe('live')
+    expect(game.state.mapId).toBe('ridgeline')
+    expect(game.state.bodyguards).toHaveLength(5)
+    expect(game.state.bots.filter((b) => b.guardSlot !== null).map((b) => b.guardSlot)).toEqual([1, 2, 3, 4, 5])
+    expect(game.map.animals).toHaveLength(3)
+    expect(game.state.animals).toHaveLength(5)
+    expect(1 + game.state.bots.length).toBe(45)
+  })
+  it('?map=foundry&seed=1 starts a Foundry match: mapId foundry, 5 bodyguards (guardSlot 1 to 5), no animals and 45 actors (BL-188)', () => {
+    const search = '?map=foundry&seed=1'
+    game = createGame(MAPS[parseMapParam(search)])
+    make(search)
+    expect(game.state.phase).toBe('live')
+    expect(game.state.mapId).toBe('foundry')
+    expect(game.state.bodyguards).toHaveLength(5)
+    expect(game.state.bots.filter((b) => b.guardSlot !== null).map((b) => b.guardSlot)).toEqual([1, 2, 3, 4, 5])
+    expect(game.state.animals).toHaveLength(0)
+    expect(1 + game.state.bots.length).toBe(45)
+  })
+  it('?map=longshore&seed=1 still starts a Longshore match with one bodyguard, no animals and 16 actors (BL-97)', () => {
+    const search = '?map=longshore&seed=1'
+    game = createGame(MAPS[parseMapParam(search)])
+    make(search)
+    expect(game.state.phase).toBe('live')
+    expect(game.state.mapId).toBe('longshore')
+    expect(game.state.bodyguards).toHaveLength(1)
+    expect(game.state.animals).toHaveLength(0)
+    expect(1 + game.state.bots.length).toBe(16)
+  })
+  it('with no map parameter the loadout screen shows the five bodyguard blocks, with ?map=longshore the single row (BL-97, BL-145)', () => {
+    for (const [search, five] of [['', true], ['?map=longshore', false]] as const) {
+      document.body.innerHTML = ''
+      game = createGame(MAPS[parseMapParam(search)])
+      createUi(game, document, requestLock, search, () => 4242)
+      q('start-overlay').click()
+      const has = (prefix: string) => document.querySelector(`[data-test^="${prefix}"]`) !== null
+      const rows = [1, 2, 3, 4, 5].flatMap((n) => [`loadout-guard-${n}-primary-`, `loadout-guard-${n}-secondary-`])
+      expect(rows.filter(has), search).toHaveLength(five ? 10 : 0)
+      expect(has('loadout-guard-primary-'), search).toBe(!five)
+      expect(has('loadout-guard-secondary-'), search).toBe(!five)
+    }
   })
 })
 
@@ -327,5 +413,72 @@ describe('the Start click with sound (BL-112)', () => {
     expect(unhandled).not.toHaveBeenCalled()
     process.off('unhandledRejection', unhandled)
     warn.mockRestore()
+  })
+})
+
+describe('the loadout screen and the start options of five bodyguards (BL-145)', () => {
+  const ids = (prefix: string): string[] => [...document.querySelectorAll<HTMLElement>(`[data-test^="${prefix}"]`)].map((b) => b.dataset.test!.slice(prefix.length))
+  const selected = (prefix: string): string[] =>
+    [...document.querySelectorAll<HTMLElement>(`[data-test^="${prefix}"]`)].filter((b) => b.dataset.selected === 'true').map((b) => b.dataset.test!)
+  const openOn = (map: typeof saltworks) => {
+    game = createGame(map)
+    const ui = make()
+    ui.startOverlay.click()
+    return ui
+  }
+
+  it('on Ridgeline the loadout screen has loadout-guard-<n>-primary-<gunId> for n = 1 to 5 and every hitscan primary and not the Petrel, loadout-guard-<n>-secondary-<gunId> for the three secondaries, defaults Kestrel and P-10, and the old single-row ids are absent', () => {
+    openOn(ridgeline)
+    for (let n = 1; n <= 5; n++) {
+      expect(ids(`loadout-guard-${n}-primary-`)).toEqual(['kestrel', 'hornet', 'breaker12', 'longwatch', 'harrier', 'gannet', 'wren', 'hailstone', 'ak47', 'awp', 'aug', 'p90', 'xm1014', 'm249'])
+      expect(ids(`loadout-guard-${n}-secondary-`)).toEqual(['p10', 'glock18', 'deagle'])
+      expect(selected(`loadout-guard-${n}-primary-`)).toEqual([`loadout-guard-${n}-primary-kestrel`])
+      expect(selected(`loadout-guard-${n}-secondary-`)).toEqual([`loadout-guard-${n}-secondary-p10`])
+    }
+    expect(document.querySelector('[data-test^="loadout-guard-primary-"]')).toBeNull()
+    expect(document.querySelector('[data-test^="loadout-guard-secondary-"]')).toBeNull()
+  })
+
+  it('on Longshore and Saltworks the loadout screen has the old loadout-guard-primary-<gunId> and loadout-guard-secondary-<gunId> and no loadout-guard-<n>-... id', () => {
+    for (const map of [saltworks, longshore]) {
+      document.body.innerHTML = ''
+      openOn(map)
+      expect(ids('loadout-guard-primary-')).toHaveLength(14)
+      expect(ids('loadout-guard-secondary-')).toHaveLength(3)
+      expect(document.querySelector('[data-test^="loadout-guard-1-"]')).toBeNull()
+    }
+  })
+
+  it('picking a different gun for bodyguard 3 and another for bodyguard 5 and pressing loadout-start gives actors 4 and 6 those guns and the other three the defaults', () => {
+    openOn(ridgeline)
+    q('loadout-guard-3-primary-harrier').click()
+    q('loadout-guard-5-secondary-deagle').click()
+    expect(selected('loadout-guard-3-primary-')).toEqual(['loadout-guard-3-primary-harrier'])
+    expect(selected('loadout-guard-2-primary-')).toEqual(['loadout-guard-2-primary-kestrel'])
+    q('loadout-start').click()
+    const gun = (id: number) => game.state.bots.find((b) => b.id === id)!.loadout
+    expect(gun(4)).toMatchObject({ primary: 'harrier', secondary: 'p10' })
+    expect(gun(6)).toMatchObject({ primary: 'kestrel', secondary: 'deagle' })
+    for (const id of [2, 3, 5]) expect(gun(id)).toMatchObject({ primary: 'kestrel', secondary: 'p10' })
+  })
+
+  it('startMatch gives the picked bodyguards unless the options say null: undefined uses the loadout, null gives none, an old bodyguard option on Ridgeline gives all five that pick, bodyguards wins over bodyguard, and `bodyguards` null also wins', () => {
+    game = createGame(ridgeline)
+    const base = { mode: 'tdm', difficulty: 'regular', seed: 1 } as const
+    game.loadout.guards[1] = { primary: 'wren', secondary: 'glock18' }
+    startMatch(game, base)
+    expect(game.state.bodyguards![1]).toEqual({ primary: 'wren', secondary: 'glock18' })
+    expect(game.state.bodyguards).toHaveLength(5)
+    startMatch(game, { ...base, bodyguards: null })
+    expect([game.state.bodyguards, game.state.bodyguard]).toEqual([null, null])
+    startMatch(game, { ...base, bodyguard: null })
+    expect(game.state.bodyguards).toBeNull()
+    startMatch(game, { ...base, bodyguard: { primary: 'aug', secondary: 'p10' } })
+    expect(game.state.bodyguards).toEqual(Array(5).fill({ primary: 'aug', secondary: 'p10' }))
+    startMatch(game, { ...base, bodyguard: { primary: 'aug', secondary: 'p10' }, bodyguards: [{ primary: 'wren', secondary: 'p10' }] })
+    expect(game.state.bodyguards![0]).toEqual({ primary: 'wren', secondary: 'p10' })
+    expect(game.state.bodyguards![1]).toEqual({ primary: 'kestrel', secondary: 'p10' })
+    startMatch(game, { ...base, bodyguard: { primary: 'aug', secondary: 'p10' }, bodyguards: null })
+    expect(game.state.bodyguards).toBeNull()
   })
 })

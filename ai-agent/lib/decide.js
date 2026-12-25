@@ -10,7 +10,7 @@ const REACTION_DECISIONS = 3
 const TURN_PER_DECISION = 25
 const AIM_ERROR_YAW = 4
 const AIM_ERROR_PITCH = 3
-const BUTTONS = ['fire', 'ads', 'sprintToggle', 'crouch', 'jump', 'reload']
+const BUTTONS = ['fire', 'ads', 'sprintToggle', 'crouch', 'jump', 'reload', 'weapon1', 'weapon2', 'weapon3']
 
 const flat = (a, b) => Math.hypot(a[0] - b[0], a[2] - b[2])
 const wrap = (a) => Math.atan2(Math.sin(a), Math.cos(a))
@@ -33,6 +33,11 @@ export function newMemory(seed) {
     trail: [],
     target: null,
     acquiredAt: 0,
+    reloadPressed: false, // the reload key was pressed at the last decision (see `wantsReload`)
+    crateId: null, // BL-132: the crate being walked to, the decisions spent on it (cumulative) and its stuck count
+    crateTicks: 0,
+    crateStuck: 0,
+    skipCrates: [], // ids of crates given up on for the rest of this life
   }
 }
 
@@ -64,6 +69,62 @@ function replan(mem, player, nav) {
   mem.path = goal === null ? [] : bfsPath(nav, nearestWaypoint(nav, player.pos), goal)
 }
 
+/** The robot's copy of the magazine size of each gun in `GUNS` of src/sim/tuning.ts; `decide.test.js` compares them. */
+export const MAG = { kestrel: 30, hornet: 32, breaker12: 6, longwatch: 5, p10: 12, harrier: 15, gannet: 60, wren: 20, hailstone: 100, ak47: 50, glock18: 20, deagle: 7, awp: 5, aug: 30, p90: 50, xm1014: 7, m249: 100, petrel: 2 }
+
+/** The guns with `pellets` in `GUNS` (they reload one shell at a time, BL-53); `decide.test.js` compares the list. */
+export const PER_SHELL = ['breaker12', 'xm1014']
+
+/** The robot's copy of the starting reserve of each gun in `GUNS` of src/sim/tuning.ts (BL-122, BL-132); `decide.test.js` compares them. */
+export const RESERVE = { kestrel: 90, hornet: 96, breaker12: 24, longwatch: 15, p10: 36, harrier: 45, gannet: 120, wren: 60, hailstone: 200, ak47: 150, glock18: 60, deagle: 21, awp: 10, aug: 90, p90: 100, xm1014: 32, m249: 200, petrel: 4 }
+const CRATE_RANGE = 15 // metres, 3D
+const CRATE_GIVE_UP = 120 // decisions of walking to one crate: 12 s (a decision is 6 ticks, so 720 ticks)
+
+/**
+ * BL-132: the ammo crate to walk to, or null. Wanted when the reserve of the gun in hand is at most a quarter of its starting reserve and a crate
+ * lies within 15 m. Gives up on a crate after 120 decisions of walking to it (the count is cumulative per crate) or when the stuck rule fired twice.
+ */
+function crateGoal(p, view, mem) {
+  if (!((p.reserve ?? [])[p.slot] <= 0.25 * RESERVE[p.weapon])) return null // `?? []`: a build whose state() has no reserve has no crates to want
+  let best = null
+  let bestD = CRATE_RANGE
+  for (const c of view.pickups ?? []) {
+    if (mem.skipCrates.includes(c.id)) continue
+    const d = Math.hypot(c.pos[0] - p.pos[0], c.pos[1] - p.pos[1], c.pos[2] - p.pos[2])
+    if (d <= bestD) [best, bestD] = [c, d]
+  }
+  if (!best) return null
+  if (mem.crateId !== best.id) [mem.crateId, mem.crateTicks, mem.crateStuck] = [best.id, 0, 0]
+  if (mem.crateTicks >= CRATE_GIVE_UP || mem.crateStuck >= 2) {
+    mem.skipCrates.push(best.id)
+    return null
+  }
+  mem.crateTicks += 1
+  return best
+}
+
+/**
+ * BL-122 robot rule: reload when the magazine of the gun in hand is empty or at most a quarter of its effective size (in a fight too), and the
+ * reserve of that slot is above 0 and no reload is under way. The Extended mag (+50 percent, slot 1 only) is part of the effective size.
+ * The sim reloads on a press edge only and ignores a press during the 24-tick switch lock, so the robot does not press then, and after a press that
+ * started no reload it lets go of the key for one decision (`mem.reloadPressed`) so the next press is a new edge.
+ */
+function wantsReload(p, mem, inView) {
+  const size = p.attachment === 'extmag' && p.slot === 0 ? Math.floor(MAG[p.weapon] * 1.5) : MAG[p.weapon]
+  // a per-shell gun in a fight is reloaded only when empty: a started reload is cut short by the next shot (BL-53), so the robot fired and interrupted itself
+  const low = !p.reloading && (p.reserve ?? [])[p.slot] > 0 && (p.mag === 0 || (p.mag <= size / 4 && !(inView && PER_SHELL.includes(p.weapon))))
+  if (!low || p.switchLock > 0) {
+    if (!low) mem.reloadPressed = false
+    return false
+  }
+  if (mem.reloadPressed) {
+    mem.reloadPressed = false // the last press did not start a reload: release for this decision
+    return false
+  }
+  mem.reloadPressed = true
+  return true
+}
+
 /** Returns { input, names }: the `__game.act` input for the next ticks and the action names used (for the coverage list). */
 export function decide(view, mem, nav) {
   mem.n += 1
@@ -77,6 +138,13 @@ export function decide(view, mem, nav) {
   if (p.stance === 'slide') names.push('slide')
   if (p.stance === 'crouch') names.push('crouch')
   if (p.ads) names.push('ads')
+
+  // BL-75: a dry gun (magazine and reserve both 0) is put away before anything else, for another slot that still has rounds (a loaded magazine first)
+  const spare = [0, 1, 2].filter((s) => s !== p.slot && ((p.mags ?? [])[s] > 0 || (p.reserve ?? [])[s] > 0))
+  if (p.mag === 0 && (p.reserve ?? [])[p.slot] === 0 && spare.length > 0 && !(p.switchLock > 0)) {
+    buttons[`weapon${(spare.find((s) => p.mags?.[s] > 0) ?? spare[0]) + 1}`] = true
+    names.push('switch')
+  }
 
   mem.trail.push(p.pos)
   if (mem.trail.length > 8) mem.trail.shift()
@@ -99,9 +167,11 @@ export function decide(view, mem, nav) {
     input.pitch = p.pitch + Math.max(-lim, Math.min(lim, dPitch))
     const onTarget = Math.abs(dYaw) <= lim && Math.abs(dPitch) <= lim
     const reacted = mem.n - mem.acquiredAt >= REACTION_DECISIONS
-    if (p.mag === 0) {
+    if (wantsReload(p, mem, true)) {
       buttons.reload = true
       names.push('reload')
+    } else if (p.mag === 0) {
+      mem.burstUntil = 0 // a dry gun: nothing to fire
     } else if (!reacted || !onTarget) {
       mem.burstUntil = 0
     } else if (mem.n < mem.burstUntil) {
@@ -124,18 +194,23 @@ export function decide(view, mem, nav) {
 
   mem.target = null
   // No enemy in sight: reload if low, then walk the waypoint graph, sprinting, jumping and sliding now and then.
-  if (p.mag < 12) {
+  if (wantsReload(p, mem, false)) {
     buttons.reload = true
     names.push('reload')
   }
-  if (!mem.goal || mem.path.length === 0) replan(mem, p, nav)
-  // a waypoint is reached when it is within 1.2 m flat and on the player's level (a waypoint a floor above is not reached by walking under it, BL-94)
-  while (mem.path.length > 0 && flat(nav.pos.get(mem.path[0]), p.pos) < 1.2 && sameLevel(nav.pos.get(mem.path[0]), p.pos)) mem.path.shift()
-  const next = mem.path.length > 0 ? nav.pos.get(mem.path[0]) : null
+  // BL-132: with the reserve nearly gone and a crate near, the crate stands in for the next waypoint
+  const crate = crateGoal(p, view, mem)
+  if (!crate) {
+    if (!mem.goal || mem.path.length === 0) replan(mem, p, nav)
+    // a waypoint is reached when it is within 1.2 m flat and on the player's level (a waypoint a floor above is not reached by walking under it, BL-94)
+    while (mem.path.length > 0 && flat(nav.pos.get(mem.path[0]), p.pos) < 1.2 && sameLevel(nav.pos.get(mem.path[0]), p.pos)) mem.path.shift()
+  }
+  const next = crate ? crate.pos : mem.path.length > 0 ? nav.pos.get(mem.path[0]) : null
   if (next) input.yaw = yawTo(p.pos, next)
   input.pitch = 0
   input.moveZ = 1
-  if (!p.sprinting && !buttons.reload) buttons.sprintToggle = true // a toggle edge: pulse it for one decision
+  // a toggle edge: pulse it for one decision; not while reloading (the sim rejects it and the held button would give no new edge after the reload)
+  if (!p.sprinting && !p.reloading && !buttons.reload) buttons.sprintToggle = true
   if (p.sprinting && speed >= 6.4 && mem.n - mem.lastSlide > 150) {
     buttons.crouch = true // crouch while sprinting at speed starts a slide
     mem.lastSlide = mem.n
@@ -147,6 +222,7 @@ export function decide(view, mem, nav) {
   }
   if (stuck || mem.n < mem.unstickUntil) {
     if (stuck) {
+      if (crate) mem.crateStuck += 1
       mem.unstickUntil = mem.n + 8
       mem.strafe = rand(mem) < 0.5 ? -1 : 1
       mem.path = []

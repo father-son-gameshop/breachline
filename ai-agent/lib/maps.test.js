@@ -1,10 +1,11 @@
 import { describe, expect, it } from 'vitest'
-import { MAP_IDS as GAME_MAP_IDS } from '../../src/map/index'
+import { MAPS, MAP_IDS as GAME_MAP_IDS } from '../../src/map/index'
 import { floorOf as gameFloorOf } from '../../src/sim/selectors'
 import { SAME_LEVEL } from '../../src/sim/nav'
-import { WORLD } from '../../src/sim/tuning'
+import { teamSize } from '../../src/sim/state'
+import { MATCH, WORLD } from '../../src/sim/tuning'
 import { sameLevel } from './geom.js'
-import { DEFAULT_MAP_ID, FLOOR_HEIGHT, MAP_IDS, SLAB, floorOf, loadMap, mapIdOfLog } from './maps.js'
+import { DEFAULT_MAP_ID, FLOOR_HEIGHT, MAP_IDS, MATCH_SECONDS, SLAB, TEAM_SIZES, floorOf, loadMap, mapIdOfLog } from './maps.js'
 import { outOfMap } from './metrics.js'
 
 describe('the robot map choice (BL-97)', () => {
@@ -24,6 +25,12 @@ describe('the robot map choice (BL-97)', () => {
   it("the robot's map ids equal the game's", () => {
     expect([...MAP_IDS]).toEqual([...GAME_MAP_IDS])
     expect(GAME_MAP_IDS).toContain(DEFAULT_MAP_ID)
+  })
+  it("the TEAM_SIZES table of ai-agent/lib/maps.js has one entry per map id and equals teamSize(map) of the game: 6, 8, 20 and 20 (Foundry); MATCH_SECONDS equals MATCH.duration (BL-141, review 2, S7)", () => {
+    expect(Object.keys(TEAM_SIZES).sort()).toEqual([...MAP_IDS].sort())
+    for (const id of MAP_IDS) expect(TEAM_SIZES[id], id).toBe(teamSize(MAPS[id]))
+    expect([TEAM_SIZES.saltworks, TEAM_SIZES.longshore, TEAM_SIZES.ridgeline, TEAM_SIZES.foundry]).toEqual([6, 8, 20, 20])
+    expect(MATCH_SECONDS).toBe(MATCH.duration)
   })
   it("the robot's copy of floorHeight and slab equals WORLD in tuning.ts", () => {
     expect(FLOOR_HEIGHT).toBe(WORLD.floorHeight)

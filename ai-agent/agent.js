@@ -1,6 +1,8 @@
 // Heuristic playtest agent (BL-49, C14). Assumes `npm run dev` already serves http://localhost:5180.
 //   node ai-agent/agent.js [--map saltworks|longshore] --mode tdm --difficulty regular --seed 1 --log ai-agent/logs/run1.jsonl   (default map longshore)
 //   node ai-agent/agent.js --matrix [--modes tdm,control] [--log ai-agent/logs]   (six runs, seeds 1 to 6)
+//   node ai-agent/agent.js --map ridgeline --per-side N --seconds S   (BL-141: N ordinary fighters a side, 1 to teamSize(map); S sim seconds, default 300 on Ridgeline, below 600 the run is partial)
+//   loadout picks: --primary <id> --primary2 <id> --secondary <p10|glock18|deagle> (clicked on the loadout screen before the match)
 // It plays through window.__game: start, setRealtime(false), then act(decision) + step(6) until phase `ended`.
 // No model and no paid calls: the decisions come from lib/decide.js, so the same seed repeats.
 import { execFileSync } from 'node:child_process'
@@ -9,8 +11,11 @@ import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { chromium } from 'playwright'
 import { decide, newMemory } from './lib/decide.js'
+import { parseArgs } from './lib/args.js'
 import { buildNav, segmentClear } from './lib/geom.js'
-import { DEFAULT_MAP_ID, MAP_IDS, loadMap } from './lib/maps.js'
+import { endFields, isPartial, runLine } from './lib/endfields.js'
+import { TEAM_SIZES, loadMap } from './lib/maps.js'
+import { stateLine } from './lib/stateline.js'
 
 const URL = process.env.BREACHLINE_URL ?? 'http://localhost:5180'
 const TICKS_PER_DECISION = 6
@@ -18,29 +23,6 @@ const STATE_EVERY = 60
 const MAX_DECISIONS = 8000 // 10:00 is 6000 decisions; more than that means the match did not end
 const here = dirname(fileURLToPath(import.meta.url))
 const root = resolve(here, '..')
-
-function parseArgs(argv) {
-  const a = { map: DEFAULT_MAP_ID, mode: 'tdm', difficulty: 'regular', seed: 1, log: null, matrix: false, modes: ['tdm', 'control'], primary: null, primary2: null, shots: null, glass: false, headed: false, pace: null }
-  for (let i = 0; i < argv.length; i++) {
-    const k = argv[i]
-    if (k === '--primary') a.primary = argv[++i] // a gun id picked on the loadout screen before the match
-    else if (k === '--primary2') a.primary2 = argv[++i] // the second main gun (slot 2, BL-90); --primary picks slot 1
-    else if (k === '--shots') a.shots = argv[++i] // folder for 1280x720 screenshots of the new features (also logs `feature` lines)
-    else if (k === '--headed') a.headed = true // a visible browser window you can watch (real GPU, paced to real time)
-    else if (k === '--pace') a.pace = Number(argv[++i]) // ms to wait after each 6-tick decision; --headed defaults to 100 (real time)
-    else if (k === '--through-glass') a.glass = true // the robot sees and shoots through windows (sight rule, BL-86)
-    else if (k === '--map') a.map = argv[++i] // the map to play on, passed to the page as ?map= (BL-97)
-    else if (k === '--mode') a.mode = argv[++i]
-    else if (k === '--difficulty') a.difficulty = argv[++i]
-    else if (k === '--seed') a.seed = Number(argv[++i])
-    else if (k === '--log') a.log = argv[++i]
-    else if (k === '--modes') a.modes = argv[++i].split(',')
-    else if (k === '--matrix') a.matrix = true
-    else throw new Error(`unknown argument ${k}`)
-  }
-  if (!MAP_IDS.includes(a.map)) throw new Error(`unknown map "${a.map}" (known: ${MAP_IDS.join(', ')})`)
-  return a
-}
 
 const commit = () => {
   try {
@@ -59,15 +41,15 @@ async function serverUp() {
   }
 }
 
-const roundPos = (p) => p.map((v) => Math.round(v * 100) / 100)
-
 /** One match. Returns the end line. Throws when the match does not end. */
 async function playMatch(browser, opts, logPath, nav) {
   mkdirSync(dirname(resolve(logPath)), { recursive: true })
   writeFileSync(logPath, '')
   const tickOf = { value: 0 }
   const write = (line) => appendFileSync(logPath, JSON.stringify(line) + '\n')
-  write({ type: 'run', tick: 0, seed: opts.seed, mode: opts.mode, difficulty: opts.difficulty, mapId: opts.map, commit: commit() })
+  const perSide = opts.perSide ?? TEAM_SIZES[opts.map] // ordinary fighters a side actually used (BL-141, BL-146: the bodyguards are not counted)
+  const partialRun = isPartial(opts.seconds) // a run that may be stopped by --seconds; if the match ends first it is read as a finished one (BL-141 rule 1, fix-1)
+  write({ ...runLine(opts, perSide), commit: commit() })
 
   const page = await browser.newPage({ viewport: { width: 1280, height: 720 } })
   const solid = nav.boxes.filter((b) => b.material !== 'glass')
@@ -79,7 +61,7 @@ async function playMatch(browser, opts, logPath, nav) {
     if (!opts.shots || taken.has(name)) return
     taken.add(name)
     await page.waitForTimeout(wait)
-    await page.screenshot({ path: resolve(opts.shots, `${opts.mode}-${opts.difficulty}-${opts.primary ?? 'kestrel'}-s${opts.seed}-${name}.png`) })
+    await page.screenshot({ path: resolve(opts.shots, `${opts.mode}-${opts.difficulty}-${opts.primary ?? 'kestrel'}${opts.secondary ? `-${opts.secondary}` : ''}-s${opts.seed}-${name}.png`) })
   }
   const feature = (tick, name, extra = {}) => write({ type: 'feature', tick, name, ...extra })
   page.on('console', (m) => {
@@ -89,7 +71,7 @@ async function playMatch(browser, opts, logPath, nav) {
   page.on('pageerror', (e) => write({ type: 'console', tick: tickOf.value, level: 'error', text: `uncaught: ${e.message}` }))
   await page.goto(`${URL}/?map=${opts.map}`) // no other query parameter: `__game.start` below starts the match (a start parameter here would start one too)
   await page.waitForFunction(() => window.__game !== undefined, null, { timeout: 15000 })
-  if (opts.primary || opts.primary2 || opts.shots) {
+  if (opts.primary || opts.primary2 || opts.secondary || opts.shots) {
     // The loadout screen: click through it as a player would; `__game.start` below then starts the match with the pick.
     await page.click('[data-test="start-overlay"]')
     await page.waitForSelector('[data-test="screen-loadout"]', { state: 'visible', timeout: 5000 })
@@ -105,11 +87,16 @@ async function playMatch(browser, opts, logPath, nav) {
       const sel = await page.evaluate((id) => document.querySelector(`[data-test="loadout-primary2-${id}"]`)?.dataset.selected, opts.primary2)
       feature(0, 'loadout-pick', { slot: 2, gun: opts.primary2, selected: sel })
     }
+    if (opts.secondary) {
+      await page.click(`[data-test="loadout-secondary-${opts.secondary}"]`)
+      const sel = await page.evaluate((id) => document.querySelector(`[data-test="loadout-secondary-${id}"]`)?.dataset.selected, opts.secondary)
+      feature(0, 'loadout-pick', { slot: 3, gun: opts.secondary, selected: sel })
+    }
   }
   await page.evaluate((o) => {
     window.__game.start(o)
     window.__game.setRealtime(false)
-  }, { mode: opts.mode, difficulty: opts.difficulty, seed: opts.seed })
+  }, { mode: opts.mode, difficulty: opts.difficulty, seed: opts.seed, ...(opts.perSide === null ? {} : { perSide: opts.perSide }) }) // `bodyguards` is left out: the page starts the picks' bodyguards (BL-145)
 
   const mem = newMemory(opts.seed)
   const usedActions = new Set()
@@ -129,17 +116,7 @@ async function playMatch(browser, opts, logPath, nav) {
     if (v.events.length > 0) lastEventTick = v.events[v.events.length - 1].tick
     if (v.tick - lastStateTick >= STATE_EVERY) {
       lastStateTick = v.tick
-      const p = v.player
-      write({
-        type: 'state',
-        tick: v.tick,
-        player: { id: p.id, pos: roundPos(p.pos), hp: p.hp, weapon: p.weapon, mag: p.mag, score: v.score },
-        actors: [
-          { id: p.id, team: 'A', pos: roundPos(p.pos), alive: p.alive, hp: Math.round(p.hp), state: 'PLAYER' },
-          ...v.bots.map((b) => ({ id: b.id, team: b.team, pos: roundPos(b.pos), alive: b.alive, hp: Math.round(b.hp), state: b.state, hold: (v.brains?.bots?.[b.id]?.holdUntil ?? 0) > v.tick })),
-        ],
-        points: v.points,
-      })
+      write(stateLine(v))
     }
   }
   logView(view)
@@ -166,10 +143,10 @@ async function playMatch(browser, opts, logPath, nav) {
     const a = p.aimYaw - Math.atan2(-(to[0] - from[0]), -(to[2] - from[2]))
     return Math.abs(Math.atan2(Math.sin(a), Math.cos(a))) < rad
   }
-  const SCOPED = ['longwatch', 'harrier']
+  const SCOPED = ['longwatch', 'harrier', 'awp', 'aug']
   let prevHp = 100
   let lastMs = 0
-  let maxMs = 0
+  const decisionMs = [] // wall time of every decision step, for the `end` line (the first 10 are the warm-up)
   let spawnShotDone = false
   let lastWin = -1000
   let lastScope = ''
@@ -248,7 +225,7 @@ async function playMatch(browser, opts, logPath, nav) {
     }
   }
 
-  while (view.phase === 'live' && decisions < MAX_DECISIONS) {
+  while (view.phase === 'live' && decisions < MAX_DECISIONS && !(partialRun && view.tick >= opts.seconds * 60)) {
     const { input, names } = decide(view, mem, decideNav)
     for (const name of names) {
       if (usedActions.has(name)) continue
@@ -265,7 +242,7 @@ async function playMatch(browser, opts, logPath, nav) {
       { input, n: TICKS_PER_DECISION },
     )
     lastMs = Date.now() - t0
-    maxMs = Math.max(maxMs, lastMs)
+    decisionMs.push(lastMs)
     if (lastMs > 1500) write({ type: 'stall', tick: view.tick, ms: lastMs })
     tickOf.value = view.tick
     const before = lastEventTick
@@ -299,21 +276,22 @@ async function playMatch(browser, opts, logPath, nav) {
       })
     }
   }
-  if (view.phase !== 'ended') {
+  let matchEnd
+  if (!partialRun && view.phase !== 'ended') {
     await page.close()
     throw new Error(`match did not end (phase ${view.phase}, tick ${view.tick})`)
   }
-
-  await page.waitForTimeout(250) // one rendered frame so the HUD shows the end screen
-  const endText = await page.evaluate(() => ({
-    shown: getComputedStyle(document.querySelector('[data-test="screen-end"]')).display !== 'none',
-    result: document.querySelector('[data-test="end-result"]')?.textContent ?? '',
-    score: document.querySelector('[data-test="end-score"]')?.textContent ?? '',
-  }))
-  const matchEnd = [...view.events].reverse().find((e) => e.type === 'match_end')
-  const result = matchEnd.winner === 'A' ? 'win' : matchEnd.winner === 'B' ? 'loss' : 'draw'
-  write({ type: 'screen', tick: view.tick, name: 'screen-end', shown: endText.shown, result: endText.result, score: endText.score })
-  const end = { type: 'end', tick: view.tick, result, score: view.score, maxDecisionMs: maxMs }
+  if (view.phase === 'ended') {
+    await page.waitForTimeout(250) // one rendered frame so the HUD shows the end screen
+    const endText = await page.evaluate(() => ({
+      shown: getComputedStyle(document.querySelector('[data-test="screen-end"]')).display !== 'none',
+      result: document.querySelector('[data-test="end-result"]')?.textContent ?? '',
+      score: document.querySelector('[data-test="end-score"]')?.textContent ?? '',
+    }))
+    matchEnd = [...view.events].reverse().find((e) => e.type === 'match_end')
+    write({ type: 'screen', tick: view.tick, name: 'screen-end', shown: endText.shown, result: endText.result, score: endText.score })
+  }
+  const end = endFields({ decisionMs, tick: view.tick, score: view.score, matchEnd, seconds: opts.seconds, perSide })
   write(end)
   await page.close()
   return end
@@ -338,7 +316,7 @@ async function main() {
       const dir = args.log ?? resolve(here, 'logs')
       const plan = []
       const combos = args.modes.flatMap((mode) => ['recruit', 'regular', 'veteran'].map((difficulty) => ({ mode, difficulty })))
-      combos.forEach((c, i) => plan.push({ ...c, seed: i + 1, map: args.map }))
+      combos.forEach((c, i) => plan.push({ ...args, ...c, seed: i + 1 })) // the loadout flags and --shots carry into every match
       for (const o of plan) {
         const file = resolve(dir, `matrix-${o.mode}-${o.difficulty}-${o.seed}.jsonl`)
         const end = await playMatch(browser, o, file, nav)

@@ -6,15 +6,19 @@ import * as THREE from 'three'
 import type { Vec3 } from '../map/map'
 import type { RayBox } from '../sim/raycast'
 import type { Actor, SimEvent, SimState } from '../sim/state'
-import { BODY, FEEDBACK } from '../sim/tuning'
+import { isBoltGun } from '../sim/bolt'
+import { BODY, FEEDBACK, GUNS } from '../sim/tuning'
+import { bloodDroplets, bloodUPx, type BloodInput } from './blood'
+import { boltFxActive } from './boltcycle'
 import { cellUv, FX_ATLAS, sharedFxAtlas } from './gentex'
 import { gunClassOf } from './guns'
-import { FX } from './fxflag'
+import { BIG_BLAST, BLOOD, FX, FX_BLAST_REACH } from './fxflag'
 import { hash } from './look'
 
 export { FX }
 
-export type ParticleKind = 'dust' | 'chip' | 'spark' | 'splinter' | 'cloth' | 'smoke' | 'ember'
+// BL-184: a bullet hit that took health sprays blood (blood.ts, the same particle pool); `FX.blood` false is the cloth puff of BL-113.
+export type ParticleKind = 'dust' | 'chip' | 'spark' | 'splinter' | 'cloth' | 'smoke' | 'ember' | 'blood' | 'mist'
 export interface Particle {
   kind: ParticleKind
   pos: Vec3
@@ -34,6 +38,10 @@ export function zoneMiddle(stance: Actor['stance'], zone: 'head' | 'body' | 'lim
   return (limb + (h - BODY.headZone)) / 2
 }
 
+const ZONE_RANK = { head: 0, body: 1, limb: 2 } as const
+interface Group { first: SimEvent; target: Actor | undefined; zone: 'head' | 'body' | 'limb'; killing: boolean }
+interface Burst { input: BloodInput; priority: boolean; dist: number }
+
 const aimDir = (a: Actor): Vec3 => [-Math.sin(a.aimYaw) * Math.cos(a.aimPitch), Math.sin(a.aimPitch), -Math.cos(a.aimYaw) * Math.cos(a.aimPitch)]
 const rr = (k: number, [lo, hi]: [number, number]): number => lo + (hi - lo) * hash(k)
 
@@ -50,11 +58,11 @@ export interface Fx {
   /** The effects atlas, uploaded with the other generated textures before the precompile. */
   uploads: THREE.Texture[]
   /** Read-outs of the live effects, for the tests. */
-  stats(): { flashes: { pos: Vec3; age: number; life: number }[]; tracers: { a: Vec3; b: Vec3; age: number }[]; particles: Particle[]; blasts: number; casings: { pos: Vec3; age: number }[] }
+  stats(): { flashes: { pos: Vec3; age: number; life: number }[]; tracers: { a: Vec3; b: Vec3; age: number }[]; particles: Particle[]; blasts: number; /** how far (m) the picture of each live blast reaches: 4 for a Petrel, 12 for a big blast (BL-55 rule 7) */ blastReach: number[]; casings: { pos: Vec3; age: number }[] }
   /** The player's muzzle flash anchor: add it to the first-person gun group, at the muzzle. */
   playerFlash: THREE.Mesh
-  /** Sets the viewport height in pixels (the point size of the particles scales with it). */
-  resize(heightPx: number): void
+  /** Sets the viewport height in CSS pixels (the point size of the particles scales with it) and the device pixel ratio (the blood path counts device pixels, BL-184). */
+  resize(heightPx: number, pixelRatio?: number): void
 }
 
 const BILLBOARD_VS = /* glsl */ `
@@ -144,28 +152,42 @@ const TRACER_FS = /* glsl */ `
 varying vec2 vUv;
 void main() { float e = 1.0 - abs(vUv.y - 0.5) * 2.0; float a = e * (0.35 + 0.65 * vUv.x); gl_FragColor = vec4(vec3(1.0, 0.85, 0.5) * a, 0.0); }`
 
+// BL-184: aMisc is (size, add flag, blood kind: 0 every other kind, 1 a droplet, 2 the mist puff). The blood path counts device pixels (uPxBlood), has a floor and a
+// cap in pixels and fades near the camera. The numbers come from BLOOD (a test reads this source), so the GLSL and `bloodPx` / `mistPx` / `bloodNearFade` cannot drift.
+const glf = (n: number): string => (Number.isInteger(n) ? n.toFixed(1) : String(n))
 const POINT_VS = /* glsl */ `
-attribute vec4 aColor; attribute vec2 aMisc; uniform float uPx; varying vec4 vCol; varying float vAdd;
+attribute vec4 aColor; attribute vec3 aMisc; uniform float uPx; uniform float uPxBlood; varying vec4 vCol; varying float vAdd; varying float vKind;
 void main() {
   vec4 mv = modelViewMatrix * vec4(position, 1.0);
   gl_Position = projectionMatrix * mv;
-  gl_PointSize = clamp(aMisc.x * uPx / max(-mv.z, 0.2), 1.0, 160.0);
-  vCol = aColor; vAdd = aMisc.y;
+  vCol = aColor; vAdd = aMisc.y; vKind = aMisc.z;
+  if (aMisc.z > 0.5) {
+    float cap = aMisc.z > 1.5 ? ${glf(BLOOD.mist.maxPx)} : ${glf(BLOOD.maxPx)};
+    gl_PointSize = clamp(aMisc.x * uPxBlood / max(-mv.z, 0.2), ${glf(BLOOD.minPx)}, cap);
+    vCol.a *= smoothstep(${glf(BLOOD.nearFade.from)}, ${glf(BLOOD.nearFade.to)}, -mv.z);
+  } else gl_PointSize = clamp(aMisc.x * uPx / max(-mv.z, 0.2), 1.0, 160.0);
 }`
 const POINT_FS = /* glsl */ `
-varying vec4 vCol; varying float vAdd;
-void main() { vec2 d = gl_PointCoord - 0.5; float a = vCol.a * smoothstep(0.5, 0.2, length(d)); gl_FragColor = vec4(vCol.rgb * a, a * (1.0 - vAdd)); }`
+varying vec4 vCol; varying float vAdd; varying float vKind;
+void main() {
+  float r = length(gl_PointCoord - 0.5);
+  float e = (vKind > 0.5 && vKind < 1.5) ? smoothstep(${glf(BLOOD.edge.drop[0])}, ${glf(BLOOD.edge.drop[1])}, r) : smoothstep(${glf(BLOOD.edge.other[0])}, ${glf(BLOOD.edge.other[1])}, r);
+  float a = vCol.a * e; gl_FragColor = vec4(vCol.rgb * a, a * (1.0 - vAdd));
+}`
 
+const BLOOD_RGB: [number, number, number] = [((BLOOD.colour >> 16) & 255) / 255, ((BLOOD.colour >> 8) & 255) / 255, (BLOOD.colour & 255) / 255]
 export const PALETTE: Record<ParticleKind, [number, number, number]> = {
   dust: [0.62, 0.6, 0.56],
   chip: [0.5, 0.49, 0.46],
   spark: [1.0, 0.75, 0.3],
   splinter: [0.72, 0.55, 0.34],
-  cloth: [0.7, 0.62, 0.48], // a small tan puff: no blood, no red (BL-40)
+  cloth: [0.7, 0.62, 0.48], // a small tan puff, the hit that took no health (BL-184 rule 1); with FX.blood false also the hit that did
   smoke: [0.32, 0.32, 0.33],
   ember: [1.0, 0.5, 0.15],
+  blood: BLOOD_RGB, // BL-184 rule 8: one colour for the droplets and the mist
+  mist: BLOOD_RGB,
 }
-const GRAVITY: Record<ParticleKind, number> = { dust: 0, chip: 14, spark: 12, splinter: 10, cloth: 0, smoke: -0.4, ember: 8 }
+const GRAVITY: Record<ParticleKind, number> = { dust: 0, chip: 14, spark: 12, splinter: 10, cloth: 0, smoke: -0.4, ember: 8, blood: BLOOD.gravity, mist: 0 }
 
 const materialOf = (boxes: RayBox[] | undefined, pos: Vec3): string => {
   for (const b of boxes ?? []) {
@@ -182,7 +204,7 @@ export function createFx(deps: FxDeps): Fx {
     group,
     update() {},
     uploads: [],
-    stats: () => ({ flashes: [], tracers: [], particles: [], blasts: 0, casings: [] }),
+    stats: () => ({ flashes: [], tracers: [], particles: [], blasts: 0, blastReach: [], casings: [] }),
     playerFlash: new THREE.Mesh(),
     resize() {},
   }
@@ -193,7 +215,7 @@ export function createFx(deps: FxDeps): Fx {
   const puff = cellUv(FX_ATLAS.puff)
   const flashes: { pos: Vec3; age: number; life: number; size: number; rot: number }[] = []
   const botFlashes = createSprites(atlas, 16, 'flashes')
-  const blasts: { pos: Vec3; age: number; seed: number }[] = []
+  const blasts: { pos: Vec3; age: number; seed: number; scale: number }[] = []
   const bills = createSprites(atlas, FX.billboards, 'blasts')
 
   // tracers: 32 quads from the muzzle to the impact, each a streak of 0.3 to 1.5 m in flight for 40 to 80 ms
@@ -216,12 +238,12 @@ export function createFx(deps: FxDeps): Fx {
   const pGeo = new THREE.BufferGeometry()
   const pPos = new THREE.BufferAttribute(new Float32Array(FX.particles * 3), 3)
   const pCol = new THREE.BufferAttribute(new Float32Array(FX.particles * 4), 4)
-  const pMisc = new THREE.BufferAttribute(new Float32Array(FX.particles * 2), 2)
+  const pMisc = new THREE.BufferAttribute(new Float32Array(FX.particles * 3), 3) // size, add flag, blood kind (BL-184)
   pGeo.setAttribute('position', pPos)
   pGeo.setAttribute('aColor', pCol)
   pGeo.setAttribute('aMisc', pMisc)
   pGeo.setDrawRange(0, 0)
-  const pointMat = premultiplied(new THREE.ShaderMaterial({ uniforms: { uPx: { value: 400 } }, vertexShader: POINT_VS, fragmentShader: POINT_FS }))
+  const pointMat = premultiplied(new THREE.ShaderMaterial({ uniforms: { uPx: { value: 400 }, uPxBlood: { value: 400 } }, vertexShader: POINT_VS, fragmentShader: POINT_FS }))
   const points = new THREE.Points(pGeo, pointMat)
   points.name = 'particles'
   points.frustumCulled = false
@@ -289,6 +311,51 @@ export function createFx(deps: FxDeps): Fx {
   const trailAcc = new Map<number, number>() // seconds of trail owed per missile id
   const cm = new THREE.Matrix4()
 
+  /**
+   * BL-184 rules 1 to 5 and 9: the bullet hits of the frame that took health, in groups of (tick, actor, target); one group is ONE burst (a shotgun's pellets on one
+   * target are one). Returns the bursts in the order they are made (the player's and his bodyguards' first) and the events they cover (the loop below skips those).
+   */
+  const planBlood = (state: SimState, events: SimEvent[]): { bursts: Burst[]; handled: Set<SimEvent> } => {
+    const handled = new Set<SimEvent>()
+    const groups = new Map<string, Group>()
+    if (!FX.blood) return { bursts: [], handled }
+    const me = state.player
+    const kills = new Set(events.filter((e) => e.type === 'kill' && e.zone && e.actorId !== undefined).map((e) => `${e.tick}:${e.actorId}:${e.targetId}`))
+    for (const ev of events) {
+      if (!ev.pos || ev.targetId === undefined) continue
+      const soldier = ev.type === 'hit' && ev.zone !== undefined && (ev.damage ?? 0) > 0 && ev.targetId !== me.id ? actorById(state, ev.targetId) : undefined
+      const animal = (ev.type === 'animal_hit' || ev.type === 'animal_down') && ev.weapon !== undefined && Object.hasOwn(GUNS, ev.weapon) && !GUNS[ev.weapon]!.missile
+      if (!soldier && !animal) continue
+      handled.add(ev)
+      const key = `${soldier ? 's' : 'a'}:${ev.tick}:${ev.actorId}:${ev.targetId}`
+      let g = groups.get(key)
+      if (!g) groups.set(key, (g = { first: ev, target: soldier, zone: 'limb', killing: false }))
+      if (soldier) {
+        if (ev.zone && ZONE_RANK[ev.zone] < ZONE_RANK[g.zone]) g.zone = ev.zone
+        g.killing = kills.has(`${ev.tick}:${ev.actorId}:${ev.targetId}`)
+      } else if (ev.type === 'animal_down') g.killing = true
+    }
+    const bursts = [...groups.values()].map((g, index): Burst => {
+      const ev = g.first
+      const shooter = actorById(state, ev.actorId)
+      const at = g.target ? g.target.pos : ev.pos!
+      const dx = at[0] - (shooter?.pos[0] ?? at[0])
+      const dz = at[2] - (shooter?.pos[2] ?? at[2])
+      const len = Math.hypot(dx, dz)
+      const away: [number, number] | null = shooter && len >= 0.01 ? [dx / len, dz / len] : null
+      const shift = g.target && away ? BLOOD.originShift : 0 // an animal's burst starts at its hit position
+      const origin: Vec3 = g.target ? [at[0] - (away?.[0] ?? 0) * shift, at[1] + zoneMiddle(g.target.stance, g.zone), at[2] - (away?.[1] ?? 0) * shift] : [...ev.pos!]
+      const floorY = g.target ? at[1] : (state.animals.find((a) => a.id === ev.targetId)?.pos[1] ?? ev.pos![1] - 0.5)
+      const seed = ev.tick * 977 + (ev.actorId ?? 0) * 31 + ev.targetId! * 131 + 13 * index
+      return {
+        input: { kind: g.target ? 'soldier' : 'animal', zone: g.zone, killing: g.killing, seed, origin, away, floorY },
+        priority: ev.actorId === me.id || shooter?.guardOf === me.id,
+        dist: Math.hypot(origin[0] - me.pos[0], origin[1] - me.pos[1], origin[2] - me.pos[2]),
+      }
+    })
+    return { bursts: [...bursts.filter((b) => b.priority), ...bursts.filter((b) => !b.priority)], handled }
+  }
+
   const addTracer = (a: Vec3, b: Vec3, seed: number): void => {
     if (tracers.length >= FX.tracer.max) tracers.shift()
     tracers.push({ a, b, age: 0, life: rr(seed, FX.tracer.sec), len: rr(seed + 1, FX.tracer.length) })
@@ -298,8 +365,11 @@ export function createFx(deps: FxDeps): Fx {
     group,
     uploads: [atlas],
     playerFlash,
-    resize: (h) => void (pointMat.uniforms.uPx!.value = 0.5 * h),
-    stats: () => ({ flashes: flashes.map((f) => ({ pos: f.pos, age: f.age, life: f.life })), tracers: tracers.map((t) => ({ a: t.a, b: t.b, age: t.age })), particles: pool.slice(), blasts: blasts.length, casings: casings.map((c) => ({ pos: c.pos, age: c.age })) }),
+    resize: (h, ratio = 1) => {
+      pointMat.uniforms.uPx!.value = 0.5 * h
+      pointMat.uniforms.uPxBlood!.value = bloodUPx(h, ratio)
+    },
+    stats: () => ({ flashes: flashes.map((f) => ({ pos: f.pos, age: f.age, life: f.life })), tracers: tracers.map((t) => ({ a: t.a, b: t.b, age: t.age })), particles: pool.slice(), blasts: blasts.length, blastReach: blasts.map((b) => FX_BLAST_REACH * b.scale), casings: casings.map((c) => ({ pos: c.pos, age: c.age })) }),
     update(state, events, dt) {
       const me = state.player
       // the player's flash decays from the update AFTER the shot: the frame of the shot always draws it, whatever dt is
@@ -311,7 +381,26 @@ export function createFx(deps: FxDeps): Fx {
         const key = `${ev.tick}:${ev.actorId}`
         byActorTick.set(key, [...(byActorTick.get(key) ?? []), ev])
       }
+      // blood (BL-184): the priority bursts first, caps per frame and alive, none far away for the others; the mist is one puff per burst that got a droplet
+      const { bursts, handled } = planBlood(state, events)
+      let liveBlood = pool.filter((p) => p.kind === 'blood').length // an expired droplet not yet spliced counts: conservative
+      let liveMist = pool.filter((p) => p.kind === 'mist').length
+      let made = 0
+      for (const b of bursts) {
+        if (!b.priority && b.dist > BLOOD.cullM) continue
+        const room = Math.min(BLOOD.perFrame - made, (b.priority ? BLOOD.liveMax : BLOOD.liveMax - BLOOD.priorityReserve) - liveBlood)
+        if (room <= 0) continue
+        const drops = bloodDroplets(b.input).slice(0, room)
+        for (const d of drops) spawn('blood', d.pos, d.vel, d.life, d.size)
+        made += drops.length
+        liveBlood += drops.length
+        if (liveMist < BLOOD.mist.liveMax) {
+          spawn('mist', b.input.origin, [0, 0.2, 0], BLOOD.mist.life, BLOOD.mist.size * (b.input.kind === 'animal' ? BLOOD.animalFactor : 1))
+          liveMist++
+        }
+      }
       for (const ev of events) {
+        if (handled.has(ev)) continue
         const seed = ev.tick * 977 + (ev.actorId ?? 0) * 31
         if (ev.type === 'shot' && ev.actorId !== undefined) {
           const shooter = actorById(state, ev.actorId)
@@ -347,7 +436,8 @@ export function createFx(deps: FxDeps): Fx {
           }
           // a casing: the player's, a bot's within 15 m
           const near = Math.hypot(shooter.pos[0] - me.pos[0], shooter.pos[2] - me.pos[2]) <= FX.casings.botRange
-          if ((mine || near) && cls !== 'launcher') {
+          // BL-163: the player's own bolt shot throws the cycle's casing (casing.ts), not this one, while boltFxActive() says so
+          if ((mine || near) && cls !== 'launcher' && !(mine && isBoltGun(ev.weapon ?? null) && boltFxActive())) {
             if (casings.length >= FX.casings.max) casings.shift()
             const side = [Math.cos(shooter.aimYaw), -Math.sin(shooter.aimYaw)]
             casings.push({ pos: [shooter.pos[0] + side[0]! * 0.2, shooter.pos[1] + 1.4, shooter.pos[2] + side[1]! * 0.2], vel: [side[0]! * (1.5 + hash(seed)), 1.5 + hash(seed + 1), side[1]! * (1.5 + hash(seed))], age: 0, floor: shooter.pos[1] + 0.01, bounced: false, rot: hash(seed + 3) * 6 })
@@ -356,11 +446,16 @@ export function createFx(deps: FxDeps): Fx {
           if (ev.targetId === undefined) impact(materialOf(deps.boxes, ev.pos), ev.pos, ev.normal, seed)
           else if (ev.zone) {
             const t = actorById(state, ev.targetId)
-            if (t) spawn('cloth', [t.pos[0], t.pos[1] + zoneMiddle(t.stance, ev.zone), t.pos[2]], [0, 0.2, 0], 0.5, 0.45) // a small tan puff, no blood
+            if (t) spawn('cloth', [t.pos[0], t.pos[1] + zoneMiddle(t.stance, ev.zone), t.pos[2]], [0, 0.2, 0], 0.5, 0.45) // a small tan puff: a hit that took no health, the player's own hit taken, or FX.blood false (the blood bursts are planBlood's, BL-184)
           }
+        } else if (ev.type === 'animal_hit' && ev.pos) {
+          spawn('cloth', ev.pos, [0, 0.2, 0], 0.5, 0.45) // BL-140 rule 11: the soldier's small cloth-dust puff at the hit; an animal hit by a bullet shows blood instead (planBlood, BL-184), by a blast this puff
+        } else if (ev.type === 'scratch') {
+          const t = actorById(state, ev.targetId)
+          if (t) spawn('cloth', [t.pos[0], t.pos[1] + zoneMiddle(t.stance, 'body'), t.pos[2]], [0, 0.2, 0], 0.5, 0.45) // the same puff on the scratched soldier (BL-148 rule 10)
         } else if (ev.type === 'explosion' && ev.pos) {
           if (blasts.length >= FX.blast.max) blasts.shift()
-          blasts.push({ pos: ev.pos, age: 0, seed })
+          blasts.push({ pos: ev.pos, age: 0, seed, scale: (ev.radius ?? 0) >= BIG_BLAST.radius ? BIG_BLAST.pictureCap / FX_BLAST_REACH : 1 }) // a big blast's picture reaches 30 m, not 4 (BL-55 rule 7)
           burst('spark', ev.pos, Math.round(rr(seed, FX.blast.sparks)), 9, 7, 0.9, 0.07, seed)
         }
       }
@@ -397,14 +492,16 @@ export function createFx(deps: FxDeps): Fx {
         }
         const k = b.age / FX.blast.life
         const [x, y, z] = b.pos
-        if (b.age < 0.12) bills.add(b.pos, 5.5 * (0.4 + b.age / 0.12), hash(b.seed) * 6, [1, 0.9, 0.7], 1 - b.age / 0.12, true, star) // white-orange flash
-        if (b.age < 0.5) bills.add(b.pos, 3.2 * (0.3 + 0.7 * (b.age / 0.5)), hash(b.seed + 1) * 6, [1, 0.5, 0.15], 0.9 * (1 - b.age / 0.5), true, puff) // fireball
+        const sc = b.scale // 1 for a Petrel, 7.5 for a big blast: the picture then reaches 30 m
         for (let r = 0; r < 8; r++) {
           const th = (r / 8) * Math.PI * 2 + hash(b.seed + r) * 0.5
-          const rad = 0.5 + 3.5 * Math.min(1, b.age / 0.8)
-          if (b.age < 1.4) bills.add([x + Math.cos(th) * rad, y - 0.3, z + Math.sin(th) * rad], 1.2 + b.age, th, PALETTE.dust, 0.5 * (1 - b.age / 1.4), false, puff) // the ring of dust
+          const rad = sc * (0.5 + 3.5 * Math.min(1, b.age / 0.8))
+          if (b.age < 1.4) bills.add([x + Math.cos(th) * rad, y - 0.3, z + Math.sin(th) * rad], sc * (1.2 + b.age), th, PALETTE.dust, 0.5 * (1 - b.age / 1.4), false, puff) // the ring of dust
         }
-        for (let s = 0; s < 5; s++) bills.add([x + (hash(b.seed + 20 + s) - 0.5) * 0.8, y + 0.6 + b.age * (0.9 + 0.3 * s), z + (hash(b.seed + 30 + s) - 0.5) * 0.8], 1.4 + 1.6 * k + s * 0.2, hash(b.seed + 40 + s) * 6, PALETTE.smoke, 0.55 * (1 - k), false, puff) // the grey column rising
+        for (let s = 0; s < 5; s++) bills.add([x + (hash(b.seed + 20 + s) - 0.5) * 0.8 * sc, y + 0.6 + b.age * (0.9 + 0.3 * s) * sc, z + (hash(b.seed + 30 + s) - 0.5) * 0.8 * sc], sc * (1.4 + 1.6 * k + s * 0.2), hash(b.seed + 40 + s) * 6, PALETTE.smoke, 0.55 * (1 - k), false, puff) // the grey column rising
+        // BL-55 rule 7: the additive fireball and flash are the LAST sprites drawn, so no blended dust or smoke lies over them (they were first and were covered)
+        if (b.age < 0.5) bills.add(b.pos, 3.2 * sc * (0.3 + 0.7 * (b.age / 0.5)), hash(b.seed + 1) * 6, [1, 0.5, 0.15], 0.9 * (1 - b.age / 0.5), true, puff) // fireball
+        if (b.age < 0.12) bills.add(b.pos, 5.5 * sc * (0.4 + b.age / 0.12), hash(b.seed) * 6, [1, 0.9, 0.7], 1 - b.age / 0.12, true, star) // white-orange flash
         b.age += dt
       }
       bills.end()
@@ -436,8 +533,10 @@ export function createFx(deps: FxDeps): Fx {
         const k = p.age / p.life
         const c = PALETTE[p.kind]
         pPos.setXYZ(np, ...p.pos)
-        pCol.setXYZW(np, c[0], c[1], c[2], p.kind === 'ember' || p.kind === 'spark' ? 1 - k : 0.55 * (1 - k))
-        pMisc.setXY(np, p.size * (p.kind === 'dust' || p.kind === 'smoke' || p.kind === 'cloth' ? 1 + k : 1), p.kind === 'spark' || p.kind === 'ember' ? 1 : 0)
+        const alpha = p.kind === 'ember' || p.kind === 'spark' ? 1 - k : p.kind === 'blood' ? BLOOD.alpha * Math.min(1, 2 * (1 - k)) : (p.kind === 'mist' ? BLOOD.mist.alpha : 0.55) * (1 - k) // a droplet: full until k 0.5, then linearly to 0
+        pCol.setXYZW(np, c[0], c[1], c[2], alpha)
+        const grow = p.kind === 'mist' ? 1 + BLOOD.mist.grow * k : p.kind === 'blood' ? 1 - BLOOD.shrink * k : p.kind === 'dust' || p.kind === 'smoke' || p.kind === 'cloth' ? 1 + k : 1
+        pMisc.setXYZ(np, p.size * grow, p.kind === 'spark' || p.kind === 'ember' ? 1 : 0, p.kind === 'blood' ? 1 : p.kind === 'mist' ? 2 : 0)
         np++
         p.age += dt
       }

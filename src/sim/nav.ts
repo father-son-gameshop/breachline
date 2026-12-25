@@ -1,6 +1,7 @@
 // Navigation over the hand-placed waypoint graph (BL-33, C8): snap a point to a waypoint, then A*.
 // Waypoints are addressed by their index in map.waypoints.
 import type { MapData, Vec3 } from '../map/map'
+import { boxGridOf, gridSnap, waypointGridOf } from './grid'
 import { segmentClear } from './raycast'
 import { BOT } from './tuning'
 
@@ -34,9 +35,17 @@ export function navOf(map: MapData): Nav {
 /** BL-94: "same level" means a height difference under this many metres, everywhere. */
 export const SAME_LEVEL = 1.0
 
-/** Nearest waypoint with a clear line of sight to the point (C8 snap rule); the nearest overall if none sees it. `pool` limits the candidates (BL-94 guard spot). */
+/**
+ * Nearest waypoint with a clear line of sight to the point (C8 snap rule); the nearest overall if none sees it; equal distances go to the lowest index.
+ * `pool` limits the candidates (BL-94 guard spot). With no pool the waypoint grid searches outward from the point (BL-135); the result is the scan's.
+ */
 export function snap(map: MapData, p: Vec3, pool?: number[]): number {
+  boxGridOf(map)
   const nav = navOf(map)
+  const from = lift(p)
+  const clear = (i: number): boolean => segmentClear(map.boxes, from, lift(nav.pos[i]!))
+  const grid = pool ? undefined : waypointGridOf(map)
+  if (grid) return gridSnap(grid, map.waypoints, p, clear)
   let best = -1
   let bestD = Infinity
   let fallback = 0
@@ -45,42 +54,95 @@ export function snap(map: MapData, p: Vec3, pool?: number[]): number {
     const w = nav.pos[i]!
     const d = dist(p, w)
     if (d < fallbackD) [fallback, fallbackD] = [i, d]
-    if (d < bestD && segmentClear(map.boxes, lift(p), lift(w))) [best, bestD] = [i, d]
+    if (d < bestD && clear(i)) [best, bestD] = [i, d]
   })
   return best >= 0 ? best : fallback
 }
 
+/** A binary min-heap of nodes keyed by (a, b): `a` first, then `b` (the tie key). Entries are never updated; a node may be pushed again with a smaller key and the stale entry skipped at pop. */
+class Heap {
+  private readonly a: number[] = []
+  private readonly b: number[] = []
+  private readonly v: number[] = []
+  get size(): number {
+    return this.v.length
+  }
+  private less(i: number, j: number): boolean {
+    return this.a[i]! < this.a[j]! || (this.a[i] === this.a[j] && this.b[i]! < this.b[j]!)
+  }
+  private swap(i: number, j: number): void {
+    ;[this.a[i], this.a[j]] = [this.a[j]!, this.a[i]!]
+    ;[this.b[i], this.b[j]] = [this.b[j]!, this.b[i]!]
+    ;[this.v[i], this.v[j]] = [this.v[j]!, this.v[i]!]
+  }
+  push(a: number, b: number, v: number): void {
+    this.a.push(a)
+    this.b.push(b)
+    this.v.push(v)
+    for (let i = this.v.length - 1; i > 0; ) {
+      const p = (i - 1) >> 1
+      if (!this.less(i, p)) break
+      this.swap(i, p)
+      i = p
+    }
+  }
+  /** Removes the smallest entry and returns its node. */
+  pop(): number {
+    const top = this.v[0]!
+    const last = this.v.length - 1
+    this.swap(0, last)
+    this.a.pop()
+    this.b.pop()
+    this.v.pop()
+    for (let i = 0; ; ) {
+      const l = 2 * i + 1
+      const r = l + 1
+      let m = i
+      if (l < last && this.less(l, m)) m = l
+      if (r < last && this.less(r, m)) m = r
+      if (m === i) break
+      this.swap(i, m)
+      i = m
+    }
+    return top
+  }
+}
+
 /**
- * Shortest path of waypoint indexes from `from` to `to` (both included), or null when unreachable.
- * ponytail: the open list is scanned linearly; fine under 200 nodes, use a heap beyond about 1,000.
+ * Shortest path of waypoint indexes from `from` to `to` (both included), or null when unreachable. A binary heap; among equal f the node that
+ * entered the open list first is taken, exactly as the linear scan did (a later improvement of a node's g does not change its place), so every
+ * path is the one the scan found (BL-135 rule 4).
  */
 export function astar(nav: Nav, from: number, to: number): number[] | null {
   if (from === to) return [from]
-  const g = new Map<number, number>([[from, 0]])
-  const parent = new Map<number, number>()
-  const open = new Set<number>([from])
-  const closed = new Set<number>()
+  const n = nav.pos.length
+  const g = new Float64Array(n).fill(Infinity)
+  const parent = new Int32Array(n).fill(-1)
+  const closed = new Uint8Array(n)
+  const entered = new Int32Array(n).fill(-1) // the order of the first add to the open list
+  const goal = nav.pos[to]!
+  const open = new Heap()
+  let order = 0
+  g[from] = 0
+  entered[from] = order++
+  open.push(0 + dist(nav.pos[from]!, goal), entered[from]!, from)
   while (open.size > 0) {
-    let cur = -1
-    let curF = Infinity
-    for (const n of open) {
-      const f = g.get(n)! + dist(nav.pos[n]!, nav.pos[to]!)
-      if (f < curF) [cur, curF] = [n, f]
-    }
+    const cur = open.pop()
+    if (closed[cur]) continue // a stale entry: the node was taken at a smaller f
     if (cur === to) {
       const path = [to]
-      while (path[0] !== from) path.unshift(parent.get(path[0]!)!)
-      return path
+      while (path[path.length - 1] !== from) path.push(parent[path[path.length - 1]!]!)
+      return path.reverse()
     }
-    open.delete(cur)
-    closed.add(cur)
+    closed[cur] = 1
     for (const nb of nav.adj[cur]!) {
-      if (closed.has(nb)) continue
-      const ng = g.get(cur)! + dist(nav.pos[cur]!, nav.pos[nb]!)
-      if (ng < (g.get(nb) ?? Infinity)) {
-        g.set(nb, ng)
-        parent.set(nb, cur)
-        open.add(nb)
+      if (closed[nb]) continue
+      const ng = g[cur]! + dist(nav.pos[cur]!, nav.pos[nb]!)
+      if (ng < g[nb]!) {
+        g[nb] = ng
+        parent[nb] = cur
+        if (entered[nb]! < 0) entered[nb] = order++
+        open.push(ng + dist(nav.pos[nb]!, goal), entered[nb]!, nb)
       }
     }
   }
@@ -90,19 +152,24 @@ export function astar(nav: Nav, from: number, to: number): number[] | null {
 /** Length in metres of a waypoint path. */
 export const pathLength = (nav: Nav, path: number[]): number => path.slice(1).reduce((sum, n, i) => sum + dist(nav.pos[path[i]!]!, nav.pos[n]!), 0)
 
-/**
- * Shortest path length in metres from `from` to every waypoint (Infinity when unreachable): one Dijkstra, same lengths as `astar` + `pathLength`.
- * ponytail: the open list is scanned linearly, O(n²); fine under 600 nodes, use a heap beyond about 2,000.
- */
+/** Shortest path length in metres from `from` to every waypoint (Infinity when unreachable): one Dijkstra with a heap; the same lengths as `astar` + `pathLength` and as the old linear scan. */
 export function distancesFrom(nav: Nav, from: number): number[] {
   const d = nav.pos.map(() => Infinity)
-  const done = nav.pos.map(() => false)
+  const done = new Uint8Array(d.length)
+  const open = new Heap()
   d[from] = 0
-  for (;;) {
-    let cur = -1
-    for (let i = 0; i < d.length; i++) if (!done[i] && d[i]! < Infinity && (cur < 0 || d[i]! < d[cur]!)) cur = i
-    if (cur < 0) return d
-    done[cur] = true
-    for (const nb of nav.adj[cur]!) d[nb] = Math.min(d[nb]!, d[cur]! + dist(nav.pos[cur]!, nav.pos[nb]!))
+  open.push(0, from, from)
+  while (open.size > 0) {
+    const cur = open.pop()
+    if (done[cur]) continue
+    done[cur] = 1
+    for (const nb of nav.adj[cur]!) {
+      const nd = d[cur]! + dist(nav.pos[cur]!, nav.pos[nb]!)
+      if (nd < d[nb]!) {
+        d[nb] = nd
+        open.push(nd, nb, nb)
+      }
+    }
   }
+  return d
 }

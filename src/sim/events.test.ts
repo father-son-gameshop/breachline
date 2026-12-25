@@ -42,13 +42,28 @@ describe('M1 events (BL-R4, BL-25, BL-27)', () => {
       if (e.type === 'hit') {
         const onBox = e.targetId === undefined
         seen.add(onBox ? 'hit-box' : 'hit-actor')
-        expect(keys(e)).toEqual(onBox ? ['actorId', 'normal', 'pos', 'tick', 'type', 'weapon'] : ['actorId', 'damage', 'normal', 'pos', 'targetId', 'tick', 'type', 'weapon', 'zone'])
+        expect(keys(e)).toEqual(onBox ? ['actorId', 'normal', 'pos', 'tick', 'type', 'weapon'] : ['actorId', 'armourAbsorbed', 'damage', 'normal', 'pos', 'targetId', 'tick', 'type', 'weapon', 'zone'])
       } else {
         seen.add(e.type)
         expect(keys(e), e.type).toEqual(rows[e.type])
       }
     }
     expect([...seen].sort()).toEqual(['hit-actor', 'hit-box', 'reload', 'shot'])
+  })
+  it('every hit event on an actor has a number armourAbsorbed, 0 when armour did not apply (BL-119)', () => {
+    const s = sim(arena())
+    const foe = addEnemy(s, 5)
+    foe.armour = 100
+    foe.helmet = true
+    s.state.player.adsT = 1
+    s.tick(1, { buttons: ['ads', 'fire'], pitch: pitchAt(5, 1.2) }) // body: the armour takes 9
+    s.tick(10, { buttons: ['ads'], pitch: pitchAt(5, 0.4) })
+    s.tick(1, { buttons: ['ads', 'fire'], pitch: pitchAt(5, 0.4) }) // limb: armour does not apply
+    const hits = s.events.filter((e) => e.type === 'hit' && e.targetId === foe.id)
+    expect(hits).toHaveLength(2)
+    for (const h of hits) expect(typeof h.armourAbsorbed).toBe('number')
+    expect(hits[0]!.armourAbsorbed).toBeCloseTo(9, 9)
+    expect(hits[1]!.armourAbsorbed).toBe(0)
   })
   it('a kill event carries actorId, targetId, weapon and zone', () => {
     const s = sim(arena())

@@ -51,7 +51,7 @@ describe('loop.ts has no DOM (BL-1)', () => {
 })
 
 describe('what render, ui and audio may import from sim (BL-R4, C2)', () => {
-  const allowedValueModules = new Set(['tuning', 'selectors', 'progression', 'raycast']) // raycast: the pure read-only ray test (sound occlusion, BL-112; the gun's wall lowering, BL-114)
+  const allowedValueModules = new Set(['tuning', 'selectors', 'progression', 'raycast', 'bolt']) // raycast: the pure read-only ray test (sound occlusion, BL-112; the gun's wall lowering, BL-114); bolt: the pure timeline of the shot cycle (BL-159)
   const consumers = [...filesUnder('src/render', /\.ts$/), ...filesUnder('src/ui', /\.ts$/), ...filesUnder('src', /audio\.ts$/)].filter((f) => !isTest(f))
   it('they exist to check', () => {
     expect(consumers.length).toBeGreaterThan(0)

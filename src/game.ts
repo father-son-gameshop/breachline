@@ -13,9 +13,11 @@ import {
   type SimEvent,
   type SimState,
   type StartOptions,
+  bodyguardsOf,
   buttonMask,
   createState,
 } from './sim/state'
+import { cancelArmedGrenade } from './sim/grenades'
 import { adsZoom } from './sim/selectors'
 import { step } from './sim/step'
 import { MOVE } from './sim/tuning'
@@ -55,18 +57,20 @@ export interface Loadout {
   /** The guns of the player's bodyguard (BL-91). */
   guardPrimary: string
   guardSecondary: string
+  /** The guns of the five bodyguards of a five-guard map, in slot order (BL-145). */
+  guards: { primary: string; secondary: string }[]
 }
 
 export const DEFAULT_START: StartOptions = { mode: 'tdm', difficulty: 'regular', seed: 1 }
 /** The start loadout: Kestrel, Hornet and P-10 (BL-57, BL-90). Equal to what `createState` gives the player. */
-export const DEFAULT_LOADOUT: Loadout = { primary: 'kestrel', primary2: 'hornet', secondary: 'p10', guardPrimary: 'kestrel', guardSecondary: 'p10' }
+export const DEFAULT_LOADOUT: Loadout = { primary: 'kestrel', primary2: 'hornet', secondary: 'p10', guardPrimary: 'kestrel', guardSecondary: 'p10', guards: Array.from({ length: 5 }, () => ({ primary: 'kestrel', secondary: 'p10' })) }
 
 export function createGame(map: MapData, settings: Settings = { ...DEFAULT_SETTINGS }): Game {
   const keyboard = new InputState()
   keyboard.sensitivity = settings.sensitivity
   const state = createState(map, DEFAULT_START, 'menu')
   keyboard.yaw = state.player.yaw
-  return { map, settings, state, brains: createBotBrains(DEFAULT_START.seed), loop: createLoop(), keyboard, held: null, realtime: true, pending: [], heard: [], onChange: null, loadout: { ...DEFAULT_LOADOUT } }
+  return { map, settings, state, brains: createBotBrains(DEFAULT_START.seed), loop: createLoop(), keyboard, held: null, realtime: true, pending: [], heard: [], onChange: null, loadout: { ...DEFAULT_LOADOUT, guards: DEFAULT_LOADOUT.guards.map((g) => ({ ...g })) } }
 }
 
 /** Shows the loadout screen (phase `loadout`) between the start overlay and the match (BL-57). */
@@ -78,13 +82,15 @@ export function openLoadout(game: Game): void {
 
 /**
  * Starts a match: phase `live`, no pointer lock needed. The player gets the picked loadout (the default without a pick).
- * The bodyguard (BL-91) gets the picked guns unless `opts.bodyguard` is given: `null` starts a match without one.
+ * The bodyguards (BL-91, BL-145) get the picked guns (`loadout.guards` on a five-guard map, `guardPrimary` and `guardSecondary` on a one-guard map) unless `opts.bodyguards` or
+ * `opts.bodyguard` is given: `null` for either starts a match without bodyguards. `createState` applies an old-style `bodyguard` to every slot.
  */
 export function startMatch(game: Game, opts: StartOptions): void {
-  const bodyguard = opts.bodyguard !== undefined ? opts.bodyguard : { primary: game.loadout.guardPrimary, secondary: game.loadout.guardSecondary }
-  game.state = createState(game.map, { ...opts, loadout: game.loadout, bodyguard }, 'live')
+  const picked = bodyguardsOf(game.map) > 1 ? game.loadout.guards : [{ primary: game.loadout.guardPrimary, secondary: game.loadout.guardSecondary }]
+  const bodyguards = opts.bodyguards === undefined && opts.bodyguard === undefined ? picked : opts.bodyguards
+  game.state = createState(game.map, { ...opts, loadout: game.loadout, bodyguards }, 'live')
   game.brains = createBotBrains(opts.seed)
-  spawnBots(game.state, game.brains, game.map)
+  spawnBots(game.state, game.brains, game.map, opts.perSide) // `perSide` is ignored unless a whole number from 1 to teamSize(map) (BL-141)
   game.heard = []
   game.keyboard.yaw = game.state.player.yaw
   game.keyboard.pitch = 0
@@ -98,6 +104,7 @@ export function startMatch(game: Game, opts: StartOptions): void {
 export function pauseGame(game: Game): void {
   if (game.state.phase !== 'live') return
   game.state.phase = 'paused'
+  cancelArmedGrenade(game.state) // an armed grenade is refunded, not thrown on the resume (BL-55 rule 3)
   game.onChange?.()
 }
 

@@ -69,6 +69,18 @@ export function cie76Hex(a: number, b: number): number {
   return cie76(srgb(a), srgb(b))
 }
 
+// Machado, Oliveira and Fernandes 2009, "A Physiologically-based Model for Simulation of Color Vision Deficiency", Table 1, deuteranomaly at
+// severity 1.0 (values checked 2026-12-17 against https://www.inf.ufrgs.br/~oliveira/pubs_files/CVD_Simulation/CVD_Simulation.html).
+const DEUTAN = [[0.367322, 0.860646, -0.227968], [0.280085, 0.672501, 0.047413], [-0.011820, 0.042940, 0.968881]]
+
+/** How a deuteranope sees an sRGB colour (0..1 channels): linearise, apply the Machado matrix, clamp, re-encode (BL-120). */
+export function deuteranopia(rgb: V3): V3 {
+  return mulV(DEUTAN, rgb.map(lin)).map((x) => enc(Math.min(1, Math.max(0, x)))) as V3
+}
+
+/** CIE76 difference of two sRGB hex colours after both are put through `deuteranopia`. */
+export const cie76DeutanHex = (a: number, b: number): number => cie76(deuteranopia(srgb(a)), deuteranopia(srgb(b)))
+
 /** CIE76 difference between two sRGB colours given as 0..255 channel triples (a screenshot pixel). */
 export function cie76Rgb(a: number[], b: number[]): number {
   return cie76Hex((a[0]! << 16) | (a[1]! << 8) | a[2]!, (b[0]! << 16) | (b[1]! << 8) | b[2]!)

@@ -3,9 +3,10 @@
 import type { MapData, Vec3 } from '../map/map'
 import { applyShotHit, traceShot } from './damage'
 import { endSprint, eyeHeight } from './movement'
-import { type Actor, type InputFrame, type SimEvent, type SimState, buttonMask, magFor, random, slotGun } from './state'
+import { BOLT, boltWindow, ownBoltShot } from './bolt'
+import { type Actor, type InputFrame, PLAYER_ID, type SimEvent, type SimState, buttonMask, fullReserve, magFor, random, slotGun } from './state'
 import { launchMissile } from './missiles'
-import { ADS_ZOOM, DT, GUNS, type GunSpec, MOVE, RECOIL, SPREAD, SWITCH_TIME, fireInterval, ticks } from './tuning'
+import { ADS_ZOOM, BOT, DT, GUNS, type GunSpec, MOVE, RECOIL, SPREAD, SWITCH_TIME, fireInterval, ticks } from './tuning'
 
 const rad = (deg: number): number => (deg * Math.PI) / 180
 const clamp = (v: number, lo: number, hi: number): number => Math.min(hi, Math.max(lo, v))
@@ -23,13 +24,22 @@ export function tickTimers(a: Actor): void {
   if (a.switchLock > 0) a.switchLock--
 }
 
-/** The gun that reloads one shell at a time (BL-53). */
-const SHELL_RELOAD_GUN = 'breaker12'
-
 /** Effective magazine size: the gun's, +50% rounded down with the Extended mag (C11). */
 export const magSize = (a: Actor): number => magFor(a, a.weapon!)
 
-export const canReload = (a: Actor): boolean => a.weapon !== null && !a.reloading && a.switchLock === 0 && a.mag < magSize(a)
+export const canReload = (a: Actor): boolean => a.weapon !== null && !a.reloading && a.switchLock === 0 && a.mag < magSize(a) && a.reserve[a.slot] > 0
+
+/**
+ * An AI actor with no round in either gun is resupplied: both reserves are refilled `BOT.resupplyTicks` after its last shot (BL-122 item 8b, C9).
+ * Magazines stay as they are. The player has his own rule, `stepRefill` in pickups.ts (BL-133).
+ * Known limits (review 2 S-n1, S-n2): `other` assumes an AI loadout of slots 0 and 2 (an AI actor with a `primary2` in hand, slot 1, would ignore its
+ * slot-2 gun; `spawnBots` equips none); an AI actor with no loadout counts as dry and gets a fresh `fullReserve` array every tick (tests only).
+ */
+export function resupplyDryAi(state: SimState, a: Actor): void {
+  const other = a.slot === 0 ? 2 : 0
+  const dry = a.mag === 0 && a.reserve[a.slot] === 0 && a.mags[other] === 0 && a.reserve[other] === 0
+  if (dry && state.tick - a.lastShotTick >= BOT.resupplyTicks) a.reserve = fullReserve(a)
+}
 
 /** Half-angle of the shot cone in radians: hip value, shrunk by ADS, three times wider in the air (BL-23). */
 export function spreadRad(a: Actor): number {
@@ -48,20 +58,24 @@ export function weaponControls(state: SimState, a: Actor, frame: InputFrame, pre
   const pressed = frame.buttons & ~prev
   const edge = (name: 'weapon1' | 'weapon2' | 'weapon3' | 'reload'): boolean => (pressed & buttonMask(name)) !== 0
 
-  // The Breaker-12 reloads one shell per `reload` time; held fire with a shell loaded ends the reload and shoots this tick (BL-53 b, c).
-  const byShell = a.weapon === SHELL_RELOAD_GUN
-  const wantsShot = (frame.buttons & buttonMask('fire')) !== 0 && a.fireLock === 0 && !a.sprinting && a.switchLock === 0
-  if (byShell && a.reloading && a.mag >= 1 && wantsShot) {
+  // A gun with `pellets` reloads one shell per `reload` time; held fire with a shell loaded ends the reload and shoots this tick (BL-53 b, c, BL-122 item 4).
+  const byShell = GUNS[a.weapon]!.pellets !== undefined
+  const fireHeld = (frame.buttons & buttonMask('fire')) !== 0
+  const canShoot = (): boolean => a.fireLock === 0 && !a.sprinting && a.switchLock === 0
+  if (byShell && a.reloading && a.mag >= 1 && fireHeld && canShoot()) {
     a.reloading = false
     a.reloadTicks = 0
   }
 
   if (a.reloading && --a.reloadTicks <= 0) {
-    if (byShell && ++a.mag < magSize(a)) a.reloadTicks = ticks(GUNS[a.weapon]!.reload)
+    // Rounds left in the magazine are kept; the top-up comes out of the reserve of the slot in hand (BL-122 items 1, 4)
+    const take = byShell ? Math.min(1, a.reserve[a.slot]) : Math.min(magSize(a) - a.mag, a.reserve[a.slot])
+    a.mag += take
+    a.reserve[a.slot] -= take
+    if (byShell && a.mag < magSize(a) && a.reserve[a.slot] > 0) a.reloadTicks = ticks(GUNS[a.weapon]!.reload)
     else {
       a.reloading = false
       a.reloadTicks = 0
-      a.mag = magSize(a)
       events.push({ type: 'reload', tick: state.tick, actorId: a.id, weapon: a.weapon, done: true })
     }
   }
@@ -82,8 +96,12 @@ export function weaponControls(state: SimState, a: Actor, frame: InputFrame, pre
     a.fireLock = Math.max(a.fireLock, a.switchLock)
   }
 
-  if (edge('reload') && canReload(a)) {
+  // R, or fire on an empty magazine when the shot would be allowed (BL-122 items 2, 3); the player's last bolt-gun round reloads by itself once the bolt window is over (BL-161)
+  const boltS = a.id === PLAYER_ID ? ownBoltShot(state.tick, a) : null
+  const lastRound = boltS !== null && boltS >= boltWindow(a.weapon) && a.mag === 0
+  if ((edge('reload') || (fireHeld && a.mag === 0 && canShoot()) || lastRound) && canReload(a)) {
     a.reloading = true
+    a.triggerArmed = false // a semi-auto gun needs a new press after the reload (a press held on an empty magazine does not carry over)
     a.reloadTicks = ticks(GUNS[a.weapon]!.reload)
     endSprint(a) // a reload start ends sprint; the movement step then sees ADS blocked by `reloading`
     events.push({ type: 'reload', tick: state.tick, actorId: a.id, weapon: a.weapon, done: false })
@@ -119,7 +137,10 @@ export function weaponFire(state: SimState, a: Actor, frame: InputFrame, prev: n
       setAim(a)
     }
     const adsTicks = Math.max(1, ticks(gun.ads))
-    a.adsT = clamp(a.adsT + (a.ads ? 1 : -1) / adsTicks, 0, 1)
+    // The player's bolt gun drops its aim for the whole bolt window; the shot above has already read the aim it had (BL-160)
+    const boltS = a.id === PLAYER_ID ? ownBoltShot(state.tick, a) : null
+    if (boltS !== null && boltS < boltWindow(a.weapon)) a.adsT = Math.max(0, a.adsT - 1 / BOLT.dropTicks)
+    else a.adsT = clamp(a.adsT + (a.ads ? 1 : -1) / adsTicks, 0, 1)
   } else a.adsT = 0
 }
 
@@ -136,7 +157,7 @@ export function aimLineAngles(a: Actor, draws: readonly [number, number]): { yaw
   return { yaw: a.aimYaw + radius * Math.cos(angle), pitch: a.aimPitch + radius * Math.sin(angle) }
 }
 
-const dirOf = (yaw: number, pitch: number): Vec3 => [-Math.sin(yaw) * Math.cos(pitch), Math.sin(pitch), -Math.cos(yaw) * Math.cos(pitch)]
+export const dirOf = (yaw: number, pitch: number): Vec3 => [-Math.sin(yaw) * Math.cos(pitch), Math.sin(pitch), -Math.cos(yaw) * Math.cos(pitch)]
 
 /** One unit direction per pellet: the aim line plus the pellet's own point in a cone of half angle `coneRad`, 2 draws each (BL-53). */
 export function pelletDirections(yaw: number, pitch: number, coneRad: number, draws: readonly number[]): Vec3[] {
@@ -152,7 +173,7 @@ export function pelletDirections(yaw: number, pitch: number, coneRad: number, dr
 /** Traces and applies the pellets one at a time, in order: a pellet skips an actor an earlier pellet killed (BL-53). `actors` is already shield-filtered. */
 export function firePellets(state: SimState, shooter: Actor, origin: Vec3, dirs: readonly Vec3[], actors: Actor[], map: MapData, events: SimEvent[]): void {
   for (const dir of dirs) {
-    const hit = traceShot(shooter, origin, dir, actors, map, 'sight')
+    const hit = traceShot(shooter, origin, dir, actors, map, 'sight', state.animals)
     if (hit) applyShotHit(state, shooter, shooter.weapon!, hit, events)
   }
 }
@@ -166,10 +187,10 @@ function shoot(state: SimState, a: Actor, gunId: string, actors: Actor[], map: M
   const origin: Vec3 = [a.pos[0], a.pos[1] + eyeHeight(a.stance), a.pos[2]]
   const suppressed = a.attachment === 'suppressor'
 
-  a.mag -= 1
-  if (a.mag === 0 && a.instantRefill) a.mag = magSize(a) // instant refill, set for the human player only at match setup (BL-16, owner 2026-12-03)
+  a.mag -= 1 // the last round leaves the gun empty; the reload starts on the next fire press (BL-122 item 3)
   a.fireLock = fireInterval(gun)
   a.lastShotTick = state.tick
+  a.lastShotWeapon = gunId
   a.lastShotSuppressed = suppressed
   events.push({ type: 'shot', tick: state.tick, actorId: a.id, pos: origin, weapon: gunId, suppressed })
   if (gun.missile) launchMissile(state, a, origin, dir)
@@ -178,15 +199,28 @@ function shoot(state: SimState, a: Actor, gunId: string, actors: Actor[], map: M
     const targets = actors.filter((x) => state.tick >= x.protectedUntil)
     if (gun.pellets) firePellets(state, a, origin, pelletDirections(yaw, pitch, rad(gun.coneDeg! / 2), pelletDraws), targets, map, events)
     else {
-      const hit = traceShot(a, origin, dir, targets, map, 'sight')
+      const hit = traceShot(a, origin, dir, targets, map, 'sight', state.animals)
       if (hit) applyShotHit(state, a, gunId, hit, events)
     }
   }
 
   const recoil = RECOIL.guns[gunId]!
-  const kick = recoil.pattern[Math.min(a.burst, recoil.pattern.length - 1)]!
+  const [kickYaw, kickPitch] = recoilKick(patternKick(recoil.pattern, a.burst), recoil.wobbleDeg, [random(state), random(state)])
   a.burst += 1
-  const wobble = (): number => rad(recoil.wobbleDeg) * (2 * random(state) - 1)
-  a.recoil.yaw += rad(kick[0]) + wobble()
-  a.recoil.pitch += rad(kick[1]) + wobble()
+  a.recoil.yaw += kickYaw
+  a.recoil.pitch += kickPitch
+}
+
+/** The pattern's kick for shot number `burst`: the table entry, then `[0, 0.05 x s]` with `s` = first kick / 0.28 once a spray table has ended (BL-121); a one-entry pattern repeats. */
+export function patternKick(pattern: readonly [number, number][], burst: number): [number, number] {
+  if (burst < pattern.length) return pattern[burst]!
+  return pattern.length === 1 ? pattern[0]! : [0, (0.05 * pattern[0]![1]) / 0.28]
+}
+
+/**
+ * One shot's recoil in radians, `[yaw, pitch]`: the pattern kick in degrees plus `wobbleScale x wobbleDeg x (2 x draw - 1)` on each axis
+ * from the two draws `[0, 1)` (yaw first, then pitch). `wobbleScale` 0 reads the bare pattern (BL-121, C4).
+ */
+export function recoilKick(kick: readonly [number, number], wobbleDeg: number, draws: readonly [number, number], wobbleScale = 1): [number, number] {
+  return [rad(kick[0] + wobbleScale * wobbleDeg * (2 * draws[0] - 1)), rad(kick[1] + wobbleScale * wobbleDeg * (2 * draws[1] - 1))]
 }

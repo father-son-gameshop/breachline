@@ -1,6 +1,7 @@
 // Player and bot movement (BL-5 to BL-8, C3, C4): sprint, crouch, slide, jump and AABB collision.
 // The world is axis-aligned boxes only; no physics engine. Axes: +x east, +y up, -z north; yaw 0 faces -z.
 import type { Box, MapData } from '../map/map'
+import { boxGridOf, boxesNear } from './grid'
 import { type Actor, type ButtonName, type InputFrame, type Stance, buttonMask } from './state'
 import { BODY, DT, MOVE, ticks } from './tuning'
 
@@ -103,7 +104,14 @@ const clamp = (v: number, lo: number, hi: number): number => Math.min(hi, Math.m
 
 /** Advances one actor by one tick of the given input frame. `others` are the other actors (they block each other). */
 export function stepMovement(a: Actor, frame: InputFrame, others: Actor[], map: MapData): void {
-  const blockers: Box[] = [...map.boxes, ...others.filter((o) => o.alive && o.id !== a.id).map((o) => actorBox(o))]
+  // BL-135: only the boxes (and actors) within reach of the body's travel this tick can block it, so ask the grid for those instead of copying every box of the map.
+  const grid = boxGridOf(map)
+  const reach = HALF + 1 + DT * (Math.hypot(a.vel[0], a.vel[2]) + 10) // the body's half width, a metre of slack and the fastest travel of one tick (slide 8 m/s, sprint 6.5)
+  const nearActor = (o: Actor): boolean => Math.abs(o.pos[0] - a.pos[0]) <= reach + HALF && Math.abs(o.pos[2] - a.pos[2]) <= reach + HALF
+  const blockers: Box[] = [
+    ...(grid ? boxesNear(grid, map.boxes, a.pos[0] - reach, a.pos[2] - reach, a.pos[0] + reach, a.pos[2] + reach) : map.boxes),
+    ...others.filter((o) => o.alive && o.id !== a.id && (!grid || nearActor(o))).map((o) => actorBox(o)),
+  ]
   const pressed = frame.buttons & ~a.input.buttons
   const held = (n: ButtonName): boolean => (frame.buttons & buttonMask(n)) !== 0
   const edge = (n: ButtonName): boolean => (pressed & buttonMask(n)) !== 0

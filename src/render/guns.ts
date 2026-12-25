@@ -1,11 +1,11 @@
-// Gun models (BL-99, BL-100): 8 classes, each a rounded, detailed model of sweeps, lofts and slotted plates built in code (BL-13: nothing copied,
+// Gun models (BL-99, BL-100): 11 classes, each a rounded, detailed model of sweeps, lofts and slotted plates built in code (BL-13: nothing copied,
 // no file), after specs/reference/figures-prototype-r3/gun.js; the part lists are in gunparts.ts. Every vertex carries a colour token, a material
 // kind `mk` (BL-104) and the baked occlusion `bao` (BL-107).
 // Model frame: the rear end of the gun at z 0, the muzzle at z -length, y 0 on the barrel axis, x 0 on the centre line.
 // Drawing only: no gun number lives here. The third-person gun is one merged mesh per class and level of detail ('near', 'far', BL-103);
-// the first-person gun is finer and comes as three geometries: `gun`, `spare` (the top furniture) and `hands`.
+// the first-person gun is finer and comes as five to seven geometries (BL-155): `gun`, `spare` (the top furniture), `hands`, `support` and the movers.
 import type * as THREE from 'three'
-import { buildFirstPerson, buildThird, LENGTH } from './gunparts'
+import { buildFirstPerson, buildThird, type FirstPerson, LENGTH, sightBoxOf } from './gunparts'
 import { GUN_TOKENS, type GunClass, LENS, VIEW_TOKENS } from './tokens'
 
 export type { GunClass }
@@ -23,6 +23,14 @@ export const GUN_CLASS: Record<string, GunClass> = {
   hailstone: 'lmg',
   p10: 'pistol',
   petrel: 'launcher',
+  ak47: 'stamped',
+  glock18: 'pistol',
+  deagle: 'heavypistol',
+  awp: 'boltsniper',
+  aug: 'marksman',
+  p90: 'smg',
+  xm1014: 'shotgun',
+  m249: 'lmg',
 }
 
 export function gunClassOf(weapon: string | null): GunClass {
@@ -42,13 +50,10 @@ export function gunGeometry(cls: GunClass, level: GunLod = 'near'): G {
   return buildThird(cls, level)
 }
 
-export interface ViewGunGeometry {
-  gun: G
-  spare: G
-  hands: G
-}
+export type ViewGunGeometry = FirstPerson
+export { sightBoxOf }
 
-/** First-person geometries of a class (BL-100): `gun` (body), `spare` (sights, scope, rail, carry handle) and `hands`. Built once per class. */
+/** First-person geometries of a class (BL-100, BL-155): `gun` (body), `spare` (sights, scope, rail, carry handle), `hands` (the grip glove), `support` (the support glove) and the movers `mag`, `part`, `part2`. Built once per class. */
 export function viewGunGeometry(cls: GunClass): ViewGunGeometry {
   return buildFirstPerson(cls)
 }

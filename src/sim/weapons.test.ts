@@ -5,9 +5,9 @@ import { adsZoom, spread } from './selectors'
 import { type SimEvent, emptyFrame, equip } from './state'
 import { actorBox } from './movement'
 import { raycastBoxes } from './raycast'
-import { falloffDamage, zoneMultiplier } from './damage'
+import { applyShotHit, falloffDamage, zoneMultiplier } from './damage'
 import { step } from './step'
-import { aimLineAngles, firePellets, magSize, pelletDirections, recoilGate, zoomOf } from './weapons'
+import { aimLineAngles, firePellets, magSize, patternKick, pelletDirections, recoilGate, recoilKick, zoomOf } from './weapons'
 import { random } from './state'
 import type { Vec3 } from '../map/map'
 import { ADS_ZOOM, DT, GUNS, MOVE, RECOIL, SPREAD, SWITCH_TIME, fireInterval, ticks } from './tuning'
@@ -61,35 +61,18 @@ describe('fire rate, magazine and reload (BL-16)', () => {
     expect(s.state.player.mag).toBe(GUNS.kestrel!.mag)
     s.tick(5, { buttons: ['fire'] })
     expect(s.state.player.mag).toBe(GUNS.kestrel!.mag - 1)
-    s.tick(300, { buttons: ['fire'] })
-    expect(shotCount(s)).toBeGreaterThanOrEqual(GUNS.kestrel!.mag) // the player never runs dry (instant refill, below)
+    while (shotCount(s) < GUNS.kestrel!.mag) s.tick(1, { buttons: ['fire'] })
+    expect(s.state.player.mag).toBe(0) // the 30th shot empties it
+    s.tick(fireInterval(GUNS.kestrel!), { buttons: ['fire'] }) // the fire lock ends, and the held button reloads instead of shooting (BL-122)
+    expect(s.state.player.reloading).toBe(true)
+    expect(shotCount(s)).toBe(GUNS.kestrel!.mag)
   })
-  it("the human player's empty magazine refills in the same tick, to the effective size (45 with Extended mag on the Kestrel); a bot's does not; the rule follows the instantRefill flag: an actor with the flag set refills and one without does not, whatever its id", () => {
-    const x = sim(arena())
-    expect(x.state.player.instantRefill).toBe(true)
-    x.state.player.attachment = 'extmag'
-    x.state.player.mag = 1
-    x.tick(1, { buttons: ['fire'] })
-    expect(x.state.player.mag).toBe(45)
-
-    const f = sim(arena())
-    f.state.player.instantRefill = false // the human id without the flag does not refill
-    f.state.player.mag = 1
-    f.tick(1, { buttons: ['fire'] })
-    expect(f.state.player.mag).toBe(0)
-    const flagged = sim(arena())
-    const flaggedBot = addEnemy(flagged, 20)
-    equip(flaggedBot, 'kestrel', 'p10')
-    flaggedBot.instantRefill = true // a bot id with the flag does refill
-    flaggedBot.mag = 1
-    step(flagged.state, { [flaggedBot.id]: { ...emptyFrame(flaggedBot.id, flaggedBot.yaw), buttons: mask('fire') } }, flagged.map)
-    expect(flaggedBot.mag).toBe(GUNS.kestrel!.mag)
-
+  it('firing the last round does not refill the magazine for the human player or a bot: mag is 0, reloading is false in that tick and no reload event is emitted (BL-122 item 3)', () => {
     const s = sim(arena())
     s.state.player.mag = 1
     s.tick(1, { buttons: ['fire'] })
     expect(shotCount(s)).toBe(1)
-    expect(s.state.player.mag).toBe(GUNS.kestrel!.mag)
+    expect(s.state.player.mag).toBe(0)
     expect(s.state.player.reloading).toBe(false)
     expect(s.events.filter((e) => e.type === 'reload')).toEqual([])
 
@@ -99,13 +82,187 @@ describe('fire rate, magazine and reload (BL-16)', () => {
     bot.mag = 1
     step(b.state, { [bot.id]: { ...emptyFrame(bot.id, bot.yaw), buttons: mask('fire') } }, b.map)
     expect(bot.mag).toBe(0)
+    expect(bot.reloading).toBe(false)
+    expect(b.state.events.filter((e) => e.type === 'reload')).toEqual([])
   })
-  it('an empty magazine does not fire', () => {
+  it('an empty magazine does not fire; with reserve 0 the trigger does nothing at all (BL-16, BL-122)', () => {
     const s = sim(arena())
     s.state.player.mag = 0
+    s.state.player.reserve[0] = 0
     s.tick(30, { buttons: ['fire'] })
     expect(shotCount(s)).toBe(0)
     expect(s.state.player.mag).toBe(0)
+    expect(s.state.player.reloading).toBe(false)
+    expect(s.events.filter((e) => e.type === 'reload')).toEqual([])
+  })
+  it('a semi-auto gun whose trigger was pressed on an empty magazine with no reserve does not fire by itself after a resupply: it needs a new press (review A5)', () => {
+    const s = sim(arena())
+    equip(s.state.player, 'kestrel', 'p10')
+    s.tick(1, { buttons: ['weapon3'] })
+    s.tick(SWITCH_TIME * 60 + 2)
+    s.state.player.mag = 0
+    s.state.player.reserve[2] = 0
+    s.tick(10, { buttons: ['fire'] }) // pressed and held with nothing to shoot
+    s.state.player.reserve[2] = 12 // a crate
+    s.tick(120, { buttons: ['fire'] }) // reload and then the button is still held
+    expect(s.state.player.mag).toBe(12)
+    expect(shotCount(s)).toBe(0)
+    s.tick(1) // let go
+    s.tick(1, { buttons: ['fire'] }) // a new press
+    expect(shotCount(s)).toBe(1)
+  })
+  it('the fire button held or pressed on an empty magazine with reserve above 0 starts a reload that tick (not while sprinting, switching or in the fire lock); with reserve 0 it starts nothing (BL-122 item 3)', () => {
+    const start = (setup: (s: Sim) => void, buttons: ('fire' | 'weapon2')[] = ['fire']): Sim => {
+      const s = sim(arena())
+      s.state.player.mag = 0
+      setup(s)
+      s.tick(1, { buttons })
+      return s
+    }
+    const s = start(() => {})
+    expect(s.state.player.reloading).toBe(true)
+    expect(s.events.filter((e) => e.type === 'reload').map((e) => e.done)).toEqual([false])
+    expect(shotCount(s)).toBe(0)
+    expect(start((x) => (x.state.player.sprinting = true)).state.player.reloading).toBe(false)
+    expect(start((x) => (x.state.player.fireLock = 5)).state.player.reloading).toBe(false)
+    expect(start((x) => (x.state.player.reserve[0] = 0)).state.player.reloading).toBe(false)
+    const sw = sim(arena()) // a switch in progress: the new gun (slot 2, Hornet) is empty and fire is held right after the key
+    sw.state.player.mags[1] = 0
+    sw.tick(1, { buttons: ['weapon2'] })
+    sw.tick(5, { buttons: ['fire'] })
+    expect(sw.state.player.switchLock).toBeGreaterThan(0)
+    expect(sw.state.player.reloading).toBe(false)
+    const held = sim(arena()) // held fire from before the last round: the reload starts when the fire lock of that shot ends
+    held.state.player.mag = 1
+    held.tick(20, { buttons: ['fire'] })
+    expect(shotCount(held)).toBe(1)
+    expect(held.state.player.reloading).toBe(true)
+    expect(held.events.filter((e) => e.type === 'reload').map((e) => e.tick)).toEqual([1 + fireInterval(GUNS.kestrel!)])
+  })
+  it('R pressed during the 24-tick switch lock is ignored (a press edge that falls inside the lock starts no reload, and a held R gives no new edge); a press after the lock starts it (BL-122 item 2, C4)', () => {
+    const s = sim(arena())
+    s.tick(1, { buttons: ['weapon2'] })
+    s.state.player.mag = 5 // the gun now in hand has room for a reload
+    expect(s.state.player.switchLock).toBeGreaterThan(0)
+    s.tick(1, { buttons: ['reload'] })
+    expect(s.state.player.reloading, 'inside the lock').toBe(false)
+    expect(s.events.filter((e) => e.type === 'reload')).toEqual([])
+    s.tick(ticks(SWITCH_TIME), { buttons: ['reload'] }) // held through the lock: no new edge
+    expect(s.state.player.switchLock).toBe(0)
+    expect(s.state.player.reloading, 'held R is no new press').toBe(false)
+    s.tick(1, {})
+    s.tick(1, { buttons: ['reload'] })
+    expect(s.state.player.reloading, 'a fresh press after the lock').toBe(true)
+  })
+  it('reload tops the magazine up from the reserve: Kestrel mag 10 reserve 90, after 2.2 s (132 ticks, +-1) mag 30 reserve 70, one reload event done false at the start and one done true at the end', () => {
+    const s = sim(arena())
+    s.state.player.mag = 10
+    s.tick(1, { buttons: ['reload'] })
+    s.tick(131, {})
+    expect(s.state.player.reloading).toBe(true)
+    s.tick(2, {})
+    expect(s.state.player).toMatchObject({ mag: 30, reloading: false })
+    expect(s.state.player.reserve[0]).toBe(70)
+    expect(s.events.filter((e) => e.type === 'reload').map((e) => e.done)).toEqual([false, true])
+  })
+  it('reload keeps the leftover rounds: mag 29 of 30 reserve 90 gives mag 30 reserve 89', () => {
+    const s = sim(arena())
+    s.state.player.mag = 29
+    s.tick(1, { buttons: ['reload'] })
+    s.tick(140, {})
+    expect([s.state.player.mag, s.state.player.reserve[0]]).toEqual([30, 89])
+  })
+  it('reload with less reserve than missing rounds takes what is left: mag 5 reserve 10 gives mag 15 reserve 0', () => {
+    const s = sim(arena())
+    s.state.player.mag = 5
+    s.state.player.reserve[0] = 10
+    s.tick(1, { buttons: ['reload'] })
+    s.tick(140, {})
+    expect([s.state.player.mag, s.state.player.reserve[0]]).toEqual([15, 0])
+    expect(s.events.filter((e) => e.type === 'reload').map((e) => e.done)).toEqual([false, true])
+  })
+  it('an empty-magazine reload takes the same time as a reload from a part-full magazine', () => {
+    const times = [0, 17].map((mag) => {
+      const s = sim(arena())
+      s.state.player.mag = mag
+      s.tick(1, { buttons: ['reload'] })
+      s.tick(200, {})
+      const r = s.events.filter((e) => e.type === 'reload')
+      return r[1]!.tick - r[0]!.tick
+    })
+    expect(times).toEqual([ticks(GUNS.kestrel!.reload), ticks(GUNS.kestrel!.reload)])
+  })
+  it('R with reserve 0 or a full magazine does nothing: reloading stays false and no event is emitted', () => {
+    const noReserve = sim(arena())
+    noReserve.state.player.mag = 10
+    noReserve.state.player.reserve[0] = 0
+    noReserve.tick(5, { buttons: ['reload'] })
+    expect(noReserve.state.player.reloading).toBe(false)
+    expect(noReserve.events.filter((e) => e.type === 'reload')).toEqual([])
+    const full = sim(arena())
+    full.tick(5, { buttons: ['reload'] })
+    expect(full.state.player.reloading).toBe(false)
+    expect(full.events.filter((e) => e.type === 'reload')).toEqual([])
+  })
+  it('the Extended mag raises the magazine to 45 on the Kestrel and leaves the reserve at 90 (BL-122, C11)', () => {
+    const s = sim(arena())
+    equip(s.state.player, 'kestrel', 'p10')
+    s.state.player.attachment = 'extmag'
+    equip(s.state.player, 'kestrel', 'p10')
+    expect([s.state.player.mag, s.state.player.reserve[0]]).toEqual([45, 90])
+    s.state.player.mag = 5
+    s.tick(1, { buttons: ['reload'] })
+    s.tick(140, {})
+    expect([s.state.player.mag, s.state.player.reserve[0]]).toEqual([45, 50]) // 40 rounds taken, the reserve is not enlarged
+  })
+  it('the reserve of the slot in hand is used and kept per slot across switches: after a trip to slot 2 and back each slot has its own reserve', () => {
+    const s = sim(arena())
+    s.state.player.mag = 10
+    s.tick(1, { buttons: ['reload'] })
+    s.tick(140, {}) // slot 1: 90 - 20
+    s.tick(1, { buttons: ['weapon3'] })
+    s.state.player.mag = 2
+    s.tick(30, {})
+    s.tick(1, { buttons: ['reload'] })
+    s.tick(100, {}) // slot 3: the P-10 takes 10 of its 36
+    s.tick(1, { buttons: ['weapon1'] })
+    expect(s.state.player.slot).toBe(0)
+    expect(s.state.player.reserve).toEqual([70, GUNS.hornet!.reserve, 26])
+    expect(s.state.player.mag).toBe(30)
+  })
+  it('a Breaker-12 reload takes one shell from the reserve every 30 ticks and stops at reserve 0: mag 0 reserve 24 after 90 ticks is mag 3 reserve 21; mag 0 reserve 1 ends after one shell with a done event', () => {
+    const s = sim(arena())
+    equip(s.state.player, 'breaker12', 'p10')
+    s.state.player.mag = 0
+    s.tick(1, { buttons: ['reload'] })
+    s.tick(90, {}) // 90 ticks after the start tick: shells land at 30, 60 and 90 ticks after it
+    expect([s.state.player.mag, s.state.player.reserve[0], s.state.player.reloading]).toEqual([3, 21, true])
+    const one = sim(arena())
+    equip(one.state.player, 'breaker12', 'p10')
+    one.state.player.mag = 0
+    one.state.player.reserve[0] = 1
+    one.tick(1, { buttons: ['reload'] })
+    one.tick(60, {})
+    expect([one.state.player.mag, one.state.player.reserve[0], one.state.player.reloading]).toEqual([1, 0, false])
+    expect(one.events.filter((e) => e.type === 'reload').map((e) => e.done)).toEqual([false, true])
+  })
+  it('a weapon switch during a reload leaves the magazine and the reserve unchanged since the last landing (a per-shell gun keeps the shells that landed) and ends the reload (BL-122 item 5)', () => {
+    const s = sim(arena())
+    s.state.player.mag = 10
+    s.tick(1, { buttons: ['reload'] })
+    s.tick(60, {})
+    s.tick(1, { buttons: ['weapon3'] })
+    s.tick(200, {})
+    expect(s.state.player.mags[0]).toBe(10)
+    expect(s.state.player.reserve[0]).toBe(90)
+    const b = sim(arena())
+    equip(b.state.player, 'breaker12', 'p10')
+    b.state.player.mag = 0
+    b.tick(1, { buttons: ['reload'] })
+    b.tick(70, {}) // two shells landed (at ticks 30 and 60)
+    b.tick(1, { buttons: ['weapon3'] })
+    b.tick(100, {})
+    expect([b.state.player.mags[0], b.state.player.reserve[0], b.state.player.reloading]).toEqual([2, 22, false])
   })
   it('Kestrel reload takes 2.2 s (132 ticks), emits reload start and done, and refills the magazine', () => {
     const s = sim(arena())
@@ -267,15 +424,72 @@ describe('recoil (BL-22)', () => {
     expect(burst(7, 10)).toEqual(burst(7, 10))
     expect(burst(7, 10)).not.toEqual(burst(8, 10))
   })
-  it('Kestrel first-shot recoil pitch is at most 0.3 degrees and the 10-shot pattern (yaw and pitch) is 0.7 x the old pattern', () => {
-    const old = [[0, 0.4], [0.05, 0.4], [-0.05, 0.38], [0.1, 0.36], [0.15, 0.34], [0.1, 0.32], [-0.1, 0.3], [-0.2, 0.3], [-0.15, 0.28], [0.1, 0.28]]
+  it('Kestrel first-shot recoil pitch is at most 0.3 degrees and the pattern is the 30-entry spray table of BL-121 (replaces the 10-entry 0.7 x old pattern of BL-80)', () => {
     const now = RECOIL.guns.kestrel!.pattern
     expect(now[0]![1]).toBeLessThanOrEqual(0.3)
-    expect(now).toHaveLength(10)
-    now.forEach(([yaw, pitch], i) => {
-      expect(yaw).toBeCloseTo(old[i]![0]! * 0.7, 9)
-      expect(pitch).toBeCloseTo(old[i]![1]! * 0.7, 9)
-    })
+    expect(now).toHaveLength(30)
+  })
+  it('the pattern index resets after 0.3 s without a shot and not before: a shot 17 ticks after the last uses the next entry, a shot 19 ticks after uses entry 0 (BL-121)', () => {
+    for (const [gap, burst] of [[17, 2], [19, 1]] as const) {
+      const s = sim(arena())
+      s.tick(1, { buttons: ['fire'] })
+      s.tick(gap - 1, {})
+      s.tick(1, { buttons: ['fire'] })
+      expect(s.state.player.burst, `${gap} ticks`).toBe(burst)
+    }
+  })
+  it('recoilKick adds the wobble to the pattern kick, yaw draw first; wobbleScale 0 gives the bare pattern in radians (BL-121)', () => {
+    expect(recoilKick([0.3, 0.4], 0.05, [0.5, 0.5], 0)).toEqual([rad(0.3), rad(0.4)])
+    const [yaw, pitch] = recoilKick([0.3, 0.4], 0.05, [1, 0])
+    expect(yaw).toBeCloseTo(rad(0.3 + 0.05), 12)
+    expect(pitch).toBeCloseTo(rad(0.4 - 0.05), 12)
+    expect(recoilKick([0.3, 0.4], 0.05, [0.5, 0.5])).toEqual([rad(0.3), rad(0.4)]) // draw 0.5 is no wobble, scale defaults to 1
+  })
+  it('30 AK-47 shots in a row with wobbleScale 0 add up to a pitch of 9.95 degrees (within 5 percent; 11.06 before BL-176), and 30 real shots from the same seed and inputs give the same recoil path (BL-121)', () => {
+    const draw = lcg(5)
+    let pitch = 0
+    for (const kick of RECOIL.guns.ak47!.pattern) pitch += recoilKick(kick, RECOIL.guns.ak47!.wobbleDeg, [draw(), draw()], 0)[1]
+    expect(Math.abs(pitch - rad(9.95)) / rad(9.95)).toBeLessThanOrEqual(0.05)
+    const held = (seed: number): { yaw: number; pitch: number } => {
+      const s = sim(arena(), seed)
+      equip(s.state.player, 'ak47', 'p10')
+      while (shotCount(s) < 30) s.tick(1, { buttons: ['fire'] })
+      return { ...s.state.player.recoil }
+    }
+    expect(held(3)).toEqual(held(3))
+  })
+  it('30 held AK-47 shots through shoot() keep the full climb of 9.95 degrees within 5 percent (the recoil gate does not reset inside a burst)', () => {
+    const s = sim(arena(), 3)
+    equip(s.state.player, 'ak47', 'p10')
+    while (shotCount(s) < 30) s.tick(1, { buttons: ['fire'] })
+    const climb = s.state.player.recoil.pitch
+    expect(Math.abs(climb - rad(9.95)) / rad(9.95)).toBeLessThanOrEqual(0.05)
+    expect(s.state.player.burst).toBe(30)
+  })
+  it('a burst longer than the pattern ends with the kick [yaw 0, pitch 0.05 x s]: an Extended-mag Kestrel 31st shot kicks [0, 0.05], not like its 30th; 100 held Hailstone shots drift no more than the wobble past the table (BL-121)', () => {
+    const k = sim(arena(), 2)
+    k.state.player.attachment = 'extmag'
+    equip(k.state.player, 'kestrel', 'p10')
+    k.state.player.mag = magSize(k.state.player)
+    const recoils: { yaw: number; pitch: number }[] = []
+    while (recoils.length < 31) {
+      const before = shotCount(k)
+      k.tick(1, { buttons: ['fire'] })
+      if (shotCount(k) > before) recoils.push({ ...k.state.player.recoil })
+    }
+    const wobble = rad(RECOIL.guns.kestrel!.wobbleDeg)
+    expect(Math.abs(recoils[30]!.yaw - recoils[29]!.yaw)).toBeLessThanOrEqual(wobble + 1e-12)
+    expect(Math.abs(recoils[30]!.pitch - recoils[29]!.pitch - rad(0.05))).toBeLessThanOrEqual(wobble + 1e-12)
+
+    const h = sim(arena(), 2)
+    equip(h.state.player, 'hailstone', 'p10')
+    const yaws: number[] = []
+    while (yaws.length < 100) {
+      const before = shotCount(h)
+      h.tick(1, { buttons: ['fire'] })
+      if (shotCount(h) > before) yaws.push(h.state.player.recoil.yaw)
+    }
+    expect(Math.abs(yaws[99]! - yaws[29]!)).toBeLessThan(rad(1)) // the old repeat-the-last-entry rule drifted about 37 degrees
   })
   it('recoil offset recovers toward 0 at the tuning rate when not firing; player.recoil shows it', () => {
     const s = sim(arena())
@@ -368,7 +582,7 @@ describe('spread (BL-23)', () => {
     expect(worst(0)).toBeGreaterThan(2.0) // it does use the spread
     expect(worst(1)).toBeLessThanOrEqual(0.072 + 1e-9)
   })
-  it('Breaker-12 pellets lie within 2.4 + 3 degrees of the crosshair hip and 0.072 + 3 degrees ADS', () => {
+  it('Breaker-12 pellets lie within 2.4 + 2.5 degrees of the crosshair hip and 0.072 + 2.5 degrees ADS (cone 5, BL-176)', () => {
     const worst = (adsT: number): number => {
       const a = sim(arena()).state.player
       equip(a, 'breaker12', 'p10')
@@ -384,9 +598,9 @@ describe('spread (BL-23)', () => {
       }
       return (max * 180) / Math.PI
     }
-    expect(worst(0)).toBeLessThanOrEqual(5.4 + 1e-9)
+    expect(worst(0)).toBeLessThanOrEqual(4.9 + 1e-9)
     expect(worst(0)).toBeGreaterThan(4.5)
-    expect(worst(1)).toBeLessThanOrEqual(3.072 + 1e-9)
+    expect(worst(1)).toBeLessThanOrEqual(2.572 + 1e-9)
   })
   it('airborne spread is 3.0 x grounded spread', () => {
     const s = sim(arena())
@@ -502,7 +716,7 @@ describe('weapon switch (BL-24)', () => {
         expect([p.slot, p.mag], `${from}->${to}->${from}`).toEqual([from, 7])
       }
   })
-  it('instant refill fires for the gun in hand in every slot when its magazine runs empty (BL-90)', () => {
+  it('firing the last round leaves the gun in hand empty in every slot, and the next fire press reloads from that slot\'s reserve (BL-90, BL-122)', () => {
     for (const slot of [0, 1, 2] as const) {
       const s = sim(arena())
       const p = s.state.player
@@ -511,8 +725,12 @@ describe('weapon switch (BL-24)', () => {
       p.mag = 1
       s.tick(1, { buttons: ['fire'] })
       expect(p.slot).toBe(slot)
-      expect(p.mag, `slot ${slot + 1}`).toBe(GUNS[p.weapon!]!.mag)
+      expect(p.mag, `slot ${slot + 1}`).toBe(0)
       expect(p.reloading).toBe(false)
+      s.tick(20, { buttons: ['fire'] })
+      expect(p.reloading, `slot ${slot + 1} reload`).toBe(true)
+      s.tick(ticks(GUNS[p.weapon!]!.reload) + 1, {})
+      expect([p.mag, p.reserve[slot]], `slot ${slot + 1} topped up`).toEqual([GUNS[p.weapon!]!.mag, GUNS[p.weapon!]!.reserve - GUNS[p.weapon!]!.mag])
     }
   })
   it('player.weapon changes at the key press and fire is locked for 24 ticks', () => {
@@ -636,16 +854,15 @@ describe('glass (BL-86)', () => {
     expect(hits[0]!.targetId).toBeUndefined()
     expect(wall.enemy.hp).toBe(100)
   })
-  it.todo('a grenade bounces off a glass box (BL-86, M4 grenade)')
   it('ray modes: the solid ray stops at a glass box, the sight ray passes it', () => {
-    // Grenades are not in the sim yet (M5): a grenade travels the solid ray, which stops at the glass; a bullet's sight ray does not.
+    // A missile travels the solid ray, which stops at the glass; a bullet and, since 2026-12-24, a frag grenade travel the sight ray, which does not.
     const boxes = [window]
     expect(raycastBoxes([50, 1.5, 50], [0, 0, -1], boxes, Infinity, 'solid')).toEqual({ index: 0, t: 9 })
     expect(raycastBoxes([50, 1.5, 50], [0, 0, -1], boxes, Infinity, 'sight')).toBeNull()
   })
 })
 
-describe('Hailstone: one-hit machine gun (BL-89)', () => {
+describe('Hailstone: machine gun (BL-89, BL-176)', () => {
   /** One shot at `distance` m, ADS fully raised, aimed `aimY` m above the target's feet. */
   const oneShot = (distance: number, aimY: number) => {
     const d = duel(distance, 'hailstone')
@@ -656,22 +873,32 @@ describe('Hailstone: one-hit machine gun (BL-89)', () => {
     return { d, hit, kill }
   }
 
-  it('Hailstone: one body hit at 5 m kills a 100 HP target in the same tick; so do one head hit and one limb hit (102); one hit at the far range (80 m) kills', () => {
-    for (const [aimY, zone, damage] of [[1.2, 'body', 120], [1.7, 'head', 180], [0.5, 'limb', 102]] as const) {
+  it('Hailstone: one head hit (332) kills in the same tick; one body hit (83) leaves 17 HP and two kill (166); a limb hit (62.25) leaves 37.75 HP (BL-20); the same at 5 m and at the far range (80 m)', () => {
+    for (const [aimY, zone, damage] of [[1.2, 'body', 83], [1.7, 'head', 332], [0.5, 'limb', 62.25]] as const) {
       for (const distance of [5, 80]) {
         const { d, hit, kill } = oneShot(distance, aimY)
         const label = `${zone} at ${distance} m`
         expect(hit, label).toMatchObject({ zone, damage })
-        expect(kill, label).toBeDefined()
-        expect(kill!.tick, label).toBe(hit!.tick)
-        expect(d.enemy.alive, label).toBe(false)
+        if (zone === 'head') {
+          expect(kill, label).toBeDefined()
+          expect(kill!.tick, label).toBe(hit!.tick)
+          expect(d.enemy.alive, label).toBe(false)
+          continue
+        }
+        expect(kill, label).toBeUndefined()
+        expect(d.enemy.hp, label).toBe(zone === 'body' ? 17 : 37.75)
       }
     }
-    expect(falloffDamage('hailstone', 0)).toBe(120)
-    expect(falloffDamage('hailstone', 60)).toBe(120)
-    expect(falloffDamage('hailstone', 200)).toBe(120)
+    for (const distance of [5, 80]) {
+      const two = duel(distance, 'hailstone')
+      fireShots(two, 2)
+      expect(two.enemy.alive, `two body hits at ${distance} m`).toBe(false)
+    }
+    expect(falloffDamage('hailstone', 0)).toBe(83)
+    expect(falloffDamage('hailstone', 60)).toBe(83)
+    expect(falloffDamage('hailstone', 200)).toBe(83)
   })
-  it('holding fire with the Hailstone fires every 4 ticks (900 RPM), mag 100, ADS 0.25 s; the human player\'s emptied magazine refills at once with no reload time', () => {
+  it('holding fire with the Hailstone fires every 4 ticks (900 RPM), mag 100, ADS 0.25 s; the 100th round leaves the magazine empty and the next fire press reloads from the reserve of 200 (BL-122)', () => {
     const s = sim(arena())
     equip(s.state.player, 'hailstone', 'p10')
     expect(s.state.player.mag).toBe(100)
@@ -681,15 +908,20 @@ describe('Hailstone: one-hit machine gun (BL-89)', () => {
     for (let i = 1; i < t.length; i++) expect(t[i]! - t[i - 1]!).toBe(4)
     expect(ticks(GUNS.hailstone!.ads)).toBe(15)
 
-    // The 100th round: the magazine is full again in the same tick, and the next shot follows 4 ticks later.
+    // The 100th round: the magazine stays empty; the held fire button starts the 3.0 s reload when the 4-tick lock ends and the next shot follows its end.
     const x = sim(arena())
     equip(x.state.player, 'hailstone', 'p10')
     x.state.player.mag = 1
     x.tick(1, { buttons: ['fire'] })
-    expect(x.state.player.mag).toBe(100)
+    expect(x.state.player.mag).toBe(0)
     expect(x.state.player.reloading).toBe(false)
     x.tick(8, { buttons: ['fire'] })
-    expect(shotCount(x)).toBe(3)
+    expect(shotCount(x)).toBe(1)
+    expect(x.state.player.reloading).toBe(true)
+    x.tick(ticks(GUNS.hailstone!.reload), { buttons: ['fire'] })
+    expect(x.state.player.reserve[0]).toBe(100) // 100 rounds taken from the 200
+    expect(x.state.player.mag).toBe(100 - (shotCount(x) - 1)) // and the held fire button shoots as soon as the reload is over
+    expect(shotCount(x)).toBeGreaterThanOrEqual(2)
 
     // Extended mag 150; the R key on a part-full magazine still takes the 3.0 s reload.
     const e = sim(arena())
@@ -700,6 +932,45 @@ describe('Hailstone: one-hit machine gun (BL-89)', () => {
     e.tick(1, { buttons: ['reload'] })
     e.tick(ticks(GUNS.hailstone!.reload) + 2, {})
     expect(e.state.player.mag).toBe(150)
+  })
+})
+
+describe('AK-47: a stamped rifle (BL-118)', () => {
+  /** The kill-time setup of BL-81: ADS fully raised before the first shot, aim line at `aimY` m above the target's feet, 5 m away. */
+  const killRun = (aimY: number, n: number) => {
+    const d = duel(5, 'ak47')
+    d.hold.pitch = pitchAt(5, aimY)
+    fireShots(d, n)
+    return { d, hits: d.s.events.filter((e) => e.type === 'hit'), kill: d.s.events.find((e) => e.type === 'kill') }
+  }
+
+  it('AK-47: 2 body hits at 5 m kill (50 x 2 = 100 in 6 ticks, +-1), 1 does not (50); 2 head hits kill (75 x 2 = 150), 1 does not; 6 ticks between shots; mag 50, reserve 150, reload 2.5 s, ADS 0.28 s (mag and reserve 30 and 90 before BL-176)', () => {
+    const two = killRun(1.2, 2)
+    expect(two.hits.map((h) => [h.zone, h.damage])).toEqual([['body', 50], ['body', 50]])
+    expect(Math.abs(two.kill!.tick - two.hits[0]!.tick - 6)).toBeLessThanOrEqual(1)
+    expect(two.d.enemy.alive).toBe(false)
+    const one = killRun(1.2, 1)
+    expect(one.d.enemy.alive).toBe(true)
+    expect(one.d.enemy.hp).toBe(50) // 100 - 50
+    const oneHead = killRun(1.7, 1) // BL-20: head x4, so one head hit (200) kills
+    expect(oneHead.hits.map((h) => [h.zone, h.damage])).toEqual([['head', 200]])
+    expect(oneHead.d.enemy.alive).toBe(false)
+    expect(fireInterval(GUNS.ak47!)).toBe(6)
+    expect(GUNS.ak47).toMatchObject({ mag: 50, reserve: 150, reload: 2.5, ads: 0.28 })
+    expect(ticks(GUNS.ak47!.reload)).toBe(150)
+  })
+  it('damage falloff of the AK-47 is 50 at 25 m and nearer, 38 at 50 m and beyond, linear between (BL-176)', () => {
+    expect(falloffDamage('ak47', 0)).toBe(50)
+    expect(falloffDamage('ak47', 25)).toBe(50)
+    expect(falloffDamage('ak47', 37.5)).toBeCloseTo(44, 9)
+    expect(falloffDamage('ak47', 50)).toBe(38)
+    expect(falloffDamage('ak47', 90)).toBe(38)
+  })
+  it('Extended mag gives the AK-47 75 (50 x 1.5, BL-176)', () => {
+    const x = sim(arena())
+    equip(x.state.player, 'ak47', 'p10')
+    x.state.player.attachment = 'extmag'
+    expect(magSize(x.state.player)).toBe(75)
   })
 })
 
@@ -722,39 +993,37 @@ describe('new guns: Harrier, Gannet, Wren (BL-81)', () => {
     const two = killRun('harrier', 1.2, 2)
     expect(two.d.enemy.alive).toBe(true)
     expect(two.d.enemy.hp).toBe(4) // 100 - 96
-    const head = killRun('harrier', 1.7, 2)
-    expect(head.hits.map((h) => [h.zone, h.damage])).toEqual([['head', 72], ['head', 72]])
+    const head = killRun('harrier', 1.7, 1) // BL-20: one head hit (192) kills
+    expect(head.hits.map((h) => [h.zone, h.damage])).toEqual([['head', 192]])
     expect(head.d.enemy.alive).toBe(false)
-    const ticksBetween = head.hits[1]!.tick - head.hits[0]!.tick
-    expect(ticksBetween).toBe(12)
     expect(fireInterval(GUNS.harrier!)).toBe(12)
     expect(GUNS.harrier).toMatchObject({ mag: 15, reload: 2.4, ads: 0.3 })
     expect(ticks(GUNS.harrier!.reload)).toBe(144)
     expect(ticks(GUNS.harrier!.ads)).toBe(18)
   })
-  it('Gannet: 4 body hits at 5 m (aim y 1.2 m, ADS fully raised on the first shot) kill (28 x 4 = 112) in 21 ticks (+-1), 3 do not (84); mag 60, reload 4.2 s, ADS 0.35 s', () => {
-    const four = killRun('gannet', 1.2, 4)
-    expect(four.hits.map((h) => h.damage)).toEqual([28, 28, 28, 28])
-    expect(Math.abs(four.kill!.tick - four.hits[0]!.tick - 21)).toBeLessThanOrEqual(1)
+  it('Gannet: 3 body hits at 5 m (aim y 1.2 m, ADS fully raised on the first shot) kill (34 x 3 = 102) in 14 ticks (+-1), 2 do not (68); mag 60, reload 4.2 s, ADS 0.35 s (BL-176: it was 4 hits, 28 x 4, 21 ticks)', () => {
     const three = killRun('gannet', 1.2, 3)
-    expect(three.d.enemy.alive).toBe(true)
-    expect(three.d.enemy.hp).toBe(16) // 100 - 84
+    expect(three.hits.map((h) => h.damage)).toEqual([34, 34, 34])
+    expect(Math.abs(three.kill!.tick - three.hits[0]!.tick - 14)).toBeLessThanOrEqual(1)
+    const two = killRun('gannet', 1.2, 2)
+    expect(two.d.enemy.alive).toBe(true)
+    expect(two.d.enemy.hp).toBe(32) // 100 - 68
     expect(GUNS.gannet).toMatchObject({ mag: 60, reload: 4.2, ads: 0.35 })
     expect(ticks(GUNS.gannet!.reload)).toBe(252)
   })
-  it('Wren: 4 body hits at 5 m (aim y 1.2 m, ADS fully raised on the first shot) kill (26 x 4 = 104) in 18 ticks (+-1), 3 do not (78); mag 20, reload 1.6 s, ADS 0.12 s', () => {
+  it('Wren: 4 body hits at 5 m (aim y 1.2 m, ADS fully raised on the first shot) kill (30 x 4 = 120) in 18 ticks (+-1), 3 do not (90); mag 20, reload 1.6 s, ADS 0.12 s (BL-176: the damage was 26)', () => {
     const four = killRun('wren', 1.2, 4)
-    expect(four.hits.map((h) => h.damage)).toEqual([26, 26, 26, 26])
+    expect(four.hits.map((h) => h.damage)).toEqual([30, 30, 30, 30])
     expect(Math.abs(four.kill!.tick - four.hits[0]!.tick - 18)).toBeLessThanOrEqual(1)
     const three = killRun('wren', 1.2, 3)
     expect(three.d.enemy.alive).toBe(true)
-    expect(three.d.enemy.hp).toBe(22) // 100 - 78
+    expect(three.d.enemy.hp).toBe(10) // 100 - 90
     expect(GUNS.wren).toMatchObject({ mag: 20, reload: 1.6, ads: 0.12 })
     expect(ticks(GUNS.wren!.reload)).toBe(96)
     expect(ticks(GUNS.wren!.ads)).toBe(7)
   })
-  it('damage falloff of Harrier, Gannet and Wren is 48/40, 28/21 and 26/16 at the near and far ranges and flat beyond', () => {
-    for (const [gun, near, far, rNear, rFar] of [['harrier', 48, 40, 30, 60], ['gannet', 28, 21, 20, 40], ['wren', 26, 16, 15, 30]] as const) {
+  it('damage falloff of Harrier, Gannet and Wren is 48/40, 34/26 and 30/18 at the near and far ranges and flat beyond (BL-176)', () => {
+    for (const [gun, near, far, rNear, rFar] of [['harrier', 48, 40, 30, 60], ['gannet', 34, 26, 20, 40], ['wren', 30, 18, 15, 30]] as const) {
       expect(falloffDamage(gun, 0), gun).toBe(near)
       expect(falloffDamage(gun, rNear), gun).toBe(near)
       expect(falloffDamage(gun, (rNear + rFar) / 2), gun).toBeCloseTo((near + far) / 2, 9)
@@ -792,7 +1061,7 @@ describe('new guns: Harrier, Gannet, Wren (BL-81)', () => {
     p.weapon = 'kestrel'
     expect(magSize(p)).toBe(45)
   })
-  it('Extended mag applies to slot 1 only: a slot-2 gun keeps its base size, also across a real switch and after instant refill (BL-90)', () => {
+  it('Extended mag applies to slot 1 only: a slot-2 gun keeps its base size, also across a real switch and after a reload (BL-90, BL-122)', () => {
     const s = sim(arena())
     const p = s.state.player
     p.attachment = 'extmag'
@@ -802,7 +1071,10 @@ describe('new guns: Harrier, Gannet, Wren (BL-81)', () => {
     s.tick(30, {})
     expect([p.weapon, magSize(p)]).toEqual(['hornet', GUNS.hornet!.mag])
     p.mag = 1
-    s.tick(1, { buttons: ['fire'] }) // instant refill gives the base size
+    s.tick(1, { buttons: ['fire'] }) // the last round leaves the gun empty; the next fire press reloads to the base size
+    expect(p.mag).toBe(0)
+    s.tick(20, { buttons: ['fire'] })
+    s.tick(ticks(GUNS.hornet!.reload) + 1, {})
     expect(p.mag).toBe(GUNS.hornet!.mag)
     s.tick(1, { buttons: ['weapon1'] })
     s.tick(30, {})
@@ -1000,16 +1272,16 @@ describe('Petrel missile launcher (BL-83)', () => {
       expect(e[0]!.tick, `yaw ${dir}`).toBeLessThan(L + 300)
     }
   })
-  it('Petrel fire interval is 200 ticks even after the instant refill; mag 2, reload 3.0 s (the R key on a part-full magazine still takes 3.0 s, BL-16)', () => {
+  it('Petrel fire interval is 200 ticks; the second missile empties the magazine and the held fire button reloads it (3.0 s, 4 reserve) before the third; mag 2, reload 3.0 s (the R key on a part-full magazine takes 3.0 s, BL-16, BL-122)', () => {
     expect(fireInterval(GUNS.petrel!)).toBe(200)
     expect(GUNS.petrel).toMatchObject({ mag: 2, reload: 3.0 })
     const s = launcher()
-    expect(s.state.player.instantRefill).toBe(true)
     s.tick(650, { buttons: ['ads', 'fire'] })
     const t = shotTicks(s)
-    expect(t).toHaveLength(4)
-    for (let i = 1; i < t.length; i++) expect(t[i]! - t[i - 1]!).toBe(200)
-    expect(s.state.player.mag).toBeGreaterThan(0) // the magazine refilled the moment the second missile left
+    expect(t).toHaveLength(3)
+    expect(t[1]! - t[0]!).toBe(200)
+    expect(t[2]! - t[1]!).toBe(200 + ticks(GUNS.petrel!.reload)) // the 200-tick lock ends, then the reload runs
+    expect(s.state.player.reserve[0]).toBe(GUNS.petrel!.reserve - 2)
     const r = launcher()
     r.state.player.mag = 1
     r.tick(1, { buttons: ['reload'] })
@@ -1021,7 +1293,7 @@ describe('Petrel missile launcher (BL-83)', () => {
   it('the recoil recovery gate does not scale with the Petrel 200-tick interval: it is capped at the longest other gun interval, so the second missile is not aimed 2 degrees high', () => {
     const others = Object.entries(GUNS).filter(([, g]) => !g.missile).map(([, g]) => fireInterval(g))
     expect(recoilGate(GUNS.petrel!)).toBe(Math.max(...others))
-    expect(recoilGate(GUNS.petrel!)).toBe(80)
+    expect(recoilGate(GUNS.petrel!)).toBe(88) // the AWP's 88 ticks (BL-126) is the longest gun interval; it was the Longwatch's 80
     expect(recoilGate(GUNS.kestrel!)).toBe(5)
     const s = launcher()
     const L = launch(s)
@@ -1050,15 +1322,15 @@ describe('Breaker-12 pellets and per-shell reload (BL-53)', () => {
   }
   const shotHits = (ev: SimEvent[], targetId: number): SimEvent[] => ev.filter((e) => e.type === 'hit' && e.targetId === targetId)
 
-  it('at 6 m with 6, 7 and 8 body pellets the shot kills; with 5 body pellets it does not', () => {
-    const onBody = toward(EYE, [50, 1.2, 44])
-    const aside = toward(EYE, [51.3, 1.2, 44]) // 1 m beside the target's box
-    for (const [n, dead] of [[8, true], [7, true], [6, true], [5, false]] as const) {
+  it('at 8 m with 5, 6, 7 and 8 body pellets the shot kills an unarmoured actor (21 x 5 = 105); with 4 body pellets it does not (BL-176; 6 m and 6 pellets of 18 before)', () => {
+    const onBody = toward(EYE, [50, 1.2, 42])
+    const aside = toward(EYE, [51.3, 1.2, 42]) // 1 m beside the target's box
+    for (const [n, dead] of [[8, true], [7, true], [6, true], [5, true], [4, false]] as const) {
       const s = breaker()
-      const enemy = addEnemy(s, 6)
+      const enemy = addEnemy(s, 8)
       const ev: SimEvent[] = []
       firePellets(s.state, s.state.player, EYE, Array.from({ length: 8 }, (_, i) => (i < n ? onBody : aside)), [enemy], s.map, ev)
-      expect(shotHits(ev, enemy.id).length, `${n} pellets`).toBe(Math.min(n, 6)) // the sixth kills; later body pellets pass the dead actor
+      expect(shotHits(ev, enemy.id).length, `${n} pellets`).toBe(Math.min(n, 5)) // the fifth kills; later body pellets pass the dead actor
       expect(enemy.alive, `${n} pellets`).toBe(!dead)
     }
   })
@@ -1078,6 +1350,19 @@ describe('Breaker-12 pellets and per-shell reload (BL-53)', () => {
       const enemy = addEnemy(s, 6)
       s.state.player.adsT = 1
       s.tick(1, { buttons: ['ads', 'fire'], pitch: pitchAt(6, 1.2) })
+      if (!enemy.alive) kills++
+    }
+    expect(kills).toBeGreaterThanOrEqual(900)
+  })
+  it('aimed at y 1.2 m of a standing target at 8 m with armour 100 and a helmet, in ADS, at least 900 of 1,000 seeded shots kill with ONE shot (BL-176, the one-shot line of the Breaker-12 band; measured 0.99)', () => {
+    let kills = 0
+    for (let seed = 1; seed <= 1000; seed++) {
+      const s = breaker([], seed)
+      const enemy = addEnemy(s, 8)
+      enemy.armour = 100
+      enemy.helmet = true
+      s.state.player.adsT = 1
+      s.tick(1, { buttons: ['ads', 'fire'], pitch: pitchAt(8, 1.2) })
       if (!enemy.alive) kills++
     }
     expect(kills).toBeGreaterThanOrEqual(900)
@@ -1129,7 +1414,7 @@ describe('Breaker-12 pellets and per-shell reload (BL-53)', () => {
     expect(p.recoil.yaw).toBeCloseTo(wobble * (2 * d[18]! - 1), 9)
     expect(p.recoil.pitch).toBeCloseTo(rad(2) + wobble * (2 * d[19]! - 1), 9)
   })
-  it('Breaker-12 damage per pellet falls from 18 at 6 m to 8 at 12 m', () => {
+  it('Breaker-12 damage per pellet falls from 21 at 8 m to 8 at 14 m (BL-176)', () => {
     const damageAt = (t: number): number => {
       const s = breaker()
       const enemy = addEnemy(s, t + 0.3) // the front face is `t` m from the muzzle
@@ -1137,10 +1422,10 @@ describe('Breaker-12 pellets and per-shell reload (BL-53)', () => {
       firePellets(s.state, s.state.player, [50, 1.2, 50], [[0, 0, -1]], [enemy], s.map, ev)
       return shotHits(ev, enemy.id)[0]!.damage!
     }
-    expect(damageAt(3)).toBeCloseTo(18, 9)
-    expect(damageAt(6)).toBeCloseTo(18, 9)
-    expect(damageAt(9)).toBeCloseTo(13, 9)
-    expect(damageAt(12)).toBeCloseTo(8, 9)
+    expect(damageAt(3)).toBeCloseTo(21, 9)
+    expect(damageAt(8)).toBeCloseTo(21, 9)
+    expect(damageAt(11)).toBeCloseTo(14.5, 9)
+    expect(damageAt(14)).toBeCloseTo(8, 9)
     expect(damageAt(20)).toBeCloseTo(8, 9)
   })
   it('the zone multiplier applies per pellet: a head pellet and a limb pellet of one shot deal their own zone damage (BL-53)', () => {
@@ -1150,7 +1435,7 @@ describe('Breaker-12 pellets and per-shell reload (BL-53)', () => {
     firePellets(s.state, s.state.player, EYE, [toward(EYE, [50, 1.7, 44]), toward(EYE, [50, 0.3, 44]), toward(EYE, [50, 1.2, 44])], [enemy], s.map, ev)
     const hits = shotHits(ev, enemy.id)
     expect(hits.map((h) => h.zone)).toEqual(['head', 'limb', 'body'])
-    expect(hits.map((h) => h.damage)).toEqual([18 * zoneMultiplier('breaker12', 'head'), 18 * zoneMultiplier('breaker12', 'limb'), 18 * zoneMultiplier('breaker12', 'body')])
+    expect(hits.map((h) => h.damage)).toEqual([21 * zoneMultiplier('head'), 21 * zoneMultiplier('limb'), 21 * zoneMultiplier('body')])
     expect(new Set(hits.map((h) => h.damage)).size).toBe(3)
   })
   it('a Breaker-12 shot uses one magazine round, emits one shot event and one hit event per pellet that lands', () => {
@@ -1163,8 +1448,9 @@ describe('Breaker-12 pellets and per-shell reload (BL-53)', () => {
   it('when the third pellet kills, the later pellets pass the dead actor and no second kill event is emitted', () => {
     const s = breaker()
     const first = addEnemy(s, 4)
-    first.hp = 54
+    first.hp = 63 // three pellets of 21
     const second = addEnemy(s, 6, 3)
+    second.hp = 120 // five pellets of 21 (105) must leave him alive
     const ev: SimEvent[] = []
     firePellets(s.state, s.state.player, [50, 1.2, 50], Array.from({ length: 8 }, (): Vec3 => [0, 0, -1]), [first, second], s.map, ev)
     expect(ev.filter((e) => e.type === 'kill').length).toBe(1)
@@ -1172,7 +1458,7 @@ describe('Breaker-12 pellets and per-shell reload (BL-53)', () => {
     expect(shotHits(ev, first.id).length).toBe(3)
     expect(shotHits(ev, second.id).length).toBe(5)
     expect(second.alive).toBe(true)
-    expect(second.hp).toBe(10)
+    expect(second.hp).toBe(15)
     expect(first.deaths).toBe(1)
   })
   it('Breaker-12 pellets pass through a glass box without a hit event', () => {
@@ -1180,7 +1466,7 @@ describe('Breaker-12 pellets and per-shell reload (BL-53)', () => {
       const s = breaker([{ min: [40, 0, 46], max: [60, 3, 47], material }])
       const enemy = addEnemy(s, 6.3)
       const ev: SimEvent[] = []
-      firePellets(s.state, s.state.player, [50, 1.2, 50], Array.from({ length: 5 }, (): Vec3 => [0, 0, -1]), [enemy], s.map, ev) // 5 x 18 = 90: none kills
+      firePellets(s.state, s.state.player, [50, 1.2, 50], Array.from({ length: 5 }, (): Vec3 => [0, 0, -1]), [enemy], s.map, ev) // 5 x 21 = 105: the fifth pellet kills, every pellet still lands a hit event
       return ev
     }
     const glass = run('glass')
@@ -1264,5 +1550,340 @@ describe('Breaker-12 pellets and per-shell reload (BL-53)', () => {
       s.tick(ticks(GUNS.kestrel!.reload))
       expect(s.state.player.mag).toBe(GUNS.kestrel!.mag)
     })
+  })
+})
+
+describe('seven guns with real names (BL-125 to BL-128)', () => {
+  /** One press every `interval` ticks, `n` times (semi-auto guns), then lets the trigger go. */
+  const tapEvery = (d: ReturnType<typeof duel>, n: number, interval: number): void => {
+    for (let i = 0; i < n; i++) {
+      d.s.tick(1, { ...d.hold, buttons: ['ads', 'fire'] })
+      d.s.tick(interval - 1, d.hold)
+    }
+  }
+  /** Kill-time setup of BL-81: ADS fully raised before the first shot, aim line at `aimY` m above the target's feet, 5 m away; `interval` taps a semi-auto gun, absent holds fire. */
+  const killRun = (gun: string, aimY: number, n: number, interval?: number) => {
+    const d = duel(5, gun)
+    d.hold.pitch = pitchAt(5, aimY)
+    if (interval) tapEvery(d, n, interval)
+    else fireShots(d, n)
+    return { d, hits: d.s.events.filter((e) => e.type === 'hit'), kill: d.s.events.find((e) => e.type === 'kill') }
+  }
+  /** Bullets of `gun` in `zone` at `t` m (falloff applied) that kill an unarmoured 100 HP actor, and the HP left one bullet short. */
+  const bulletsToKill = (gun: string, t: number, zone: 'body' | 'head' | 'limb' = 'body'): { n: number; hpBefore: number } => {
+    const s = sim(arena())
+    const enemy = addEnemy(s, 5)
+    const events: SimEvent[] = []
+    let n = 0
+    let hpBefore = 100
+    while (enemy.alive && n < 60) {
+      hpBefore = enemy.hp
+      applyShotHit(s.state, s.state.player, gun, { t, pos: [50, 1, 45], normal: [0, 0, 1], target: enemy, zone }, events)
+      n++
+    }
+    return { n, hpBefore }
+  }
+  const killTime = (r: ReturnType<typeof killRun>): number => r.kill!.tick - r.hits[0]!.tick
+
+  it('Glock-18: 4 body hits at 5 m kill in 27 ticks (+-1), 3 do not; 1 head hit kills; mag 20, reserve 60, reload 2.3 s, ADS 0.15 s; damage 30 at 10 m and nearer and 22 at 20 m and beyond (BL-176: 25 and 17)', () => {
+    const four = killRun('glock18', 1.2, 4, 9)
+    expect(four.hits.map((h) => h.damage)).toEqual([30, 30, 30, 30])
+    expect(Math.abs(killTime(four) - 27)).toBeLessThanOrEqual(1)
+    const three = killRun('glock18', 1.2, 3, 9)
+    expect([three.d.enemy.alive, three.d.enemy.hp]).toEqual([true, 10])
+    const head = killRun('glock18', 1.7, 1, 9)
+    expect(head.hits.map((h) => [h.zone, h.damage])).toEqual([['head', 120]])
+    expect(head.d.enemy.alive).toBe(false)
+    expect([falloffDamage('glock18', 0), falloffDamage('glock18', 10), falloffDamage('glock18', 20), falloffDamage('glock18', 90)]).toEqual([30, 30, 22, 22])
+    expect(GUNS.glock18).toMatchObject({ mag: 20, reserve: 60, reload: 2.3, ads: 0.15 })
+    expect([ticks(GUNS.glock18!.reload), ticks(GUNS.glock18!.ads)]).toEqual([138, 9])
+    // at 20 m and beyond: 5 body hits kill (110) and 4 do not; a head hit does 88 (2 hits); a limb hit at 5 m 22.5 (5 hits)
+    expect(bulletsToKill('glock18', 20)).toEqual({ n: 5, hpBefore: 100 - 4 * 22 })
+    expect(bulletsToKill('glock18', 20, 'head').n).toBe(2)
+    expect(bulletsToKill('glock18', 5, 'limb').n).toBe(5)
+  })
+  it('Desert Eagle: 2 body hits at 5 m kill in 14 ticks (+-1), 1 does not (75); 1 head hit kills at 5 m and at 28 m; 2 body hits still kill at 28 m and beyond (55 x 2 = 110) and 1 does not; mag 7, reserve 21, reload 2.2 s, ADS 0.20 s; damage 75 at 12 m and nearer, 65 at 20 m and 55 at 28 m and beyond (P9)', () => {
+    const two = killRun('deagle', 1.2, 2, 14)
+    expect(two.hits.map((h) => h.damage)).toEqual([75, 75])
+    expect(Math.abs(killTime(two) - 14)).toBeLessThanOrEqual(1)
+    const one = killRun('deagle', 1.2, 1, 14)
+    expect([one.d.enemy.alive, one.d.enemy.hp]).toEqual([true, 25])
+    const head = killRun('deagle', 1.7, 1, 14)
+    expect(head.hits.map((h) => [h.zone, h.damage])).toEqual([['head', 300]])
+    expect(head.d.enemy.alive).toBe(false)
+    expect([falloffDamage('deagle', 0), falloffDamage('deagle', 12), falloffDamage('deagle', 20), falloffDamage('deagle', 28), falloffDamage('deagle', 90)]).toEqual([75, 75, 65, 55, 55])
+    for (const d of [5, 28, 90]) {
+      expect(bulletsToKill('deagle', d, 'head').n, `head ${d} m`).toBe(1)
+      expect(bulletsToKill('deagle', d), `body ${d} m`).toEqual({ n: 2, hpBefore: 100 - falloffDamage('deagle', d) })
+    }
+    expect(GUNS.deagle).toMatchObject({ mag: 7, reserve: 21, reload: 2.2, ads: 0.2 })
+    expect([ticks(GUNS.deagle!.reload), ticks(GUNS.deagle!.ads)]).toEqual([132, 12])
+  })
+  it('Desert Eagle limb hits (P9): one limb hit at 5 m does 56.25 and 2 kill; at 28 m one does 41.25, 2 do not kill (82.5) and 3 kill; 2 kill up to about 18.7 m and 3 beyond', () => {
+    expect(falloffDamage('deagle', 5) * zoneMultiplier('limb')).toBeCloseTo(56.25, 9)
+    expect(falloffDamage('deagle', 28) * zoneMultiplier('limb')).toBeCloseTo(41.25, 9)
+    expect(bulletsToKill('deagle', 5, 'limb').n).toBe(2)
+    expect(bulletsToKill('deagle', 28, 'limb').n).toBe(3)
+    expect(bulletsToKill('deagle', 18.5, 'limb').n).toBe(2)
+    expect(bulletsToKill('deagle', 18.9, 'limb').n).toBe(3)
+  })
+  it('Glock-18 holding the trigger fires one shot; presses 8 ticks apart fire once and 9 ticks apart fire twice', () => {
+    const held = duel(5, 'glock18')
+    held.s.tick(60, { ...held.hold, buttons: ['ads', 'fire'] })
+    expect(shotCount(held.s)).toBe(1)
+    for (const [gap, shots] of [[8, 1], [9, 2]] as const) {
+      const s = sim(arena())
+      equip(s.state.player, 'glock18', 'kestrel')
+      s.tick(1, { buttons: ['fire'] })
+      s.tick(gap - 1, {})
+      s.tick(1, { buttons: ['fire'] })
+      s.tick(20, {})
+      expect(shotCount(s), `${gap} ticks`).toBe(shots)
+    }
+  })
+  it('Desert Eagle presses 13 ticks apart fire once and 14 ticks apart fire twice (semiInterval 0.23 s)', () => {
+    for (const [gap, shots] of [[13, 1], [14, 2]] as const) {
+      const s = sim(arena())
+      equip(s.state.player, 'deagle', 'kestrel')
+      s.tick(1, { buttons: ['fire'] })
+      s.tick(gap - 1, {})
+      s.tick(1, { buttons: ['fire'] })
+      s.tick(30, {})
+      expect(shotCount(s), `${gap} ticks`).toBe(shots)
+    }
+  })
+  it('AWP: 1 body hit at 5 m kills, also an actor with armour 100 and a helmet (112.1 HP); 1 head hit kills; 1 limb hit does not (86.25) and 2 do; damage is 115 at every range; 88 ticks between shots when the trigger is held; mag 5, reserve 10, reload 3.7 s, ADS 0.5 s', () => {
+    const body = killRun('awp', 1.2, 1)
+    expect(body.hits.map((h) => [h.zone, h.damage])).toEqual([['body', 115]])
+    expect(body.d.enemy.alive).toBe(false)
+    const head = killRun('awp', 1.7, 1)
+    expect(head.hits.map((h) => [h.zone, h.damage])).toEqual([['head', 460]])
+    expect(head.d.enemy.alive).toBe(false)
+    const limb = killRun('awp', 0.5, 1)
+    expect(limb.hits.map((h) => [h.zone, h.damage])).toEqual([['limb', 86.25]])
+    expect([limb.d.enemy.alive, limb.d.enemy.hp]).toEqual([true, 13.75])
+    expect(bulletsToKill('awp', 5, 'limb').n).toBe(2)
+    for (const d of [0, 5, 30, 100, 400]) expect(falloffDamage('awp', d)).toBe(115)
+    // armour 100 and a helmet: a body hit takes 112.125 HP and kills
+    const s = sim(arena())
+    const armoured = addEnemy(s, 5)
+    armoured.armour = 100
+    armoured.helmet = true
+    const ev: SimEvent[] = []
+    applyShotHit(s.state, s.state.player, 'awp', { t: 5, pos: [50, 1, 45], normal: [0, 0, 1], target: armoured, zone: 'body' }, ev)
+    expect(armoured.alive).toBe(false)
+    expect(Math.abs(ev.find((e) => e.type === 'hit')!.damage! - 112.125)).toBeLessThan(1e-9) // the HP loss, 115 less the 2.875 the armour takes
+    // held fire: 88 ticks between shots
+    const h = sim(arena())
+    equip(h.state.player, 'awp', 'p10')
+    h.tick(400, { buttons: ['fire'] })
+    const t = shotTicks(h)
+    expect(t.length).toBeGreaterThan(3)
+    for (let i = 1; i < t.length; i++) expect(t[i]! - t[i - 1]!).toBe(88)
+    expect(GUNS.awp).toMatchObject({ mag: 5, reserve: 10, reload: 3.7, ads: 0.5 })
+    expect([ticks(GUNS.awp!.reload), ticks(GUNS.awp!.ads)]).toEqual([222, 30])
+  })
+  it('AUG: 4 body hits at 5 m kill in 18 ticks (+-1), 3 do not; 1 head hit kills; at 50 m 5 body hits kill and 4 do not; damage 27 at 25 m and nearer and 20 at 50 m and beyond; 6 ticks between shots; mag 30, reserve 90, reload 3.0 s, ADS 0.30 s (BL-176: 26, 19 and 3.8 s)', () => {
+    const four = killRun('aug', 1.2, 4)
+    expect(four.hits.map((h) => h.damage)).toEqual([27, 27, 27, 27])
+    expect(Math.abs(killTime(four) - 18)).toBeLessThanOrEqual(1)
+    const three = killRun('aug', 1.2, 3)
+    expect([three.d.enemy.alive, three.d.enemy.hp]).toEqual([true, 19])
+    const head = killRun('aug', 1.7, 1)
+    expect(head.hits.map((h) => [h.zone, h.damage])).toEqual([['head', 108]])
+    expect(head.d.enemy.alive).toBe(false)
+    expect([falloffDamage('aug', 25), falloffDamage('aug', 50), falloffDamage('aug', 120)]).toEqual([27, 20, 20])
+    expect(bulletsToKill('aug', 50)).toEqual({ n: 5, hpBefore: 100 - 4 * 20 })
+    expect(bulletsToKill('aug', 50, 'head').n).toBe(2) // 80 per head hit
+    expect(fireInterval(GUNS.aug!)).toBe(6)
+    expect(GUNS.aug).toMatchObject({ mag: 30, reserve: 90, reload: 3.0, ads: 0.3 })
+    expect([ticks(GUNS.aug!.reload), ticks(GUNS.aug!.ads)]).toEqual([180, 18])
+  })
+  it('P90: 5 body hits at 5 m kill in 16 ticks (+-1), 4 do not; 1 head hit does not kill and 2 do; at 22 m 9 body hits kill and 8 do not; damage 24 at 10 m and nearer and 12 at 22 m and beyond (BL-176: 15); 4 ticks between shots; mag 50, reserve 100, reload 3.3 s, ADS 0.15 s', () => {
+    const five = killRun('p90', 1.2, 5)
+    expect(five.hits.map((h) => h.damage)).toEqual([24, 24, 24, 24, 24])
+    expect(Math.abs(killTime(five) - 16)).toBeLessThanOrEqual(1)
+    const four = killRun('p90', 1.2, 4)
+    expect([four.d.enemy.alive, four.d.enemy.hp]).toEqual([true, 4])
+    const oneHead = killRun('p90', 1.7, 1)
+    expect(oneHead.hits.map((h) => [h.zone, h.damage])).toEqual([['head', 96]]) // P90 head hit (96) does not kill
+    expect([oneHead.d.enemy.alive, oneHead.d.enemy.hp]).toEqual([true, 4])
+    const twoHead = killRun('p90', 1.7, 2)
+    expect(twoHead.d.enemy.alive).toBe(false)
+    expect([falloffDamage('p90', 10), falloffDamage('p90', 22), falloffDamage('p90', 90)]).toEqual([24, 12, 12])
+    expect(bulletsToKill('p90', 22)).toEqual({ n: 9, hpBefore: 100 - 8 * 12 })
+    expect(bulletsToKill('p90', 22, 'head').n).toBe(3) // 48 per head hit
+    expect(fireInterval(GUNS.p90!)).toBe(4)
+    expect(GUNS.p90).toMatchObject({ mag: 50, reserve: 100, reload: 3.3, ads: 0.15 })
+    expect([ticks(GUNS.p90!.reload), ticks(GUNS.p90!.ads)]).toEqual([198, 9])
+  })
+  it('M249: 4 body hits at 5 m kill in 15 ticks (+-1), 3 do not; 1 head hit kills; at 42 m 5 body hits kill and 4 do not; damage 29 at 20 m and nearer and 22 at 42 m and beyond; mag 100, reserve 200, reload 5.7 s, ADS 0.40 s; 5 ticks between shots', () => {
+    const four = killRun('m249', 1.2, 4)
+    expect(four.hits.map((h) => h.damage)).toEqual([29, 29, 29, 29])
+    expect(Math.abs(killTime(four) - 15)).toBeLessThanOrEqual(1)
+    const three = killRun('m249', 1.2, 3)
+    expect([three.d.enemy.alive, three.d.enemy.hp]).toEqual([true, 13])
+    const head = killRun('m249', 1.7, 1)
+    expect(head.hits.map((h) => [h.zone, h.damage])).toEqual([['head', 116]])
+    expect(head.d.enemy.alive).toBe(false)
+    expect([falloffDamage('m249', 20), falloffDamage('m249', 42), falloffDamage('m249', 90)]).toEqual([29, 22, 22])
+    expect(bulletsToKill('m249', 42)).toEqual({ n: 5, hpBefore: 100 - 4 * 22 })
+    expect(fireInterval(GUNS.m249!)).toBe(5)
+    expect(GUNS.m249).toMatchObject({ mag: 100, reserve: 200, reload: 5.7, ads: 0.4 })
+    expect([ticks(GUNS.m249!.reload), ticks(GUNS.m249!.ads)]).toEqual([342, 24])
+  })
+  it('XM1014: at 6 m with 6 body pellets the shot kills and with 5 it does not; damage per pellet is 19 at 6 m and nearer and 9 at 13 m and beyond; 21 ticks between shots when the trigger is held; mag 7, reserve 32', () => {
+    const onBody = ((): Vec3 => {
+      const d = [0, 1.2 - 1.65, -6]
+      const len = Math.hypot(d[0]!, d[1]!, d[2]!)
+      return [d[0]! / len, d[1]! / len, d[2]! / len]
+    })()
+    const aside: Vec3 = [0.2, -0.07, -0.97]
+    for (const [n, dead] of [[6, true], [5, false]] as const) {
+      const s = sim(arena())
+      equip(s.state.player, 'xm1014', 'p10')
+      const enemy = addEnemy(s, 6)
+      const ev: SimEvent[] = []
+      firePellets(s.state, s.state.player, [50, 1.65, 50], Array.from({ length: 6 }, (_, i) => (i < n ? onBody : aside)), [enemy], s.map, ev)
+      expect(enemy.alive, `${n} pellets`).toBe(!dead)
+      if (!dead) expect(Math.abs(enemy.hp - (100 - 5 * 19))).toBeLessThan(1e-9)
+    }
+    expect([falloffDamage('xm1014', 0), falloffDamage('xm1014', 6), falloffDamage('xm1014', 13), falloffDamage('xm1014', 60)]).toEqual([19, 19, 9, 9])
+    expect(6 * falloffDamage('xm1014', 13)).toBe(54) // a full shot at 13 m and beyond
+    expect(bulletsToKill('xm1014', 5, 'head').n).toBe(2) // 76 per head pellet
+    const s = sim(arena())
+    equip(s.state.player, 'xm1014', 'p10')
+    expect([s.state.player.mag, s.state.player.reserve[0]]).toEqual([7, 32])
+    s.tick(100, { buttons: ['fire'] })
+    const t = shotTicks(s)
+    expect(t.length).toBeGreaterThan(3)
+    for (let i = 1; i < t.length; i++) expect(t[i]! - t[i - 1]!).toBe(21)
+    expect(GUNS.xm1014).toMatchObject({ pellets: 6, coneDeg: 6, mag: 7, reserve: 32 })
+  })
+  it('XM1014 reload adds one shell every 30 ticks from the reserve, a held fire with at least 1 shell loaded interrupts it and shoots in the same tick, and a shot draws 16 numbers from the gun RNG', () => {
+    const start = (mag: number) => {
+      const s = sim(arena())
+      equip(s.state.player, 'xm1014', 'p10')
+      s.state.player.mag = mag
+      s.tick(1, { buttons: ['reload'] })
+      return s
+    }
+    const s = start(0)
+    for (let shell = 1; shell <= 7; shell++) {
+      s.tick(29)
+      expect(s.state.player.mag).toBe(shell - 1)
+      s.tick(1)
+      expect(s.state.player.mag).toBe(shell)
+      expect(s.state.player.reserve[0]).toBe(32 - shell)
+    }
+    expect(s.state.player.reloading).toBe(false)
+    expect(s.events.filter((e) => e.type === 'reload').map((e) => e.done)).toEqual([false, true])
+    const i = start(0)
+    i.tick(69) // 2 shells after 70 ticks
+    expect(i.state.player.mag).toBe(2)
+    i.tick(1, { buttons: ['fire'] })
+    expect([i.state.player.reloading, i.state.player.mag, shotCount(i)]).toEqual([false, 1, 1])
+    const x = sim(arena())
+    equip(x.state.player, 'xm1014', 'p10')
+    const ref = { rng: x.state.rng }
+    x.tick(1, { buttons: ['fire'] })
+    let n = 0
+    while (ref.rng !== x.state.rng && n < 50) {
+      random(ref)
+      n++
+    }
+    expect(n).toBe(16) // 2 aim line + 2 x 6 pellets + 2 wobble
+  })
+  it('the 18 guns: every one reloads from the reserve in its table time (R key on a part-full magazine), by shell for the shotguns', () => {
+    for (const gun of ['glock18', 'deagle', 'awp', 'aug', 'p90', 'm249']) {
+      const s = sim(arena())
+      equip(s.state.player, gun, 'p10')
+      const g = GUNS[gun]!
+      s.state.player.mag = 1
+      s.tick(1, { buttons: ['reload'] })
+      s.tick(400)
+      const r = s.events.filter((e) => e.type === 'reload')
+      expect(r.map((e) => e.done), gun).toEqual([false, true])
+      expect(r[1]!.tick - r[0]!.tick, gun).toBe(ticks(g.reload))
+      expect([s.state.player.mag, s.state.player.reserve[0]], gun).toEqual([g.mag, g.reserve - (g.mag - 1)])
+    }
+  })
+  it('Extended mag gives the AWP 7 and leaves its reserve at 10; the AUG 45, the P90 75, the XM1014 10, the M249 150; the pistols take none (BL-82, C11)', () => {
+    for (const [gun, mag] of [['awp', 7], ['aug', 45], ['p90', 75], ['xm1014', 10], ['m249', 150]] as const) {
+      const x = sim(arena())
+      x.state.player.attachment = 'extmag'
+      equip(x.state.player, gun, 'p10')
+      expect(magSize(x.state.player), gun).toBe(mag)
+      expect([x.state.player.mag, x.state.player.reserve[0]], gun).toEqual([mag, GUNS[gun]!.reserve])
+    }
+    for (const gun of ['glock18', 'deagle']) {
+      const x = sim(arena())
+      x.state.player.attachment = 'extmag'
+      equip(x.state.player, 'kestrel', gun)
+      x.state.player.weapon = gun
+      x.state.player.slot = 2
+      expect(magSize(x.state.player), gun).toBe(GUNS[gun]!.mag)
+      expect(x.state.player.mags[2], gun).toBe(GUNS[gun]!.mag)
+    }
+  })
+  it('100 held M249 shots end with a total yaw within 5 percent of the 30-shot total (BL-121, BL-128)', () => {
+    const pattern = RECOIL.guns.m249!.pattern
+    const total = (n: number): number => {
+      let yaw = 0
+      for (let i = 0; i < n; i++) yaw += recoilKick(patternKick(pattern, i), RECOIL.guns.m249!.wobbleDeg, [0.5, 0.5], 0)[0]
+      return yaw
+    }
+    expect(Math.abs(total(30))).toBeGreaterThan(rad(1)) // the table does sway to one side
+    expect(Math.abs(total(100) - total(30)) / Math.abs(total(30))).toBeLessThanOrEqual(0.05)
+    // through shoot(): the seeded wobble of the 70 extra shots is the only drift left
+    const h = sim(arena(), 2)
+    equip(h.state.player, 'm249', 'p10')
+    const yaws: number[] = []
+    while (yaws.length < 100) {
+      const before = shotCount(h)
+      h.tick(1, { buttons: ['fire'] })
+      if (shotCount(h) > before) yaws.push(h.state.player.recoil.yaw)
+    }
+    expect(Math.abs(yaws[99]! - yaws[29]!)).toBeLessThan(rad(1))
+  })
+})
+
+describe('the reload time of every gun is unchanged by the rack on every reload (BL-150, RK9)', () => {
+  it('every gun reloads in the ticks of a table typed in the test, from mag 0 and from a partial magazine, and the Breaker-12 and the XM1014 one shell per 30 ticks', () => {
+    // BL-149, RK9: the sim is unchanged, a shot needs `!a.reloading` (src/sim/weapons.ts:134) and the rack sits inside `GUNS[weapon].reload`. The ticks are typed from the spec, not read from `ticks(GUNS...)`: N = round(T x 60)
+    const TICKS: Record<string, number> = {
+      kestrel: 132, hornet: 114, wren: 96, p90: 198, harrier: 144, aug: 180, ak47: 150, p10: 84, glock18: 138, deagle: 132, gannet: 252, hailstone: 180, m249: 342, longwatch: 180, awp: 222, petrel: 180,
+    }
+    const SHELLS: Record<string, number> = { breaker12: 6, xm1014: 7 } // the magazine sizes of the two pellet guns
+    const run = (id: string, mag: number): { start: number; done: number; dones: number; mag: number } => {
+      const s = sim(arena())
+      equip(s.state.player, id, 'p10')
+      s.state.player.mag = mag
+      s.tick(1, { buttons: ['reload'] })
+      s.tick(500, {})
+      const r = s.events.filter((e) => e.type === 'reload')
+      return { start: r[0]!.tick, done: r[r.length - 1]!.tick, dones: r.filter((e) => e.done).length, mag: s.state.player.mag }
+    }
+    let n = 0
+    for (const [id, want] of Object.entries(TICKS)) {
+      for (const mag of [0, 1]) {
+        const r = run(id, mag)
+        expect(r.done - r.start, `${id} from mag ${mag}`).toBe(want)
+        expect(r.dones, `${id} from mag ${mag}`).toBe(1)
+        expect(r.mag, `${id} from mag ${mag}`).toBe(GUNS[id]!.mag)
+        n++
+      }
+    }
+    for (const [id, size] of Object.entries(SHELLS)) {
+      expect(GUNS[id]!.mag, id).toBe(size)
+      for (const mag of [0, size - 3]) {
+        const r = run(id, mag)
+        expect(r.done - r.start, `${id} from mag ${mag}`).toBe((size - mag) * 30)
+        expect(r.dones, `${id} from mag ${mag}`).toBe(1)
+        expect(r.mag, id).toBe(size)
+        n++
+      }
+    }
+    expect(n).toBe(2 * 16 + 2 * 2)
   })
 })

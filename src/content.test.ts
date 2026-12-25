@@ -49,34 +49,45 @@ describe('original content (BL-13)', () => {
     expect(hits).toEqual([])
     expect(files.length).toBeGreaterThan(10)
   })
+  it('the strings Counter-Strike and Counter Strike appear nowhere in src/, maps/, index.html or public/ (the reference game is named in the specs only, BL-158, BL-165)', () => {
+    const name = new RegExp('counter' + '[\\s\\u00a0_\\-\\u2010-\\u2015]*' + 'strike', 'i') // the two spellings, any dash (a Unicode hyphen too), no space or several; built in pieces so this test file is not a hit (the scan skips test files)
+    for (const t of ['Counter' + '-Strike', 'counter' + ' strike', 'COUNTER' + '‑' + 'STRIKE', 'Counter' + 'Strike']) expect(name.test(t), t).toBe(true) // the pattern itself catches the variants
+    expect(name.test('a counter attack and a strikeout')).toBe(false)
+    const files = scanned()
+    const hits = files.filter((f) => name.test(read(f))).map(rel)
+    expect(hits).toEqual([])
+    expect(files.length).toBeGreaterThan(10)
+  })
   it('no non-test .ts file under src/ switches type checking off with a ts-nocheck comment (the ported figure and gun files are typed)', () => {
     const files = filesUnder('src', /\.ts$/).filter((f) => !isTest(f))
     expect(files.filter((f) => /^\s*\/\/\s*@ts-nocheck/m.test(read(f))).map(rel)).toEqual([])
     expect(files.length).toBeGreaterThan(30)
   })
-  it('image files exist only under public/textures/world/ and public/textures/figures/ and every one is listed in the CREDITS.md of its folder (an image, texture or font anywhere else in the repo outside node_modules, dist and ai-agent/logs fails; BL-105 and BL-107)', () => {
+  it('image files exist only under public/textures/world/, public/textures/figures/ and public/textures/guns/ and every one is listed in the CREDITS.md of its folder (an image, texture or font anywhere else in the repo outside node_modules, dist and ai-agent/logs fails; BL-105, BL-107 and BL-124)', () => {
     const worldDir = path.join(root, 'public/textures/world')
     const figuresDir = path.join(root, 'public/textures/figures')
+    const gunsDir = path.join(root, 'public/textures/guns')
     const all = imagesInRepo()
-    expect(all.filter((f) => !f.startsWith(worldDir + path.sep) && !f.startsWith(figuresDir + path.sep)).map(rel)).toEqual([])
-    for (const [dir, name] of [[worldDir, 'world'], [figuresDir, 'figures']] as const) {
+    expect(all.filter((f) => ![worldDir, figuresDir, gunsDir].some((d) => f.startsWith(d + path.sep))).map(rel)).toEqual([])
+    for (const [dir, name] of [[worldDir, 'world'], [figuresDir, 'figures'], [gunsDir, 'guns']] as const) {
       const credits = read(path.join(dir, 'CREDITS.md'))
       for (const f of all.filter((x) => x.startsWith(dir + path.sep))) expect(credits, rel(f)).toContain(`${name}/${path.relative(dir, f).split(path.sep).join('/')}`)
     }
     expect(all.filter((f) => f.startsWith(worldDir + path.sep)).length, 'the 27 files of BL-105 and BL-110 and the sky file of BL-108').toBe(28)
     expect(all.filter((f) => f.startsWith(figuresDir + path.sep)).length, 'the 4 files of BL-107').toBe(4)
+    expect(all.filter((f) => f.startsWith(gunsDir + path.sep)).length, 'the 2 wood files of BL-124').toBe(2)
   })
-  it('TextureLoader appears only in src/render/world.ts among the non-test .ts files under src/render/ (the scope of BL-105\'s line), whose image names are exactly 32 distinct names: the 15 of BL-105, the 12 of BL-110 and the sky and the 4 figure files (the 5 figure files are those 4 and one of the 15); CanvasTexture appears also in src/render/gentex.ts (the decal atlas, drawn in code, no file); no other file there names an image, a canvas texture, an image loader or a URL', () => {
+  it('TextureLoader appears only in src/render/world.ts among the non-test .ts files under src/render/ (the scope of BL-105\'s line), whose image names are exactly 34 distinct names: the 15 of BL-105, the 12 of BL-110 and the sky, the 4 figure files (the 5 figure files are those 4 and one of the 15) and the 2 wood names of BL-124; CanvasTexture appears also in src/render/gentex.ts (the decal atlas, drawn in code, no file) and in src/render/fusenumber.ts (the fuse number sheet, BL-55 rule 11, drawn in code, no file); no other file there names an image, a canvas texture, an image loader or a URL', () => {
     const banned = new RegExp(`TextureLoader|CanvasTexture|ImageLoader|[\\w-]+\\.(${IMAGE_EXT})\\b|https?:\\/\\/`, 'i')
-    const credits = read(path.join(root, 'public/textures/world/CREDITS.md')) + read(path.join(root, 'public/textures/figures/CREDITS.md'))
-    const listed = new Set([...credits.matchAll(/(?:world|figures)\/[\w-]+\/([\w-]+\.(?:jpg|hdr))/g)].map((m) => m[1]))
-    expect(listed.size).toBe(32) // the 31 jpg names (15 + 12 + 4) and the sky file (BL-108)
+    const credits = ['world', 'figures', 'guns'].map((d) => read(path.join(root, `public/textures/${d}/CREDITS.md`))).join('\n')
+    const listed = new Set([...credits.matchAll(/(?:world|figures|guns)\/[\w-]+\/([\w-]+\.(?:jpg|hdr))/g)].map((m) => m[1]))
+    expect(listed.size).toBe(34) // the 33 jpg names (15 + 12 + 4 + 2) and the sky file (BL-108)
     const files = filesUnder('src/render', /\.ts$/).filter((f) => !isTest(f))
     expect(files.map(rel)).toContain('src/render/world.ts')
     for (const f of files) {
       const text = read(f)
-      if (path.basename(f) === 'gentex.ts') {
-        // the decal atlas is drawn on a canvas in code: a CanvasTexture is allowed here and nowhere else; no image name, loader or URL
+      if (path.basename(f) === 'gentex.ts' || path.basename(f) === 'fusenumber.ts') {
+        // the decal atlas and the fuse number sheet are drawn on a canvas in code: a CanvasTexture is allowed in these two files and nowhere else; no image name, loader or URL
         expect(text, rel(f)).toMatch(/CanvasTexture/)
         expect(text, rel(f)).not.toMatch(new RegExp(`TextureLoader|ImageLoader|[\\w-]+\\.(${IMAGE_EXT})\\b|https?:\\/\\/`, 'i'))
         continue
@@ -104,10 +115,13 @@ describe('original content (BL-13)', () => {
     expect(worldFiles).toHaveLength(27)
     expect(filesUnder('public/textures/world', /\.hdr$/).every((f) => !files.includes(f))).toBe(true)
     expect(figureFiles).toHaveLength(4)
-    for (const f of [...worldFiles, ...figureFiles]) expect(files, rel(f)).not.toContain(f)
+    const gunFiles = filesUnder('public/textures/guns', /\.jpg$/)
+    expect(gunFiles).toHaveLength(2)
+    for (const f of [...worldFiles, ...figureFiles, ...gunFiles]) expect(files, rel(f)).not.toContain(f)
     expect(files.some((f) => /\.jpg$/.test(f))).toBe(false)
     expect(files.map(rel)).toContain('public/textures/world/CREDITS.md') // the text files of the folders are still read
     expect(files.map(rel)).toContain('public/textures/figures/CREDITS.md')
+    expect(files.map(rel)).toContain('public/textures/guns/CREDITS.md')
   })
   it('audio files exist only under public/audio/, every one listed in its CREDITS.md by sound number or group, author, site and licence, none has a name from the banned list or a real brand, and AudioContext, decodeAudioData and the audio URLs appear only in src/audio.ts among the non-test .ts files', () => {
     const audioDir = path.join(root, 'public/audio')
@@ -135,12 +149,59 @@ describe('original content (BL-13)', () => {
       expect(/audio\/[\w/]*\.ogg|['"`]audio\//.test(t), rel(f)).toBe(isAudio)
     }
   })
+  it('src/reloadcues.ts and src/render/reload.ts contain no audio API (no AudioContext, no decodeAudioData and no quoted audio/ path): the recipes are data, `synthCue` in src/audio.ts builds the nodes (BL-156)', () => {
+    for (const f of ['src/reloadcues.ts', 'src/render/reload.ts']) {
+      const text = read(path.join(root, f))
+      expect(text.length, f).toBeGreaterThan(1000)
+      expect(/AudioContext|decodeAudioData/.test(text), f).toBe(false)
+      expect(/audio\/[\w/]*\.ogg|['"`]audio\//.test(text), f).toBe(false)
+    }
+  })
   it('no non-test file in src/ contains import.meta.hot', () => {
     for (const f of filesUnder('src', /\.ts$/).filter((f) => !isTest(f))) expect(read(f).includes('import.meta' + '.hot'), rel(f)).toBe(false)
   })
-  it('no banned name (C13) in the new gun names: Harrier, Gannet, Wren, Petrel and Hailstone', () => {
-    const names = ['harrier', 'gannet', 'wren', 'petrel', 'hailstone'].map((id) => GUN_NAMES[id])
-    expect(names).toEqual(['Harrier', 'Gannet', 'Wren', 'Petrel', 'Hailstone'])
+  it('no banned name (C13) in the new gun names: Harrier, Gannet, Wren, Petrel, Hailstone and AK-47', () => {
+    const names = ['harrier', 'gannet', 'wren', 'petrel', 'hailstone', 'ak47'].map((id) => GUN_NAMES[id])
+    expect(names).toEqual(['Harrier', 'Gannet', 'Wren', 'Petrel', 'Hailstone', 'AK-47'])
     for (const name of Object.values(GUN_NAMES)) for (const word of BANNED) expect(new RegExp(`\\b${word.replace(/ /g, '\\s+')}\\b`, 'i').test(name), `${name} / ${word}`).toBe(false)
+  })
+  it('no banned name (C13) in the real gun names: AK-47, Glock-18, Desert Eagle, AWP, AUG, P90, XM1014 and M249 (BL-129)', () => {
+    const names = ['ak47', 'glock18', 'deagle', 'awp', 'aug', 'p90', 'xm1014', 'm249'].map((id) => GUN_NAMES[id])
+    expect(names).toEqual(['AK-47', 'Glock-18', 'Desert Eagle', 'AWP', 'AUG', 'P90', 'XM1014', 'M249'])
+    for (const name of names) for (const word of BANNED) expect(new RegExp(`\\b${word.replace(/ /g, '\\s+')}\\b`, 'i').test(name!), `${name} / ${word}`).toBe(false)
+    expect(Object.keys(GUN_NAMES)).toHaveLength(18)
+  })
+  it('the ammo crate adds no image, audio or font file: it is drawn in code from boxes, its sound is mag_in, and the pickup code in src/sim uses no Math.random and no Date.now (BL-13, BL-112, BL-132)', () => {
+    const view = read(path.join(root, 'src/render/pickups.ts'))
+    expect(/TextureLoader|CanvasTexture|new Image|\.(png|jpe?g|ogg|wav)['"`]/.test(view)).toBe(false)
+    // that its sound is mag_in is a behaviour, pinned in audio.test.ts (a pickup event starts one mag_in voice)
+    const sim = read(path.join(root, 'src/sim/pickups.ts'))
+    expect(sim.includes('Math' + '.random') || sim.includes('Date' + '.now')).toBe(false)
+  })
+  it('scripts/build-ridgeline.mjs uses no Math.random, no Date.now and no file or network read (BL-138)', () => {
+    const text = read(path.join(root, 'scripts/build-ridgeline.mjs'))
+    for (const word of ['Math' + '.random', 'Date' + '.now', 'readFile', 'fetch(', 'http://', 'https://', 'XMLHttpRequest']) expect(text.includes(word), word).toBe(false)
+  })
+  it('no banned name (C13) in maps/ridgeline.json or its generator (BL-138)', () => {
+    for (const f of ['maps/ridgeline.json', 'scripts/build-ridgeline.mjs']) {
+      const text = read(path.join(root, f))
+      for (const word of BANNED) expect(new RegExp(`\\b${word.replace(/ /g, '\\s+')}\\b`, 'i').test(text), `${f} / ${word}`).toBe(false)
+    }
+  })
+  it('scripts/build-foundry.mjs uses no Math.random, no Date.now, no process.env and no file or network read (BL-185)', () => {
+    const text = read(path.join(root, 'scripts/build-foundry.mjs'))
+    for (const word of ['Math' + '.random', 'Date' + '.now', 'process' + '.env', 'readFile', 'fetch(', 'http://', 'https://', 'XMLHttpRequest']) expect(text.includes(word), word).toBe(false)
+  })
+  it('no banned name (C13) in maps/foundry.json or its generator (BL-185)', () => {
+    for (const f of ['maps/foundry.json', 'scripts/build-foundry.mjs']) {
+      const text = read(path.join(root, f))
+      for (const word of BANNED) expect(new RegExp(`\\b${word.replace(/ /g, '\\s+')}\\b`, 'i').test(text), `${f} / ${word}`).toBe(false)
+    }
+  })
+  it('no non-test source file under src/ or maps/ contains the old name of the AK-47 (BL-118: the rename is complete)', () => {
+    const old = ['jack', 'daw'].join('') // spelled in two pieces so that this file does not contain the word itself
+    const files = [...filesUnder('src', /\.(ts|json|html|css)$/), ...filesUnder('maps', /\.json$/)].filter((f) => !isTest(f))
+    expect(files.filter((f) => read(f).toLowerCase().includes(old)).map(rel)).toEqual([])
+    expect(files.length).toBeGreaterThan(30)
   })
 })

@@ -7,6 +7,7 @@ import { createBotBrains, spawnBots } from '../sim/bots'
 import { createActor, createState, type SimEvent } from '../sim/state'
 import { FEEDBACK } from '../sim/tuning'
 import { createActorViews } from '../render/actors'
+import { createCasings } from '../render/casing'
 import { createDecals } from '../render/decals'
 import { createFx, FX } from '../render/fx'
 import { buildScene } from '../render/scene'
@@ -27,14 +28,14 @@ export function stubTextures(withSky = false): WorldTextures {
   return { ...maps, ...(withSky ? { sky: t() } : {}) } as unknown as WorldTextures
 }
 
-/** A set of five 1 x 1 data textures in the place of the figure detail files (BL-107), so a figure can be built with detail on without a network or a file. */
+/** A set of seven 1 x 1 data textures in the place of the figure detail files (BL-107, BL-124), so a figure can be built with detail on without a network or a file. */
 export function stubDetail(): FigureDetail {
   const t = (): THREE.Texture => {
     const texture = new THREE.DataTexture(new Uint8Array([128, 128, 255, 255]), 1, 1)
     texture.needsUpdate = true
     return texture
   }
-  return { fab: t(), web: t(), lea: t(), poly: t(), met: t() }
+  return { fab: t(), web: t(), lea: t(), poly: t(), met: t(), wood: t(), woodDiff: t() }
 }
 
 /** Draw calls the BL-88 way: visible Mesh and InstancedMesh objects (main pass) plus the visible ones that cast shadows (shadow pass); not renderer.info. */
@@ -54,7 +55,13 @@ export const EFFECTS_BUDGET = 12 + 8 + 10
 /** With FX on the flashes, tracers, particles, casings and blasts are built and counted in the scene; missiles, grenades, shells and the drone (up to 10) are still budgeted. */
 export const MISSILE_BUDGET = 10
 
-/** A map's scene with 64 bullet holes (the maximum), the first-person gun and `figures` figures, 8 meshes each. */
+/** Draw calls of one figure since BL-137: the skinned body mesh and the gun (it was 8 meshes); `SAVED_PER_FIGURE` is what each figure saves against the old tallies. */
+export const FIGURE_DRAWS = 2
+export const SAVED_PER_FIGURE = 8 - FIGURE_DRAWS
+/** The bolt casings (BL-163): `fullScene` throws one, so its InstancedMesh is visible and costs one draw call in every tally of these scenes. */
+export const CASING_DRAWS = 1
+
+/** A map's scene with 64 bullet holes (the maximum), the first-person gun and `figures` figures, `FIGURE_DRAWS` draw calls each. */
 export function fullScene(map: MapData, figures: number, textures: WorldTextures | null = null) {
   const { scene, boxInstances } = buildScene(map, textures)
   const state = createState(map, { mode: 'tdm', difficulty: 'regular', seed: 1 })
@@ -72,7 +79,11 @@ export function fullScene(map: MapData, figures: number, textures: WorldTextures
   const viewGun = createViewGun()
   viewGun.update(state)
   scene.add(viewGun.object)
-  return { map, scene, boxInstances, state, actors, decals, viewGun, fx }
+  // BL-163: the bolt casings (one InstancedMesh, invisible while none is alive) with one case thrown, so the tally counts the draw call it costs while a case lives
+  const casings = createCasings({ boxes: map.boxes, groundY: map.bounds.min[1] })
+  casings.throwCasing({ p0: [1, 2, 1], v0: [0, 0, 0], spin: 1, cls: 'sniper' })
+  scene.add(casings.group)
+  return { map, scene, boxInstances, state, actors, decals, viewGun, fx, casings }
 }
 
 export const saltworksScene = (textures: WorldTextures | null = null) => fullScene(saltworks, 11, textures)

@@ -33,6 +33,8 @@ Version 1 is **single-player against bots**. It runs in a browser tab with no in
 **Setting:** the near future, around 2041. Two fictional private-military factions fight over flooded coastal industrial zones:
 **Meridian Group** (blue-grey, clean gear) vs **Ashfall Company** (rust and orange, patched-together gear).
 **Content level:** Teen. No gore. A dead soldier falls and fades out after 2 s.
+**2026-12-24, written exception (owner, 2026-12-22: "make it so when you hit somebody, blood comes out"; "I killed a lot of people, but there was no blood"):** a small blood spray on a hit; still no gore, no dismemberment, no persistent blood (no decal on a wall or floor, no pool under a body). The spray is a small red mist puff and a short burst of red droplets from the particle pool when a bullet takes health from a soldier or an animal, bigger for a head hit and for the hit that kills, and sized to be seen at the fighting range (25 to 40 m, a measured area, BL-184); no blood from a blast; a constant `FX.blood` turns it off. Specs: BL-184, BL-40, BL-113, BL-140.
+**2026-12-17, written exception (owner: "Real names for all"; "I insist to use close to real picture, it is not for commercial"):** the table above says we make our own names and shapes. For the gun list only, eight guns carry real names (AK-47, Glock-18, Desert Eagle, AWP, AUG, P90, XM1014, M249; the made-up gun names stay) and three guns are built to the measurements of a real gun: the AK-47 (BL-118), the Desert Eagle (BL-130) and the AWP (BL-131); the last two were added to the exception on 2026-12-17 (owner: "Desert Eagle, AWP"). Nothing else changes: no brand or marking on a model, no copied map, HUD or sound, no gore. Specs: BL-13, BL-118, BL-129, BL-130, BL-131.
 
 ---
 
@@ -111,6 +113,8 @@ Physics runs at a **fixed 60 Hz**, separate from the render frame rate.
 | **Longwatch .338** | Sniper rifle | 100 | none | 45 | 5 | 3.0 | 450 | 1 to head or body (head ×2); a limb hit does not kill |
 | **P-10 sidearm** | Pistol | 34 → 25 | 10 → 20 m | semi-auto | 12 | 1.4 | 150 | 3 |
 | **Frag grenade** | Thrown | 150 → 0 | 0 → 6 m radius | | 1 | | | Fuse 2.5 s, you can hold it |
+
+**2026-12-17 (owner decisions, specs only; this table and the hit-zone line above are the original design and are not rewritten):** real gun names are allowed for the AK-47, Glock-18, Desert Eagle, AWP, AUG, P90, XM1014 and M249 (written exception to §2, "Real names for all"; BL-118, BL-125 to BL-129). Hit zones are head x4, body x1, limbs x0.75 for every gun (BL-20); every actor starts each life with 100 armour and a helmet (BL-119); automatic guns have a 30-shot spray (BL-121); guns have a reserve of rounds and a reload keeps the leftover rounds (BL-122). 2026-12-17: ammo crates dropped by enemy bots exist; the player picks one up by walking over it and gets one more magazine of reserve for each gun in the loadout, up to the starting reserve (owner request, BL-132).
 
 **Attachments** (one slot each: one attachment per primary gun, and the P-10 takes none; each one only changes numbers; all four fit every primary gun, except no Red dot on the Longwatch; the Suppressor also hides the muzzle flash):
 Red dot (clearer sight picture), Extended mag (+50% ammo, +15% ADS time), Suppressor (not shown on the minimap when firing, −15% range), Foregrip (−20% recoil, +10% ADS time).

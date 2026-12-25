@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest'
-import { addEnemy, arena, pitchAt, sim } from '../testing/helpers'
-import { applyShotHit, blast, falloffDamage, gunDamage, linkDeath, regenerate, traceShot, zoneAtHeight } from './damage'
+import { saltworks } from '../map/saltworks'
+import { addEnemy, arena, botWorld, pitchAt, sim } from '../testing/helpers'
+import { applyShotHit, blast, falloffDamage, gunDamage, linkDeath, regenerate, traceShot, zoneAtHeight, type Zone } from './damage'
+import { respawn } from './match'
 import { raycastBoxes, segmentClear } from './raycast'
 import { type Actor, type SimEvent, allActors, createActor, equip } from './state'
-import { BODY, GUNS, HEALTH, MISSILE, ZONE_MULTIPLIER, ticks } from './tuning'
+import { ARMOUR, BODY, FRAG, GUNS, HEALTH, MISSILE, ZONE_MULTIPLIER, ticks } from './tuning'
 
 describe('damage falloff (BL-19)', () => {
   it('Kestrel damage is 30 at 25 m, 22 at 45 m, 22 at 80 m', () => {
@@ -27,21 +29,40 @@ describe('damage falloff (BL-19)', () => {
     expect(falloffDamage('p10', 10)).toBe(GUNS.p10!.damageNear)
     expect(falloffDamage('p10', 20)).toBe(GUNS.p10!.damageFar)
   })
-  it('Longwatch damage is 100 at every range', () => {
-    for (const d of [0, 5, 30, 100, 400]) expect(falloffDamage('longwatch', d)).toBe(100)
+  it('Longwatch damage is 103 at every range (BL-176; 100 before)', () => {
+    for (const d of [0, 5, 30, 100, 400]) expect(falloffDamage('longwatch', d)).toBe(103)
   })
 })
 
 describe('hit zones (BL-20)', () => {
-  it('Kestrel close: head 45, body 30, limb 25.5', () => {
-    expect(gunDamage('kestrel', 5, 'head')).toBe(45)
+  it('Kestrel close: head 120, body 30, limb 22.5 (BL-20)', () => {
+    expect(gunDamage('kestrel', 5, 'head')).toBe(120)
     expect(gunDamage('kestrel', 5, 'body')).toBe(30)
-    expect(gunDamage('kestrel', 5, 'limb')).toBeCloseTo(25.5, 12)
+    expect(gunDamage('kestrel', 5, 'limb')).toBeCloseTo(22.5, 12)
   })
-  it('Longwatch head multiplier is 2', () => {
-    expect(gunDamage('longwatch', 5, 'head')).toBe(200)
-    expect(ZONE_MULTIPLIER.headSniper).toBe(2)
-    expect(gunDamage('longwatch', 5, 'limb')).toBeCloseTo(85, 12) // a limb hit does not kill
+  it("every gun's head multiplier is 4, body 1 and limb 0.75; ZONE_MULTIPLIER has no sniper entry (BL-20)", () => {
+    expect(ZONE_MULTIPLIER).toEqual({ head: 4, body: 1, limb: 0.75 })
+    expect('headSniper' in ZONE_MULTIPLIER).toBe(false)
+    for (const id of Object.keys(GUNS)) {
+      const base = falloffDamage(id, 5)
+      expect(gunDamage(id, 5, 'head')).toBeCloseTo(base * 4, 9)
+      expect(gunDamage(id, 5, 'body')).toBeCloseTo(base, 9)
+      expect(gunDamage(id, 5, 'limb')).toBeCloseTo(base * 0.75, 9)
+    }
+    expect(gunDamage('longwatch', 5, 'head')).toBe(412)
+    expect(gunDamage('longwatch', 5, 'limb')).toBeCloseTo(77.25, 12) // a limb hit does not kill
+  })
+  it('AK-47 close: head 200, body 50, limb 37.5; at 50 m and beyond head 152, body 38, limb 28.5; one head hit kills an unarmoured actor at 5 m, 50 m and 80 m (BL-20, BL-176)', () => {
+    expect([gunDamage('ak47', 5, 'head'), gunDamage('ak47', 5, 'body'), gunDamage('ak47', 5, 'limb')]).toEqual([200, 50, 37.5])
+    for (const d of [50, 80]) expect([gunDamage('ak47', d, 'head'), gunDamage('ak47', d, 'body'), gunDamage('ak47', d, 'limb')]).toEqual([152, 38, 28.5])
+    for (const d of [5, 50, 80]) expect(gunDamage('ak47', d, 'head')).toBeGreaterThanOrEqual(HEALTH.max)
+  })
+  it('a close head hit with the Hornet (100), Wren (120), Harrier (192), Gannet (136), Hailstone (332), P-10 (136) and Longwatch (412) kills an unarmoured 100 HP actor in one hit (BL-20)', () => {
+    const heads: Record<string, number> = { hornet: 100, wren: 120, harrier: 192, gannet: 136, hailstone: 332, p10: 136, longwatch: 412 }
+    for (const [id, dmg] of Object.entries(heads)) {
+      expect(gunDamage(id, 0, 'head')).toBeCloseTo(dmg, 9)
+      expect(gunDamage(id, 0, 'head')).toBeGreaterThanOrEqual(HEALTH.max)
+    }
   })
   it('zone boundaries: a ray at y 1.56 m is head, 1.0 m body, 0.8 m limb (standing)', () => {
     const a = { stance: 'stand' as const }
@@ -332,7 +353,6 @@ describe('kill credit and assists (BL-45)', () => {
 
 describe('glass and blasts (BL-86)', () => {
   const glass = { min: [48, 1, 40] as [number, number, number], max: [52, 2.4, 41] as [number, number, number], material: 'glass' }
-  it.todo('a grenade damages an actor seen through glass (BL-86, M4 grenade)')
   it('ray modes: the solid ray stops at glass, the sight ray passes it and a wall still blocks it (blast() is tested below)', () => {
     // Missiles and grenades are not in the sim yet (M5, BL-83): through the ray functions only. The missile travels the solid
     // ray and stops at the glass; the blast's line of sight to a target's box centre uses the sight ray and passes it.
@@ -381,6 +401,20 @@ describe('missile blast (BL-84, BL-86, BL-45)', () => {
     for (const f of foes) expect(damageOf(ev, f.id)).toBeGreaterThanOrEqual(142)
     expect(foes.map((f) => f.alive)).toEqual([false, false, false])
     expect(w.s.state.player.kills).toBe(3)
+  })
+  it('a blast with selfScale 0 skips its owner: no hit event, no damage-log entry, lastDamageTick unchanged; with selfScale 0.5 he takes half', () => {
+    const w = world()
+    const me = w.s.state.player
+    const near: [number, number, number] = [me.pos[0], 0.9, me.pos[2] - 1]
+    const ev: SimEvent[] = []
+    blast(w.s.state, me, near, { ...PETREL, selfScale: 0 }, allActors(w.s.state), w.s.map, ev)
+    expect(ev.filter((e) => e.type === 'hit')).toHaveLength(0)
+    expect(me.damageLog).toEqual([])
+    expect(me.lastDamageTick).toBe(0)
+    expect(me.hp).toBe(100)
+    blast(w.s.state, me, near, PETREL, allActors(w.s.state), w.s.map, ev)
+    expect(ev.filter((e) => e.type === 'hit')).toHaveLength(1)
+    expect(me.hp).toBeCloseTo(100 - (200 * (1 - 1 / 7)) / 2, 6)
   })
   it('an enemy whose box centre is 8 m from the blast centre takes no damage; one whose box centre is 5 m away takes 57 (±1)', () => {
     const w = world()
@@ -585,5 +619,335 @@ describe('bodyguard link death (BL-91)', () => {
     expect(w.state.player.alive).toBe(true)
     expect(events.filter((e) => e.type === 'kill')).toEqual([{ type: 'kill', tick: 500, actorId: 3, targetId: 2, weapon: 'kestrel', zone: 'body' }])
     expect([w.enemy.kills, w.state.score]).toEqual([1, { A: 0, B: 1 }])
+  })
+})
+
+describe('armour and helmet (BL-119)', () => {
+  const near = (actual: number, expected: number): void => expect(Math.abs(actual - expected), `${actual} vs ${expected}`).toBeLessThan(1e-9)
+  /** An armoured victim (armour 100, helmet true unless stated) 5 m from the player, who is the shooter. */
+  const world = (opts: { armour?: number; helmet?: boolean; hp?: number } = {}) => {
+    const s = sim(arena())
+    const victim = addEnemy(s, 5)
+    victim.armour = opts.armour ?? 100
+    victim.helmet = opts.helmet ?? true
+    victim.hp = opts.hp ?? 100
+    const events: SimEvent[] = []
+    /** One bullet or pellet of `gun` that lands in `zone` at `t` metres. */
+    const shoot = (gun: string, zone: Zone, t = 5): void =>
+      applyShotHit(s.state, s.state.player, gun, { t, pos: [50, 1, 45], normal: [0, 0, 1], target: victim, zone }, events)
+    const hits = (): SimEvent[] => events.filter((e) => e.type === 'hit')
+    return { s, victim, events, shoot, hits }
+  }
+  /** Hits of `gun` in `zone` that kill a 100 HP target, at 1 m (no falloff): armoured means armour 100 and a helmet. */
+  const hitsToKill = (gun: string, zone: Zone, armoured: boolean): number => {
+    const w = world({ armour: armoured ? 100 : 0, helmet: armoured })
+    let n = 0
+    while (w.victim.alive && n < 50) {
+      w.shoot(gun, zone, 1)
+      n++
+    }
+    return n
+  }
+
+  it('armour: every actor starts with armour 100 and helmet true: the player, the bodyguard and every bot, at match start and after each respawn', () => {
+    const w = botWorld(saltworks, { seed: 2, bodyguard: { primary: 'kestrel', secondary: 'p10' } })
+    const everyone = allActors(w.state)
+    expect(everyone.length).toBeGreaterThan(10)
+    expect(everyone.some((a) => a.guardOf !== null)).toBe(true)
+    for (const a of everyone) expect([a.id, a.armour, a.helmet]).toEqual([a.id, ARMOUR.start, true])
+    for (const a of everyone) {
+      a.armour = 3
+      a.helmet = false
+      a.alive = false
+      a.deathTick = w.state.tick
+      respawn(w.state, a, w.map, [])
+      expect([a.id, a.armour, a.helmet]).toEqual([a.id, 100, true])
+    }
+  })
+  it('armour: an AK-47 body hit at 5 m on 100 HP with armour 100 takes 38.75 HP and 5.625 armour; the hit event has damage 38.75 and armourAbsorbed 11.25', () => {
+    const w = world()
+    w.shoot('ak47', 'body')
+    near(w.victim.hp, 100 - 38.75)
+    near(w.victim.armour, 100 - 5.625)
+    const hit = w.hits()[0]!
+    near(hit.damage!, 38.75)
+    near(hit.armourAbsorbed!, 11.25)
+  })
+  it('armour: three AK-47 body hits at 5 m kill an armoured actor and two do not (HP 22.5 left); one AK-47 head hit kills an armoured actor with a helmet, at 5 m and at 50 m (152 gives 117.8)', () => {
+    const w = world()
+    w.shoot('ak47', 'body')
+    w.shoot('ak47', 'body')
+    near(w.victim.hp, 22.5)
+    expect(w.victim.alive).toBe(true)
+    w.shoot('ak47', 'body')
+    expect(w.victim.alive).toBe(false)
+    for (const t of [5, 50]) {
+      const h = world()
+      h.shoot('ak47', 'head', t)
+      expect(h.victim.alive, `${t} m`).toBe(false)
+    }
+    const far = world()
+    far.shoot('ak47', 'head', 50)
+    near(far.hits()[0]!.damage!, 117.8) // 152 less the 34.2 the armour takes
+  })
+  it('armour: a Kestrel head hit at 5 m on an armoured actor with a helmet takes 84 HP and 18 armour, the second kills; five body hits kill, four do not', () => {
+    const w = world()
+    w.shoot('kestrel', 'head')
+    near(w.victim.hp, 16)
+    near(w.victim.armour, 82)
+    w.shoot('kestrel', 'head')
+    expect(w.victim.alive).toBe(false)
+    expect(hitsToKill('kestrel', 'body', true)).toBe(5)
+    const four = world()
+    for (let i = 0; i < 4; i++) four.shoot('kestrel', 'body')
+    expect(four.victim.alive).toBe(true)
+  })
+  it('armour: a head hit on an actor with helmet false takes the full damage (armourAbsorbed 0, armour unchanged); with helmet true and armour 0 it takes the full damage too', () => {
+    const noHelmet = world({ helmet: false })
+    noHelmet.shoot('kestrel', 'head')
+    expect(noHelmet.hits()[0]).toMatchObject({ damage: 120, armourAbsorbed: 0 })
+    expect(noHelmet.victim.armour).toBe(100)
+    const noArmour = world({ armour: 0, helmet: true })
+    noArmour.shoot('kestrel', 'head')
+    expect(noArmour.hits()[0]).toMatchObject({ damage: 120, armourAbsorbed: 0 })
+    expect(noArmour.victim.armour).toBe(0)
+  })
+  it('armour: a limb hit takes the full damage and does not wear the armour, whatever the armour', () => {
+    for (const armour of [0, 40, 100]) {
+      const w = world({ armour })
+      w.shoot('kestrel', 'limb')
+      expect(w.hits()[0], `armour ${armour}`).toMatchObject({ damage: 22.5, armourAbsorbed: 0 })
+      expect(w.victim.armour).toBe(armour)
+      near(w.victim.hp, 77.5)
+    }
+  })
+  it('armour: absorbed is capped at twice the armour left: armour 5 and an AK-47 body hit (11.25 would be absorbed) absorb 10, take 40 HP and leave armour 0; with armour 0 the full damage is taken', () => {
+    const w = world({ armour: 5 })
+    w.shoot('ak47', 'body')
+    expect(w.hits()[0]).toMatchObject({ damage: 40, armourAbsorbed: 10 })
+    near(w.victim.hp, 60)
+    near(w.victim.armour, 0)
+    const bare = world({ armour: 0 })
+    bare.shoot('ak47', 'body')
+    expect(bare.hits()[0]).toMatchObject({ damage: 50, armourAbsorbed: 0 })
+  })
+  it('armour does not regenerate: 10 s after a hit the armour is unchanged while the health has come back (BL-21); a respawn sets it to 100', () => {
+    const w = world()
+    w.s.state.tick = 100
+    w.shoot('kestrel', 'body')
+    const armourAfter = w.victim.armour
+    near(armourAfter, 100 - 4.5)
+    for (let i = 0; i < ticks(10); i++) {
+      w.s.state.tick++
+      regenerate(w.s.state, w.victim)
+    }
+    expect(w.victim.hp).toBe(HEALTH.max)
+    expect(w.victim.armour).toBe(armourAfter)
+    w.victim.alive = false
+    w.victim.deathTick = w.s.state.tick
+    respawn(w.s.state, w.victim, w.s.map, [])
+    expect(w.victim.armour).toBe(100)
+  })
+  it('armour: a protected actor (BL-44) takes no HP damage and no armour wear from a bullet or a blast', () => {
+    const w = world()
+    w.victim.protectedUntil = 500
+    w.s.state.tick = 499
+    w.shoot('kestrel', 'body')
+    w.shoot('kestrel', 'head')
+    blast(w.s.state, w.s.state.player, [50, 0.9, 45], { weapon: 'petrel', damage: 200, radius: 7 }, allActors(w.s.state), w.s.map, w.events)
+    expect(w.hits().filter((e) => e.targetId === w.victim.id)).toEqual([])
+    expect([w.victim.hp, w.victim.armour]).toEqual([100, 100])
+  })
+  it('armour: a blast (Petrel, frag grenade, Barrage shell) and a Wasp drone hit ignore armour: armourAbsorbed 0 and the armour unchanged', () => {
+    // A drone hit has no zone and weapon wasp; the sim has no drone code yet, so the rule is checked on the blast path, which also has no zone.
+    for (const weapon of ['petrel', 'frag', 'barrage', 'wasp']) {
+      const w = world()
+      blast(w.s.state, w.s.state.player, [50, 0.9, 45], { weapon, damage: 60, radius: 7 }, allActors(w.s.state), w.s.map, w.events)
+      const hit = w.hits().find((e) => e.targetId === w.victim.id)!
+      expect(hit, weapon).toMatchObject({ armourAbsorbed: 0 })
+      near(hit.damage!, 60) // the blast centre is the victim's box centre: no falloff
+      expect(w.victim.armour, weapon).toBe(100)
+    }
+  })
+  it('armour: each pellet of a Breaker-12 shot applies the rule on its own: six body pellets at 6 m kill an armoured actor and five do not (5 x 16.8 = 84; BL-176, it was seven and six of 14.4)', () => {
+    const five = world()
+    for (let i = 0; i < 5; i++) five.shoot('breaker12', 'body', 6)
+    expect(five.victim.alive).toBe(true)
+    near(five.victim.hp, 100 - 5 * 16.8)
+    five.shoot('breaker12', 'body', 6)
+    expect(five.victim.alive).toBe(false)
+  })
+  it('armour: the hits-to-kill table of BL-119 holds for every row', () => {
+    // [gun, head un, head armoured, body un, body armoured, limb] for the guns that exist; the Breaker-12 is counted in pellets.
+    const rows: [string, number, number, number, number, number][] = [
+      ['kestrel', 1, 2, 4, 5, 5],
+      ['hornet', 1, 2, 4, 7, 6],
+      ['wren', 1, 2, 4, 6, 5],
+      ['harrier', 1, 1, 3, 3, 3],
+      ['gannet', 1, 1, 3, 4, 4],
+      ['hailstone', 1, 1, 2, 2, 2],
+      ['longwatch', 1, 1, 1, 1, 2],
+      ['ak47', 1, 1, 2, 3, 3], // the AK-47
+      ['p10', 1, 2, 3, 6, 4],
+      ['breaker12', 2, 2, 5, 6, 7],
+      // the deferred rows of the seven new guns (BL-125 to BL-128); the XM1014 is counted in pellets
+      ['m249', 1, 2, 4, 5, 5],
+      ['aug', 1, 2, 4, 5, 5],
+      ['p90', 2, 2, 5, 7, 6],
+      ['awp', 1, 1, 1, 1, 2],
+      ['glock18', 1, 2, 4, 8, 5],
+      ['deagle', 1, 1, 2, 2, 2], // P9: 75 at 1 m, 2 hits through armour too (69.75), limb 56.25 (2 hits up to about 18.7 m)
+      ['xm1014', 2, 2, 6, 7, 8],
+    ]
+    expect(rows.map((r) => r[0]).sort()).toEqual(Object.keys(GUNS).filter((id) => id !== 'petrel').sort()) // every hitscan gun has its row (17 + the Petrel's blast = the 18 of the table)
+    for (const [gun, headUn, headArm, bodyUn, bodyArm, limb] of rows) {
+      expect(hitsToKill(gun, 'head', false), `${gun} head un`).toBe(headUn)
+      expect(hitsToKill(gun, 'head', true), `${gun} head armoured`).toBe(headArm)
+      expect(hitsToKill(gun, 'body', false), `${gun} body un`).toBe(bodyUn)
+      expect(hitsToKill(gun, 'body', true), `${gun} body armoured`).toBe(bodyArm)
+      expect(hitsToKill(gun, 'limb', false), `${gun} limb un`).toBe(limb)
+      expect(hitsToKill(gun, 'limb', true), `${gun} limb armoured`).toBe(limb)
+    }
+    // Values inside the table: the AK-47 and the P-10.
+    const ak = world()
+    ak.shoot('ak47', 'head')
+    near(ak.hits()[0]!.damage!, 155)
+    const p10 = world()
+    p10.shoot('p10', 'body', 1)
+    near(p10.hits()[0]!.damage!, 17)
+  })
+  it('armour: the worked numbers of BL-125 to BL-128: Glock-18 14.1 per body hit and 56.4 per head hit (BL-176; 11.75 and 47 before), Desert Eagle 69.75 and 279, AWP 112.125 per body hit, P90 66.24 per head hit', () => {
+    const glock = world()
+    glock.shoot('glock18', 'body', 5)
+    near(glock.hits()[0]!.damage!, 14.1)
+    near(glock.hits()[0]!.armourAbsorbed!, 15.9)
+    for (let i = 0; i < 6; i++) glock.shoot('glock18', 'body', 5)
+    near(glock.victim.hp, 100 - 7 * 14.1) // seven hits leave 1.3 HP and armour 44.35, the eighth kills
+    near(glock.victim.armour, 100 - 7 * 7.95)
+    expect(glock.victim.alive).toBe(true)
+    glock.shoot('glock18', 'body', 5)
+    expect(glock.victim.alive).toBe(false)
+    const glockHead = world()
+    glockHead.shoot('glock18', 'head', 5)
+    near(glockHead.hits()[0]!.damage!, 56.4)
+    const deagle = world()
+    deagle.shoot('deagle', 'body', 5)
+    near(deagle.hits()[0]!.damage!, 69.75)
+    const deagleHead = world()
+    deagleHead.shoot('deagle', 'head', 5)
+    near(deagleHead.hits()[0]!.damage!, 279)
+    expect(deagleHead.victim.alive).toBe(false)
+    const awp = world()
+    awp.shoot('awp', 'body', 5)
+    near(awp.hits()[0]!.damage!, 112.125)
+    expect(awp.victim.alive).toBe(false)
+    const p90 = world()
+    p90.shoot('p90', 'head', 5)
+    near(p90.hits()[0]!.damage!, 66.24)
+    expect(p90.victim.alive).toBe(true)
+  })
+  it('armoured Desert Eagle (P9): 2 body hits at 5 m kill an actor with armour 100 and a helmet (69.75 each, the first leaves 30.25 HP and armour 97.375) and 1 does not; the same at 28 m (51.15 each); 1 head hit kills at 5 m (279) and at 28 m (204.6); a limb hit takes 56.25 with no wear', () => {
+    for (const [t, body, head] of [[5, 69.75, 279], [28, 51.15, 204.6]] as const) {
+      const w = world()
+      w.shoot('deagle', 'body', t)
+      near(w.hits()[0]!.damage!, body)
+      expect(w.victim.alive, `${t} m one hit`).toBe(true)
+      if (t === 5) {
+        near(w.victim.hp, 30.25)
+        near(w.victim.armour, 97.375)
+      }
+      w.shoot('deagle', 'body', t)
+      expect(w.victim.alive, `${t} m two hits`).toBe(false)
+      const h = world()
+      h.shoot('deagle', 'head', t)
+      near(h.hits()[0]!.damage!, head)
+      expect(h.victim.alive, `${t} m head`).toBe(false)
+    }
+    const limb = world()
+    limb.shoot('deagle', 'limb', 5)
+    near(limb.hits()[0]!.damage!, 56.25)
+    near(limb.victim.armour, 100)
+  })
+  it('P90 head hit (96) does not kill an unarmoured 100 HP actor and a second one does (BL-119 consequence 3, BL-127)', () => {
+    expect(gunDamage('p90', 5, 'head')).toBeCloseTo(96, 9)
+    const w = world({ armour: 0, helmet: false })
+    w.shoot('p90', 'head', 5)
+    near(w.victim.hp, 4)
+    expect(w.victim.alive).toBe(true)
+    w.shoot('p90', 'head', 5)
+    expect(w.victim.alive).toBe(false)
+  })
+  it('armour: the damage log records the HP loss, and an assist counts HP lost after armour (BL-45)', () => {
+    const w = world()
+    w.shoot('kestrel', 'body')
+    near(w.victim.damageLog[0]!.amount, 21)
+    // Two Hornet body hits cost 15 HP each against armour: 30 HP lost, an assist; one costs 15, below the 20 needed.
+    const run = (hornetHits: number) => {
+      const x = world()
+      const helper = addEnemy(x.s, 20, 4, 'A')
+      helper.armour = 0
+      x.s.state.tick = 500
+      for (let i = 0; i < hornetHits; i++) applyShotHit(x.s.state, helper, 'hornet', { t: 5, pos: [50, 1, 45], normal: [0, 0, 1], target: x.victim, zone: 'body' }, x.events)
+      for (let i = 0; i < 6 && x.victim.alive; i++) x.shoot('kestrel', 'body')
+      expect(x.victim.alive).toBe(false)
+      return helper.assists
+    }
+    expect(run(1)).toBe(0)
+    expect(run(2)).toBe(1)
+  })
+  it('armour and helmet are on every actor and survive a JSON round trip; the Hailstone and Longwatch consequences hold: one Hailstone body hit leaves an armoured actor at 33.6 HP, one Longwatch body hit kills him (100.425; BL-176)', () => {
+    const s = sim(arena())
+    const copy = JSON.parse(JSON.stringify(s.state)) as typeof s.state
+    expect(copy.player).toMatchObject({ armour: 100, helmet: true })
+    expect(copy).toEqual(s.state)
+    const hailstone = world()
+    hailstone.shoot('hailstone', 'body')
+    near(hailstone.victim.hp, 33.6)
+    const longwatch = world()
+    longwatch.shoot('longwatch', 'body')
+    expect(longwatch.victim.alive).toBe(false)
+  })
+})
+
+describe('frag grenade blast radius (BL-55 rules 5, 10)', () => {
+  const FRAG_SPEC = { weapon: 'frag', damage: FRAG.damageNear, radius: FRAG.radius, selfRadius: FRAG.selfRadius }
+  /** The blast centre is at (20, 0.9, 20); an enemy is stood `d` m from it along +x, box centre level with it, in an empty arena (a clear line). */
+  const blastAt = (ds: number[]) => {
+    const s = sim(arena())
+    const foes = ds.map((d, i) => {
+      const a = createActor(2 + i, 'B', [20 + d, 0, 20], 0)
+      s.state.bots.push(a)
+      return a
+    })
+    const events: SimEvent[] = []
+    blast(s.state, s.state.player, [20, 0.9, 20], FRAG_SPEC, allActors(s.state), s.map, events)
+    return { foes, events }
+  }
+  const damageOf = (events: SimEvent[], id: number): number | undefined => events.find((e) => e.type === 'hit' && e.targetId === id)?.damage
+
+  it('grenade damage is 10,000 at 0 m, 6,000 at 20 m, 5,000 at 25 m, 200 at 49 m, 100 (within 0.1) at 49.5 m, and nothing at 51 m and at exactly 50 m; an enemy at 49.4 m dies from 100 hp (damage 120) and one at 49.9 m lives with 80', () => {
+    const { foes, events } = blastAt([0, 20, 25, 49, 49.5, 51, 50, 49.4, 49.9])
+    expect(damageOf(events, 2)).toBe(10000)
+    expect(damageOf(events, 3)).toBeCloseTo(6000, 6)
+    expect(damageOf(events, 4)).toBeCloseTo(5000, 6)
+    expect(damageOf(events, 5)).toBeCloseTo(200, 6)
+    expect(damageOf(events, 6)).toBeCloseTo(100, 1)
+    expect(damageOf(events, 7)).toBeUndefined() // 51 m
+    expect(damageOf(events, 8)).toBeUndefined() // exactly 50 m
+    expect(foes[7]!.alive).toBe(false)
+    expect(damageOf(events, 9)).toBeCloseTo(120, 6)
+    expect(damageOf(events, 10)).toBeCloseTo(20, 6)
+    expect(foes[8]!.alive).toBe(true)
+    expect(foes[8]!.hp).toBeCloseTo(80, 6)
+  })
+
+  it('a target at radius - 1 m (49 m) with a clear line dies (damage 200), a target at radius + 1 m (51 m) takes 0 damage and gets no hit event, and a target at 25 m is killed too (damage 5,000), all read from `FRAG.radius`, not from the number 50', () => {
+    const { foes, events } = blastAt([FRAG.radius - 1, FRAG.radius + 1, 25])
+    expect(foes[0]!.alive).toBe(false)
+    expect(damageOf(events, 2)).toBeCloseTo(200, 6)
+    expect(foes[1]!.hp).toBe(100)
+    expect(events.some((e) => e.type === 'hit' && e.targetId === 3)).toBe(false)
+    expect(foes[2]!.alive).toBe(false)
+    expect(damageOf(events, 4)).toBeCloseTo(5000, 6)
   })
 })

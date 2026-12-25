@@ -7,12 +7,14 @@ import { createActor, createState } from '../sim/state'
 import { BODY, DEATH, GUNS, ticks } from '../sim/tuning'
 import { cie76Hex } from '../testing/colour'
 import { MOTION, stride } from './motion'
-import { actorPose, AIM, createActorViews, GUN_MOUNT, NEUTRAL_TOKENS, TEAM_TOKENS } from './actors'
+import { actorPose, AIM, createActorViews, GUN_MOUNT, NEUTRAL_TOKENS, type PartInfo, TEAM_TOKENS } from './actors'
 import { triangles } from './geo'
 import { type GunClass, GUN_TOKENS, gunClassOf, gunGeometry, silhouette } from './guns'
 import { cap, finish } from './kit'
 import { CAMO_TOKENS, MK } from './surface'
 import { stubDetail } from '../testing/scenes'
+import { buildFigure8, copyPose } from './testing/figure8'
+import { bodyOf as bodyMesh, partOf } from './testing/parts'
 import type { FigureDetail } from './world'
 
 type Level = 'near' | 'far'
@@ -27,10 +29,10 @@ const withMotion = (on: boolean, fn: () => void): void => {
   }
 }
 const PART_NAMES = ['body', 'armL', 'armR', 'thighL', 'thighR', 'shinL', 'shinR', 'gun']
-const GUN_OF: Record<GunClass, string> = { rifle: 'kestrel', smg: 'hornet', shotgun: 'breaker12', marksman: 'harrier', sniper: 'longwatch', lmg: 'gannet', launcher: 'petrel', pistol: 'p10' }
+const GUN_OF: Record<GunClass, string> = { rifle: 'kestrel', smg: 'hornet', shotgun: 'breaker12', marksman: 'harrier', sniper: 'longwatch', lmg: 'gannet', launcher: 'petrel', pistol: 'p10', stamped: 'ak47', heavypistol: 'deagle', boltsniper: 'awp' }
 /** The class caps of the gun mesh: the upper ends of the near and far rows of the table of BL-99. */
-const NEAR_GUN_CAP: Record<GunClass, number> = { pistol: 700, smg: 1800, rifle: 2800, shotgun: 1600, marksman: 2600, sniper: 2400, lmg: 2700, launcher: 1600 }
-const FAR_GUN_CAP: Record<GunClass, number> = { pistol: 200, smg: 450, rifle: 500, shotgun: 450, marksman: 500, sniper: 500, lmg: 500, launcher: 300 }
+const NEAR_GUN_CAP: Record<GunClass, number> = { pistol: 700, smg: 1800, rifle: 2800, shotgun: 1600, marksman: 2600, sniper: 2400, lmg: 2700, launcher: 1600, stamped: 2800, heavypistol: 1100, boltsniper: 2800 }
+const FAR_GUN_CAP: Record<GunClass, number> = { pistol: 200, smg: 450, rifle: 500, shotgun: 450, marksman: 500, sniper: 500, lmg: 500, launcher: 300, stamped: 500, heavypistol: 300, boltsniper: 500 }
 const EPS = 1e-6 // float32 vertices
 const abs = Math.abs
 const material = (m: THREE.Mesh) => m.material as THREE.MeshStandardMaterial
@@ -42,12 +44,16 @@ function setup(level: Level = 'near', detail: FigureDetail | null = null) {
   const views = createActorViews(null, detail)
   const roots = views.group.children as THREE.Group[]
   const root = (id: number) => roots.find((r) => r.userData.actorId === id)!
-  const part = (id: number, name: string) => root(id).getObjectByName(name) as THREE.Mesh
-  const meshes = (id: number) => {
+  /** The figure's draw objects: the skinned body mesh and the gun mesh (BL-137: two draw calls). */
+  const draws = (id: number) => {
     const out: THREE.Mesh[] = []
     root(id).traverse((o) => ((o as THREE.Mesh).isMesh ? out.push(o as THREE.Mesh) : 0))
     return out
   }
+  const bodyOf = (id: number) => bodyMesh(root(id))
+  /** A rig part as a mesh: for the seven body parts a stand-in mesh whose geometry is the part's vertex range of the merged geometry (`src/render/testing/parts.ts`), for the gun the real gun mesh. */
+  const part = (id: number, name: string): THREE.Mesh => partOf(root(id), name)
+  const meshes = (id: number) => PART_NAMES.map((n) => part(id, n))
   const bot = state.bots[0]!
   const feet = (id: number) => new THREE.Vector3(...state.bots.find((b) => b.id === id)!.pos)
   /** Puts the player `d` m from a bot (default 5 m near, 20 m far) and updates the views. */
@@ -56,16 +62,22 @@ function setup(level: Level = 'near', detail: FigureDetail | null = null) {
   }
   place()
   views.update(state)
-  expect(meshes(bot.id).every((m) => m.userData.lod === level), `the figure is at the ${level} level`).toBe(true)
+  expect(PART_NAMES.every((n) => (root(bot.id).userData.parts as Record<string, PartInfo>)[n]!.lod === level), `the figure is at the ${level} level`).toBe(true)
   /** World vertices of the named parts relative to the figure's feet; `only` picks vertex indices per part. */
   const verts = (id: number, names: string[], only?: (name: string, geo: THREE.BufferGeometry) => number[]): THREE.Vector3[] => {
     root(id).updateMatrixWorld(true)
     const out: THREE.Vector3[] = []
     const f = feet(id)
+    const skinned = bodyOf(id)
     for (const n of names) {
       const m = part(id, n)
       const p = m.geometry.getAttribute('position')
-      for (const i of only ? only(n, m.geometry) : Array.from({ length: p.count }, (_, k) => k)) out.push(new THREE.Vector3().fromBufferAttribute(p, i).applyMatrix4(m.matrixWorld).sub(f))
+      const first = n === 'gun' ? 0 : (root(id).userData.parts as Record<string, PartInfo>)[n]!.first
+      for (const i of only ? only(n, m.geometry) : Array.from({ length: p.count }, (_, k) => k)) {
+        // the body parts are skinned: the vertex of the merged geometry at the pose of the bones; the gun is a mesh
+        if (n === 'gun') out.push(new THREE.Vector3().fromBufferAttribute(p, i).applyMatrix4(m.matrixWorld).sub(f))
+        else out.push(skinned.getVertexPosition(first + i, new THREE.Vector3()).applyMatrix4(skinned.matrixWorld).sub(f))
+      }
     }
     return out
   }
@@ -83,7 +95,7 @@ function setup(level: Level = 'near', detail: FigureDetail | null = null) {
     return Array.from({ length: a.count }, (_, i) => i).filter((i) => a.getX(i) === mk)
   }
   const bounds = (vs: THREE.Vector3[]) => new THREE.Box3().setFromPoints(vs)
-  return { state, views, roots, root, part, meshes, verts, token, kind, bounds, bot, place }
+  return { state, views, roots, root, part, meshes, draws, verts, token, kind, bounds, bot, place }
 }
 
 /** A line that runs at the near level, and again at the far level when BL-103 asks for it. */
@@ -123,14 +135,32 @@ function markArea(g: THREE.BufferGeometry, hex: number, axis?: THREE.Vector3, on
 }
 
 describe('humanoid figures v3: real soldiers (BL-98, BL-88, BL-31, BL-40)', () => {
-  it('the figure is 8 meshes named body, armL, armR, thighL, thighR, shinL, shinR and gun', () => {
-    const { bot, meshes } = setup()
+  it('the eight named parts exist on every figure as rig nodes, with the same pivots and sizes as before, whatever the draw-call merge, and userData.parts gives each part\'s vertex range (BL-137 rule 2)', () => {
+    const { bot, meshes, root, draws } = setup()
     expect(
       meshes(bot.id)
         .map((m) => m.name)
         .sort(),
     ).toEqual([...PART_NAMES].sort())
     expect(meshes(bot.id)).toHaveLength(8)
+    // the rig: the eleven pivots under the root, `weaponPivot` and the muzzle survive
+    for (const n of ['tilt', 'rig', 'upper', 'weaponPivot', 'shoulderL', 'shoulderR', 'hipL', 'hipR', 'kneeL', 'kneeR']) expect(root(bot.id).getObjectByName(n), n).toBeDefined()
+    const y = (n: string) => root(bot.id).getObjectByName(n)!.getWorldPosition(new THREE.Vector3()).y
+    root(bot.id).updateMatrixWorld(true)
+    expect([y('upper'), y('shoulderL'), y('hipL'), y('kneeL')].map((v) => +v.toFixed(3))).toEqual([0.9, 1.47, 0.9, 0.46].map((v) => +(v + bot.pos[1]).toFixed(3)))
+    // userData.parts: the ranges tile the merged geometry, one entry for each name, the pivots as the rig has them
+    const parts = root(bot.id).userData.parts as Record<string, PartInfo>
+    expect(Object.keys(parts).sort()).toEqual([...PART_NAMES].sort())
+    let next = 0
+    for (const n of ['body', 'armL', 'armR', 'thighL', 'thighR', 'shinL', 'shinR']) {
+      expect(parts[n]!.first, n).toBe(next)
+      expect(parts[n]!.count, n).toBeGreaterThan(0)
+      next += parts[n]!.count
+    }
+    expect(next).toBe(draws(bot.id).find((m) => m.name === 'figureBody')!.geometry.getAttribute('position').count)
+    expect(parts.thighL!.pivot.toArray()).toEqual([-0.09, 0.9, 0])
+    // the gun is a mesh of its own, so a figure is two draw objects
+    expect(draws(bot.id).map((m) => m.name).sort()).toEqual(['figureBody', 'gun'])
   })
 
   it('each figure has exactly one material, a MeshStandardMaterial with vertexColors true, shared by all 8 meshes; two figures do not share a material; setting one figure\'s death fade leaves the other at opacity 1', () => {
@@ -216,7 +246,7 @@ describe('humanoid figures v3: real soldiers (BL-98, BL-88, BL-31, BL-40)', () =
     }
   })
 
-  it('twelve figures add at most 96 meshes and 96 draw objects; on Longshore 15 figures add at most 120', () => {
+  it('twelve figures add at most 4 x 11 = 44 draw objects (4 a figure at most, BL-137 rule 2) and in fact 2 each; on Longshore 15 figures add at most 4 x 15 = 60', () => {
     const count = (state: ReturnType<typeof createState>) => {
       const views = createActorViews()
       views.update(state)
@@ -230,14 +260,16 @@ describe('humanoid figures v3: real soldiers (BL-98, BL-88, BL-31, BL-40)', () =
     state.bots.push(createActor(60, 'A', saltworks.spawns[0]!.pos, 0))
     const twelve = count(state)
     expect(twelve.figures).toBe(12)
-    expect(twelve.meshes).toBeLessThanOrEqual(96)
-    expect(twelve.draws).toBeLessThanOrEqual(96)
+    expect(twelve.meshes).toBeLessThanOrEqual(4 * 12)
+    expect(twelve.draws).toBeLessThanOrEqual(4 * 12)
+    expect(twelve.draws).toBe(2 * 12)
     const lon = createState(longshore, { mode: 'tdm', difficulty: 'regular', seed: 1 })
     for (let i = 0; i < 15; i++) lon.bots.push(createActor(2 + i, i % 2 ? 'A' : 'B', longshore.spawns[i]!.pos, 0))
     const fifteen = count(lon)
     expect(fifteen.figures).toBe(15)
-    expect(fifteen.meshes).toBeLessThanOrEqual(120)
-    expect(fifteen.draws).toBeLessThanOrEqual(120)
+    expect(fifteen.meshes).toBeLessThanOrEqual(4 * 15)
+    expect(fifteen.draws).toBeLessThanOrEqual(4 * 15)
+    expect(fifteen.draws).toBe(2 * 15)
   })
 
   both('a standing figure\'s body, thighs and shins lie inside 0.6 x 1.8 x 0.6 at yaw 0, every vertex of body is within 0.35 m horizontally of the centre line at yaw 45 degrees and the arms within 0.55 m, no vertex of any mesh is below y -0.01, thigh and shin vertices are at y 0.90 or lower, the carrier and the belt at y 0.90 or higher, the arms lie within |x| 0.30 and |z| 0.55, the shoulder width is at most 0.44 m (the x extent of the coyote-coloured and camo-kind vertices of `body` above y 1.30 together with the vertices of both arms above y 1.30), the highest vertex of the helmet is at y 1.796 to 1.800, the gloves lie within |z| 0.52, the hydration pack ends at z +0.26 or less and the butt pack at z +0.15 or less', (level) => {
@@ -317,10 +349,11 @@ describe('humanoid figures v3: real soldiers (BL-98, BL-88, BL-31, BL-40)', () =
   })
 
   both('a crouching figure keeps full-length legs: scale of every thigh and shin mesh and pivot is 1 in all axes', (level) => {
-    const { state, bot, views, root } = setup(level)
+    const { state, bot, views, root, part } = setup(level)
     bot.stance = 'crouch'
     views.update(state)
-    for (const n of ['thighL', 'thighR', 'shinL', 'shinR', 'hipL', 'hipR', 'kneeL', 'kneeR']) expect(root(bot.id).getObjectByName(n)!.scale.toArray(), n).toEqual([1, 1, 1])
+    for (const n of ['thighL', 'thighR', 'shinL', 'shinR']) expect(part(bot.id, n).scale.toArray(), n).toEqual([1, 1, 1])
+    for (const n of ['hipL', 'hipR', 'kneeL', 'kneeR']) expect(root(bot.id).getObjectByName(n)!.scale.toArray(), n).toEqual([1, 1, 1])
   })
 
   both('a crouching figure\'s knee is bent 120 degrees within 5 degrees (the angle between the hip-to-knee and knee-to-ankle directions, read from the world matrices of the hip and knee pivots: thigh 62 degrees forward plus shin 58 degrees back; the knee-to-ankle direction is the knee pivot\'s local -y axis in world space), its hip pivot is at y 0.45 within 0.02, and its knee pivot is inside the hit box with at least 0.08 m margin to the box face at z -0.30', (level) => {
@@ -670,7 +703,7 @@ describe('humanoid figures v3: real soldiers (BL-98, BL-88, BL-31, BL-40)', () =
     }
   })
 
-  it('each arm\'s forward end (the glove vertex with the lowest z) lies within 0.10 m of the bounding box of the gun mesh (0.12 m for the pistol class), for every gun class, standing idle and crouched; the glove vertices are the vertices that carry the glove colour token', () => {
+  it('each arm\'s forward end (the glove vertex with the lowest z) lies within 0.10 m of the bounding box of the gun mesh (0.12 m for the pistol and heavypistol classes, BL-130), for every gun class, standing idle and crouched; the glove vertices are the vertices that carry the glove colour token', () => {
     const { state, bot, views, root, part, token } = setup()
     bot.yaw = 0
     for (const [cls, gun] of Object.entries(GUN_OF)) {
@@ -690,10 +723,28 @@ describe('humanoid figures v3: real soldiers (BL-98, BL-88, BL-31, BL-40)', () =
             if (!tip || w.z < tip.z) tip = w
           }
           const local = gm.worldToLocal(tip!.clone()) // the tight box of the gun mesh, in its own frame
-          expect(gm.geometry.boundingBox!.distanceToPoint(local), `${cls} ${stance} ${n}`).toBeLessThanOrEqual(cls === 'pistol' ? 0.12 : 0.1)
+          expect(gm.geometry.boundingBox!.distanceToPoint(local), `${cls} ${stance} ${n}`).toBeLessThanOrEqual(cls === 'pistol' || cls === 'heavypistol' ? 0.12 : 0.1)
         }
       }
     }
+  })
+
+  it("GUN_MOUNT has a row for heavypistol within 0.03 m of the pistol's pos on y and z (the builder's shift is dy +0.01, dz +0.03), x as the pistol's, pitch -0.45 and yaw 0.12 (BL-130; the glove line above checks the arms)", () => {
+    const m = GUN_MOUNT.heavypistol
+    const p = GUN_MOUNT.pistol
+    expect(m.pos[0]).toBe(p.pos[0])
+    expect(abs(m.pos[1] - p.pos[1])).toBeLessThanOrEqual(0.03 + 1e-9)
+    expect(abs(m.pos[2] - p.pos[2])).toBeLessThanOrEqual(0.03 + 1e-9)
+    expect([m.pitch, m.yaw]).toEqual([-0.45, 0.12])
+  })
+
+  it("GUN_MOUNT has a row for boltsniper within 0.03 m of the sniper's pos on y and z (the builder's shift is dy -0.0087, dz -0.0179: 0.02 m forward along the gun frame), x as the sniper's, pitch -0.45 and yaw 0.12 (BL-131; the glove line above checks the arms at 0.10 m)", () => {
+    const m = GUN_MOUNT.boltsniper
+    const s = GUN_MOUNT.sniper
+    expect(m.pos[0]).toBe(s.pos[0])
+    expect(abs(m.pos[1] - s.pos[1])).toBeLessThanOrEqual(0.03 + 1e-9)
+    expect(abs(m.pos[2] - s.pos[2])).toBeLessThanOrEqual(0.03 + 1e-9)
+    expect([m.pitch, m.yaw]).toEqual([-0.45, 0.12])
   })
 
   it('GUN_MOUNT.rifle is pos (0.0837, 0.5125, -0.1108) within 0.005, pitch -0.45 and yaw 0.12 within 0.01', () => {
@@ -750,10 +801,13 @@ describe('humanoid figures v3: real soldiers (BL-98, BL-88, BL-31, BL-40)', () =
     expect(bounds(verts(bot.id, ['body'])).max.y).toBeGreaterThan(1.7)
   })
 
-  it('the held gun class of a figure follows the table for each of the ten guns, checked with an actor given the Petrel (launcher) or the Hailstone, since bots never carry them', () => {
+  it('the held gun class of a figure follows the table for each of the eighteen guns, checked with an actor given the Petrel (launcher) or the Hailstone, since bots never carry them', () => {
     const { state, bot, views, part } = setup()
-    const table: Record<string, string> = { kestrel: 'rifle', hornet: 'smg', wren: 'smg', breaker12: 'shotgun', harrier: 'marksman', longwatch: 'sniper', gannet: 'lmg', hailstone: 'lmg', p10: 'pistol', petrel: 'launcher' }
-    expect(Object.keys(table)).toHaveLength(10)
+    const table: Record<string, string> = {
+      kestrel: 'rifle', hornet: 'smg', wren: 'smg', breaker12: 'shotgun', harrier: 'marksman', longwatch: 'sniper', gannet: 'lmg', hailstone: 'lmg', p10: 'pistol', petrel: 'launcher', ak47: 'stamped',
+      glock18: 'pistol', deagle: 'heavypistol', awp: 'boltsniper', aug: 'marksman', p90: 'smg', xm1014: 'shotgun', m249: 'lmg',
+    }
+    expect(Object.keys(table)).toHaveLength(18)
     for (const [gun, cls] of Object.entries(table)) {
       bot.weapon = gun
       views.update(state)
@@ -1371,7 +1425,7 @@ describe('soldier aim pose and gait (BL-115)', () => {
     bot.aimPitch = 0
     frames(views, state, 0.3)
     const gun = root(bot.id).getObjectByName('gun')!
-    const arm = root(bot.id).getObjectByName('armR')!
+    const arm = root(bot.id).getObjectByName('shoulderR')! // the pivot the arm hangs from
     const rel = (): THREE.Vector3 => {
       root(bot.id).updateMatrixWorld(true)
       return new THREE.Vector3().setFromMatrixPosition(gun.matrixWorld).sub(new THREE.Vector3().setFromMatrixPosition(arm.matrixWorld)).applyMatrix4(new THREE.Matrix4().extractRotation(views.weaponPivot(bot.id)!.matrixWorld).invert())
@@ -1603,7 +1657,7 @@ describe('soldier aim pose and gait (BL-115)', () => {
     expect(Math.abs(euler(sp.views.weaponPivot(sp.bot.id)!).y)).toBeLessThanOrEqual(0.02)
   })
 
-  it("the figure still has 8 meshes and fits its box as BL-98 says (legs may leave it by the stride)", () => {
+  it("the figure still has its 8 named parts and fits its box as BL-98 says (legs may leave it by the stride)", () => {
     const { state, bot, views, meshes, verts, bounds } = setup()
     bot.yaw = 0
     bot.vel = [6.5, 0, 0]
@@ -1614,5 +1668,112 @@ describe('soldier aim pose and gait (BL-115)', () => {
     expect(b.max.y).toBeLessThanOrEqual(1.8 + 1e-3)
     expect(Math.max(abs(b.min.x), abs(b.max.x))).toBeLessThanOrEqual(0.3 + 1e-3)
     expect(b.max.z).toBeLessThanOrEqual(0.35 + 0.2) // the carrier leans forward at sprint speed
+  })
+})
+
+// ---- BL-137: the merged figure against the 8-mesh oracle, and the distant level ------------------------------------------------------------
+
+describe('the merged figure (BL-137)', () => {
+  const POSES = ['idle', 'walk', 'sprint', 'crouch', 'dead'] as const
+  /** Puts bot 0 in a pose and runs the frames; the oracle is the 8-mesh figure of `src/render/testing/figure8.ts`, posed by copying the pivots. */
+  function maxDifference(level: Level, pose: (typeof POSES)[number], team: 'A' | 'B', motion: boolean): number {
+    let worst = 0
+    withMotion(motion, () => {
+      const { state, bot, views, root, draws, place } = setup(level)
+      bot.team = team
+      bot.yaw = 0.7
+      bot.aimPitch = 0.3
+      place(bot, level === 'near' ? 5 : 20)
+      if (pose === 'walk' || pose === 'sprint') {
+        bot.vel = pose === 'walk' ? [1.5, 0, 0.6] : [4, 0, 1]
+        bot.sprinting = pose === 'sprint'
+      }
+      if (pose === 'crouch') bot.stance = 'crouch'
+      if (pose === 'dead') {
+        bot.alive = false
+        bot.deathTick = state.tick
+      }
+      for (let i = 0; i < 30; i++) {
+        state.tick += pose === 'dead' ? 2 : 1
+        views.update(state, 1 / 60)
+      }
+      const oracle = buildFigure8(team, level, gunClassOf(bot.weapon))
+      const r = root(bot.id)
+      copyPose(r, oracle.root)
+      r.updateMatrixWorld(true)
+      oracle.root.updateMatrixWorld(true)
+      const skinned = draws(bot.id).find((m) => m.name === 'figureBody') as THREE.SkinnedMesh
+      const info = r.userData.parts as Record<string, PartInfo>
+      const v = new THREE.Vector3()
+      const w = new THREE.Vector3()
+      for (const n of ['body', 'armL', 'armR', 'thighL', 'thighR', 'shinL', 'shinR']) {
+        const old = oracle.parts[n as keyof typeof oracle.parts]
+        const p = old.geometry.getAttribute('position')
+        expect(info[n]!.count, `${n} vertex count`).toBe(p.count)
+        for (let i = 0; i < p.count; i++) {
+          v.fromBufferAttribute(p, i).applyMatrix4(old.matrixWorld)
+          skinned.getVertexPosition(info[n]!.first + i, w).applyMatrix4(skinned.matrixWorld)
+          worst = Math.max(worst, v.distanceTo(w))
+          // the surface patterns read `position + blShift`: the part's own old local coordinates, so the camo of a limb is the one of the 8-mesh build (fix-1, review 1 render SHOULD 1)
+          const k = info[n]!.first + i
+          const sh = skinned.geometry.getAttribute('blShift')
+          const ps = skinned.geometry.getAttribute('position')
+          for (const get of ['getX', 'getY', 'getZ'] as const) worst = Math.max(worst, Math.abs(ps[get](k) + sh[get](k) - p[get](i)))
+        }
+      }
+      // the gun is the same mesh on the same pivot: its world matrix equals the oracle's
+      const gun = r.getObjectByName('gun')!
+      const a = gun.matrixWorld.elements
+      const b = oracle.parts.gun.matrixWorld.elements
+      for (let i = 0; i < 16; i++) worst = Math.max(worst, Math.abs(a[i]! - b[i]!))
+    })
+    return worst
+  }
+  for (const level of ['near', 'far'] as const) {
+    for (const team of ['A', 'B'] as const) {
+      for (const motion of [true, false]) {
+        it(`the vertex positions of every pose equal the 8-mesh build within 1e-5 (${level}, team ${team}, MOTION ${motion ? 'on' : 'off'}; the oracle is src/render/testing/figure8.ts)`, () => {
+          for (const pose of POSES) expect(maxDifference(level, pose, team, motion), pose).toBeLessThan(1e-5)
+        })
+      }
+    }
+  }
+
+  it('the figure is a SkinnedMesh of seven bones on the figure root plus the gun mesh, with one shared material, no shadow cast or received', () => {
+    const { bot, draws, root } = setup()
+    const [body, gun] = [draws(bot.id).find((m) => m.name === 'figureBody') as THREE.SkinnedMesh, draws(bot.id).find((m) => m.name === 'gun')!]
+    expect(body.isSkinnedMesh).toBe(true)
+    expect(body.skeleton.bones.map((b) => b.name)).toEqual(['upper', 'shoulderL', 'shoulderR', 'hipL', 'hipR', 'kneeL', 'kneeR'])
+    expect(body.material).toBe(gun.material)
+    expect(body.parent).toBe(root(bot.id))
+    for (const m of [body, gun]) {
+      expect(m.castShadow).toBe(false)
+      expect(m.receiveShadow).toBe(false)
+    }
+  })
+
+  it('a figure beyond 61 m is at the distant level and returns to the far level below 60 m; between 60 and 61 m it keeps its level; a figure at 14.4 m is near, at 15.6 m far (BL-103 unchanged); a distant figure has at most 2,500 triangles with every gun class and uDetail 0', () => {
+    const { state, bot, views, place, root } = setup('far')
+    const lod = () => (root(bot.id).userData.parts as Record<string, PartInfo>).body!.lod
+    const at = (d: number) => {
+      place(bot, d)
+      views.update(state)
+      return lod()
+    }
+    expect(at(14.4)).toBe('near')
+    expect(at(15.6)).toBe('far')
+    expect(at(60.5)).toBe('far') // far figures keep far up to 61 m
+    expect(at(61.5)).toBe('distant')
+    expect(at(60.5)).toBe('distant') // and distant ones stay down to 60 m
+    expect(at(59.5)).toBe('far')
+    expect(at(61.5)).toBe('distant')
+    for (const cls of Object.keys(GUN_OF) as GunClass[]) {
+      bot.weapon = GUN_OF[cls]
+      views.update(state)
+      const total = triangles((root(bot.id).getObjectByName('figureBody') as THREE.Mesh).geometry) + triangles((root(bot.id).getObjectByName('gun') as THREE.Mesh).geometry)
+      expect(total, `${cls} distant`).toBeLessThanOrEqual(2500)
+      expect((root(bot.id).getObjectByName('gun') as THREE.Mesh).userData.lod).toBe('distant')
+    }
+    expect(((root(bot.id).getObjectByName('figureBody') as THREE.Mesh).material as THREE.MeshStandardMaterial).userData.uDetail.value).toBe(0)
   })
 })

@@ -270,6 +270,49 @@ describe('camera feel (BL-116)', () => {
     expect(shakeAmount(8.01)).toBe(0)
   })
 
+  it("a big blast shakes the camera by (1 - d / radius) of the Petrel's shake at 0 m for 1.5 s and the reduced-shake setting scales it (BL-55 rule 7, BL-116, BL-73)", () => {
+    const frag = (d: number): SimEvent => ({ type: 'explosion', tick: 1, actorId: 1, pos: [50, 1.65, 50 - d], weapon: 'frag', radius: 50 })
+    const shake = (ev: SimEvent, reduced = false) => {
+      const state = world()
+      const feel = feelOf(reduced)
+      let t = 0
+      let rollPeak = 0
+      let last = 0
+      run(feel, state, 120, [ev], (i) => {
+        t = Math.max(t, Math.hypot(feel.right, feel.up))
+        rollPeak = Math.max(rollPeak, Math.abs(feel.roll))
+        if (Math.hypot(feel.right, feel.up) > 1e-9 || Math.abs(feel.roll) > 1e-9) last = (i + 1) / 60
+      })
+      return { t, rollPeak, last }
+    }
+    const at0 = shake(explosion(0)) // the Petrel's shake at 0 m: 4 cm and 2 degrees
+    expect(Math.abs(at0.t / 0.04 - 1)).toBeLessThan(0.1)
+    for (const d of [0, 25, 45]) {
+      const big = shake(frag(d))
+      expect(Math.abs(big.t / (at0.t * (1 - d / 50)) - 1), `translation at ${d} m`).toBeLessThan(0.15)
+      expect(Math.abs(big.rollPeak / (at0.rollPeak * (1 - d / 50)) - 1), `roll at ${d} m`).toBeLessThan(0.15)
+      expect(big.last, `lasts 1.5 s at ${d} m`).toBeGreaterThan(1.3)
+      expect(big.last).toBeLessThanOrEqual(1.5 + 1 / 60)
+    }
+    expect(shake(frag(50))).toEqual({ t: 0, rollPeak: 0, last: 0 }) // none at the radius
+    const quarter = shake(frag(25), true)
+    expect(Math.abs(quarter.t - 0.25 * shake(frag(25)).t)).toBeLessThan(1e-9)
+    expect(shake(explosion(4)).last).toBeLessThanOrEqual(0.5 + 1 / 60) // the Petrel's shake is still 0.4 s
+  })
+
+  it('a dead viewer is not shaken by a frag or a Petrel blast (fix-2, review 2 render NIT 7)', () => {
+    for (const ev of [{ type: 'explosion', tick: 1, actorId: 1, pos: [50, 1.65, 50], weapon: 'frag', radius: 50 } as SimEvent, explosion(0)]) {
+      const state = world()
+      state.player.alive = false
+      const feel = feelOf()
+      let t = 0
+      run(feel, state, 60, [ev], () => {
+        t = Math.max(t, Math.hypot(feel.right, feel.up), Math.abs(feel.roll))
+      })
+      expect(t).toBeLessThan(1e-9)
+    }
+  })
+
   it('a hit on the player moves the camera 1.5 cm back and rolls it 1.5 degrees (within 10 %), both decaying within 0.25 s, while the camera\'s yaw and pitch are unchanged (within 1e-6); a hit on another actor does nothing', () => {
     const state = world()
     state.player.aimYaw = 0.7

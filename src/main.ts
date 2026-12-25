@@ -5,6 +5,7 @@ import { createGame, leaveMatch, runFrame, takeEvents } from './game'
 import { attachInput, attachScoreboardKey, lockPointer, onGesture } from './input'
 import { frameMicros } from './loop'
 import { MAPS, parseMapParam } from './map'
+import { forwardBounces } from './render/casing'
 import { createRenderer } from './render/renderer'
 import { loadFigureDetail, loadWorldTextures } from './render/world'
 import { createHud } from './ui/hud'
@@ -37,6 +38,7 @@ if (import.meta.env.DEV) {
   dev.__leadIn = leadIn // dev only: the smoke checks that every shot and blast file is heard within 80 ms of the lead-in the game uses
 }
 
+const tink: Parameters<typeof forwardBounces>[1] = (p, c, s) => audio.casingTink(p, c, s) // made once, not a closure a frame
 let last = performance.now()
 function frame(now: number): void {
   const dtMs = now - last
@@ -48,6 +50,7 @@ function frame(now: number): void {
   audio.update(game.state, events, dtMs / 1000) // before the render: a slow frame (software GL) must not delay the sound of a shot
   hud.setSound(audio.soundStatus())
   view.render(game.state, events, dtMs / 1000)
+  forwardBounces(view.casingBounces(), tink) // BL-163: the first floor contact of a bolt casing, a frame late at most
   requestAnimationFrame(frame)
 }
 requestAnimationFrame(frame)

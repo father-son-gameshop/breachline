@@ -1,11 +1,13 @@
 import { describe, expect, it } from 'vitest'
+import { foundry } from '../map/foundry'
 import { longshore } from '../map/longshore'
+import { ridgeline } from '../map/ridgeline'
 import { saltworks } from '../map/saltworks'
-import { botWorld } from '../testing/helpers'
+import { arena, botWorld } from '../testing/helpers'
 import { createBotBrains } from './bots'
 import { actorName } from './selectors'
 import { GUNS } from './tuning'
-import { type SimState, allActors, createState, equip, random, teamSize } from './state'
+import { type SimState, addedGuards, allActors, bodyguardsOf, createState, emptyFrame, equip, random, teamCount, teamSize } from './state'
 import { step } from './step'
 import { buttonMask } from './state'
 
@@ -48,8 +50,35 @@ describe('start loadout in the options (BL-57, BL-R2)', () => {
     const s = createState(saltworks, opts)
     expect(s.player.weapon).toBe('hailstone')
     expect(s.player.mag).toBe(100)
-    expect(s.player.instantRefill).toBe(true)
     expect(createState(saltworks, opts)).toEqual(s)
+  })
+  it('reserve is three numbers on every actor and survives a JSON round trip; instantRefill is not in the state (BL-122)', () => {
+    const w = botWorld(saltworks, { seed: 4 })
+    for (const a of allActors(w.state)) {
+      expect(a.reserve, `actor ${a.id}`).toHaveLength(3)
+      expect(a.reserve.every((n) => Number.isInteger(n) && n >= 0)).toBe(true)
+      expect(a).not.toHaveProperty('instantRefill')
+    }
+    expect(w.state.player.reserve).toEqual([GUNS.kestrel!.reserve, GUNS.hornet!.reserve, GUNS.p10!.reserve])
+    const bot = w.state.bots[0]!
+    expect([bot.reserve[0], bot.reserve[1]]).toEqual([GUNS[bot.loadout!.primary]!.reserve, 0]) // a bot has no slot-2 gun
+    expect(bot.reserve[2]).toBe(GUNS.p10!.reserve)
+    expect(JSON.parse(JSON.stringify(w.state))).toEqual(w.state)
+  })
+  it('the player with mag 0 and reserve 0 in all three slots cannot fire for 20 s with no crate, then every gun is full and he fires (BL-133 closes the gap of BL-122 item 8d)', () => {
+    const fire = { ...emptyFrame(1), buttons: buttonMask('fire') }
+    const w = botWorld(arena(), { bots: false, player: () => fire })
+    const p = w.state.player
+    p.mag = 0
+    p.mags = [0, 0, 0]
+    p.reserve = [0, 0, 0]
+    w.tick(1200) // the timers start in the first tick, so the guns are still empty after tick 1,200
+    expect(w.events.filter((e) => e.type === 'shot' || e.type === 'reload' || e.type === 'refill')).toHaveLength(0)
+    expect([p.mag, ...p.mags, ...p.reserve]).toEqual([0, 0, 0, 0, 0, 0, 0])
+    w.tick(3)
+    expect(w.events.filter((e) => e.type === 'refill').map((e) => e.weapon)).toEqual(['kestrel', 'hornet', 'p10'])
+    expect(w.events.some((e) => e.type === 'shot')).toBe(true)
+    expect(p.reserve).toEqual([GUNS.kestrel!.reserve, GUNS.hornet!.reserve, GUNS.p10!.reserve])
   })
   it('without a loadout the player starts with the Kestrel, the Hornet and the P-10 (BL-90)', () => {
     const s = createState(saltworks, { mode: 'tdm', difficulty: 'regular', seed: 4 })
@@ -95,6 +124,20 @@ describe('seeded RNG (BL-R2)', () => {
     expect(xs.every((x) => x >= 0 && x < 1)).toBe(true)
     expect(new Set(xs).size).toBeGreaterThan(40)
     expect(Number.isInteger(a.rng)).toBe(true)
+  })
+})
+
+describe('pickups in state (BL-132, C7)', () => {
+  it('pickups is [] and nextPickupId 1 at createState and at match start, and a state with crates survives a JSON round trip', () => {
+    const s = createState(saltworks, { mode: 'tdm', difficulty: 'regular', seed: 5 })
+    expect(s.pickups).toEqual([])
+    expect(s.nextPickupId).toBe(1)
+    const w = botWorld(saltworks, { seed: 5 })
+    expect(w.state.pickups).toEqual([])
+    s.pickups.push({ id: 1, pos: [1.5, 0, -2], dropTick: 3 }, { id: 2, pos: [4, 3, 5.25], dropTick: 9 })
+    s.nextPickupId = 3
+    expect(JSON.parse(JSON.stringify(s))).toEqual(s)
+    expect(plainProblems(s)).toEqual([])
   })
 })
 
@@ -148,11 +191,33 @@ describe('bodyguard in the options (BL-91, BL-R2)', () => {
 })
 
 describe('team size by map (BL-94)', () => {
-  it('teamSize(map) is the smaller of 8 and the spawns per team: 6 on Saltworks, 8 on Longshore', () => {
+  it('teamSize(map) is the smaller of 20 and the spawns per team: 6 on Saltworks, 8 on Longshore, 20 on Ridgeline (BL-134)', () => {
     expect(teamSize(saltworks)).toBe(6)
     expect(teamSize(longshore)).toBe(8)
+    expect(teamSize(ridgeline)).toBe(20)
     const spawns = (a: number, b: number) => ({ ...saltworks, spawns: [...Array(a).fill({ team: 'A', pos: [0, 0, 0], yaw: 0 }), ...Array(b).fill({ team: 'B', pos: [0, 0, 0], yaw: 0 })] })
-    expect(teamSize(spawns(12, 12))).toBe(8) // capped
+    expect(teamSize(spawns(30, 30))).toBe(20) // capped
     expect(teamSize(spawns(10, 5))).toBe(5) // the smaller team's spawns
+  })
+  it('teamCount(map, team): Ridgeline A 25 and B 20, Longshore 8 and 8, Saltworks 6 and 6; teamSize(map) is still 20, 8 and 6 (BL-146)', () => {
+    expect([teamCount(ridgeline, 'A'), teamCount(ridgeline, 'B')]).toEqual([25, 20])
+    expect([teamCount(longshore, 'A'), teamCount(longshore, 'B')]).toEqual([8, 8])
+    expect([teamCount(saltworks, 'A'), teamCount(saltworks, 'B')]).toEqual([6, 6])
+    expect([teamSize(ridgeline), teamSize(longshore), teamSize(saltworks)]).toEqual([20, 8, 6])
+  })
+  it('teamSize is 20 and teamCount is 25 and 20 on Foundry, bodyguardsOf is 5, addedGuards is 5 (BL-185 rule 10)', () => {
+    expect(teamSize(foundry)).toBe(20)
+    expect([teamCount(foundry, 'A'), teamCount(foundry, 'B')]).toEqual([25, 20])
+    expect([bodyguardsOf(foundry), addedGuards(foundry)]).toEqual([5, 5])
+  })
+  it('bodyguardsOf(map) is 5 on Ridgeline and 1 on Saltworks and Longshore, and addedGuards(map) is 5, 0 and 0 (BL-142)', () => {
+    expect([bodyguardsOf(ridgeline), bodyguardsOf(saltworks), bodyguardsOf(longshore)]).toEqual([5, 1, 1])
+    expect([addedGuards(ridgeline), addedGuards(saltworks), addedGuards(longshore)]).toEqual([5, 0, 0])
+  })
+  it('every map has at least teamCount(map, "A") spawns of team A and teamCount(map, "B") of team B (BL-146)', () => {
+    for (const map of [saltworks, longshore, ridgeline, foundry]) {
+      expect(map.spawns.filter((s) => s.team === 'A').length, map.id).toBeGreaterThanOrEqual(teamCount(map, 'A'))
+      expect(map.spawns.filter((s) => s.team === 'B').length, map.id).toBeGreaterThanOrEqual(teamCount(map, 'B'))
+    }
   })
 })

@@ -2,7 +2,8 @@
 import type { MapData } from '../map/map'
 import type { SimState, Team } from './state'
 import { allActors } from './state'
-import { ADS_ZOOM, BOT, DEATH, FEEDBACK, RADAR, SCOPE_GUNS, WORLD, guardReach, ticks } from './tuning'
+export { magFor } from './state' // the effective magazine size is a pure read; render and audio may read it only through here (architecture.test.ts)
+import { ADS_ZOOM, BOT, DEATH, FEEDBACK, RADAR, SCOPE_GUNS, TICK_RATE, WORLD, guardReach, ticks } from './tuning'
 import { spreadRad, zoomOf } from './weapons'
 
 /** Floor number (1 = ground) of a height y; the slab offset is a tolerance so a body just under a floor's top counts as that floor (BL-95). */
@@ -26,6 +27,13 @@ export const adsZoom = (state: SimState, actorId: number): number => {
 export const scopeShown = (state: SimState, actorId: number): boolean => {
   const a = actorById(state, actorId)
   return !!a && a.alive && a.ads && a.weapon !== null && SCOPE_GUNS.includes(a.weapon) && zoomOf(a) >= 0.95 * ADS_ZOOM[a.weapon]!
+}
+
+/** The player's own grenade fuse for the HUD, the world number and the tick sound (BL-55 rule 11): ticks left on the armed grenade in hand, else on his frag in the air; null when nothing counts. */
+export const fuseCountdown = (state: SimState): { left: number; text: string; red: boolean } | null => {
+  if (!state.player.alive || (state.phase !== 'live' && state.phase !== 'paused')) return null
+  const left = state.player.grenadeFuse > 0 ? state.player.grenadeFuse : (state.projectiles.find((p) => p.kind === 'frag' && p.ownerId === state.player.id)?.fuseTicks ?? 0)
+  return left > 0 ? { left, text: (left / TICK_RATE).toFixed(1), red: left < TICK_RATE } : null
 }
 
 /** Gap in pixels between the crosshair centre and its ticks; it opens up with the player's spread (BL-29). */
@@ -63,13 +71,14 @@ export function visibleOnMinimap(state: SimState, viewerId: number): number[] {
     .map((a) => a.id)
 }
 
-/** Display name (C9): the player is "You"; team A bots are Meridian-2..N and team B bots Ashfall-1..N (N up to 8 on Longshore), in spawn order. */
+/** Display name (C9): the player is "You"; team A bots are Meridian-2..N and team B bots Ashfall-1..N (N up to 8 on Longshore, 25 and 20 on Ridgeline), in spawn order. */
 export function actorName(state: SimState, actorId: number): string {
   if (actorId === state.player.id) return 'You'
   const bot = state.bots.find((b) => b.id === actorId)
   if (!bot) return `#${actorId}`
-  if (bot.guardOf !== null) return 'Bodyguard'
-  const slot = state.bots.filter((b) => b.team === bot.team).indexOf(bot)
+  const five = (state.bodyguards?.length ?? 0) > 1 // BL-142 rule 3: five bodyguards are "Bodyguard N", and the ordinary bots of team A are numbered without them
+  if (bot.guardOf !== null) return five ? `Bodyguard ${bot.guardSlot}` : 'Bodyguard'
+  const slot = state.bots.filter((b) => b.team === bot.team && !(five && b.guardOf !== null)).indexOf(bot)
   return bot.team === 'A' ? `${BOT.nameA}-${slot + 2}` : `${BOT.nameB}-${slot + 1}`
 }
 
@@ -94,9 +103,16 @@ export interface MapBoxDot {
   kind: 'self' | 'mate' | 'enemy' | 'guard'
   yaw: number
 }
+/** A living animal on the map box (BL-140 rule 13): no id, team or floor; the 45 fighter dots are in `dots` and never include one. */
+export interface MapBoxAnimal {
+  kind: 'brindle' | 'rover' | 'raker'
+  x: number
+  z: number
+}
 export interface MapBoxModel {
   boxes: { x0: number; z0: number; x1: number; z1: number; top: number; material: string }[]
   dots: MapBoxDot[]
+  animals: MapBoxAnimal[]
   playerFloor: number
   floorLabel: string
 }
@@ -127,8 +143,9 @@ export function mapBoxModel(state: SimState, map: MapData): MapBoxModel {
         yaw: a.yaw,
       }
     })
+  const animals = (state.animals ?? []).filter((a) => a.hp > 0).map((a): MapBoxAnimal => ({ kind: a.kind, x: a.pos[0], z: a.pos[2] }))
   const playerFloor = floorOf(player.pos[1])
-  return { boxes, dots, playerFloor, floorLabel: `Floor ${playerFloor}` }
+  return { boxes, dots, animals, playerFloor, floorLabel: `Floor ${playerFloor}` }
 }
 
 export interface RadarBlip {
@@ -139,6 +156,8 @@ export interface RadarBlip {
   floor: number
   exact: boolean
   sameFloor: boolean
+  /** the viewer's own living bodyguard (BL-96 guard ring) */
+  guard: boolean
 }
 export interface RadarModel {
   radius: number
@@ -184,7 +203,7 @@ export function radarModel(state: SimState, map: MapData, viewerId: number): Rad
     const dz = (exact ? a.pos[2] : snap(a.pos[2])) - vz
     const bearing = ((Math.atan2(dx * cos - dz * sin, -dx * sin - dz * cos) * 180) / Math.PI + 360) % 360
     const floor = floorOf(a.pos[1])
-    blips.push({ id: a.id, team: a.team, bearing, dist: Math.hypot(dx, dz), floor, exact, sameFloor: floor === floorOf(vy) })
+    blips.push({ id: a.id, team: a.team, bearing, dist: Math.hypot(dx, dz), floor, exact, sameFloor: floor === floorOf(vy), guard: a.guardOf === viewerId })
   }
   const walls: RadarModel['walls'] = []
   for (const [x0, z0, x1, z1] of wallBoxes(map)) {

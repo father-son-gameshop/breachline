@@ -17,13 +17,19 @@ const TABLE = {
     shotgun: { back: 0.03, pitch: 2.5 * DEG, settle: 0.6 },
     sniper: { back: 0.035, pitch: 3.0 * DEG, settle: 0.6 },
     launcher: { back: 0.04, pitch: 3.5 * DEG, settle: 0.6 },
-  } as Record<GunClass, { back: number; pitch: number; settle: number }>,
+    stamped: { back: 0.018, pitch: 1.6 * DEG, settle: 0.4 }, // BL-118: between the rifle and the marksman
+    heavypistol: { back: 0.03, pitch: 3.0 * DEG, settle: 0.5 }, // BL-114, BL-125: twice the pistol's back and pitch
+    boltsniper: { back: 0.035, pitch: 3.0 * DEG, settle: 0.6 }, // BL-114, BL-131: the sniper's row
+  } satisfies Record<GunClass, { back: number; pitch: number; settle: number }>, // `satisfies`, not a cast: a gun class missing from the table fails to compile
   /** G2: the walking bob (metres, vertical peak and sideways peak, scaled by speed up to walking speed), its share left in ADS, the turn lag (seconds of turn rate, and the rate it follows), the breathing drift (radians, hertz) and the sniper's extra weight (times the lag). */
   bob: { y: 0.008, x: 0.005, ads: 0.3 },
-  sway: { lagSec: 0.008, follow: 14, breath: 0.002, breathHz: 0.25, heavy: { sniper: 1.6 } as Partial<Record<GunClass, number>> },
-  /** G4 to G6: sprint pose (down in m, pitch and roll in rad, ease s), reload (dip m, tilt rad, shake m at 0.3 and 0.75, slam m), switch (drop m, seconds each way). */
+  sway: { lagSec: 0.008, follow: 14, breath: 0.002, breathHz: 0.25, heavy: { sniper: 1.6, boltsniper: 1.6 } as Partial<Record<GunClass, number>> },
+  /**
+   * G4 to G6: sprint pose (down in m, pitch and roll in rad, ease s), switch (drop m, seconds each way), and the reload: `shell` the seconds a per-shell gun takes to drop to
+   * the pose and to come back (the pose rows of the reload are in `reload.ts`, BL-149, and its sounds in `reloadcues.ts`).
+   */
   sprint: { down: 0.04, pitch: 15 * DEG, roll: 20 * DEG, ease: 0.15 },
-  reload: { dip: 0.06, tilt: 20 * DEG, shake: 0.008, slam: 0.015, at: [0.3, 0.75] as [number, number], ease: 0.15 },
+  reload: { shell: { drop: 0.15, back: 0.15 } },
   switch: { drop: 0.15, half: 0.2 },
   /** G7: the trigger is the muzzle distance plus `margin`; `span` is the wall depth over which the pose grows to its full size (pull back m, tilt up rad, drop m). */
   wall: { margin: 0.3, span: 0.45, back: 0.08, tilt: 72 * DEG, drop: 0.05 },
@@ -35,7 +41,7 @@ const TABLE = {
     dip: { from: 2, mid: 4, high: 8, midM: 0.03, highM: 0.06, recover: 0.2 },
     roll: { strafe: 1.5 * DEG, slide: 3 * DEG, follow: 10 },
     fov: { rise: 4 * DEG, ease: 0.2 },
-    shake: { translation: 0.04, roll: 2 * DEG, range: 8, seconds: 0.4 },
+    shake: { translation: 0.04, roll: 2 * DEG, range: 8, seconds: 0.4, bigSeconds: 1.5 }, // `bigSeconds`: a big blast (BL-55 rule 7) shakes for 1.5 s
     hit: { back: 0.015, roll: 1.5 * DEG, seconds: 0.25 },
     eased: 0.25,
   },

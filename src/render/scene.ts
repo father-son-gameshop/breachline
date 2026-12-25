@@ -7,8 +7,9 @@ import { assignKinds, buildDressing, buildTrims, contactGrid, contactTexture, gr
 import { BACKDROP, backdropKind, buildBackdrop, seaMaterial } from './backdrop'
 import { glassMaterial } from './glass'
 import { makeAtlas } from './gentex'
-import { applySurfaceDetail, createSky, hash, LOOK, sunDirection, shadowHalfExtent, worldSunDirection } from './look'
+import { applySurfaceDetail, createSky, fogOf, hash, LOOK, sunDirection, shadowHalfExtent, worldSunDirection } from './look'
 import { createHdrSky, skyUniforms } from './sky'
+import { createShadowWindow, type ShadowWindow } from './shadowwindow'
 import { buildDecals } from './staticdecals'
 import { figureMaterial } from './surface'
 import { type FigureDetail, WORLD, type WorldMaterial, type WorldTextures, worldMaterial, worldSky, worldTexturesComplete } from './world'
@@ -33,6 +34,8 @@ export interface BuiltScene {
   contactTexture: THREE.DataTexture | null
   /** The decal atlas of BL-111 (drawn in code), uploaded with the files; null when the map has no decals. */
   decalAtlas: THREE.Texture | null
+  /** The shadow window that follows the player (Ridgeline only, BL-137 rule 6); null on the other maps and with `LOOK.shadows` false. */
+  shadowWindow: ShadowWindow | null
 }
 
 /** Puts the sky dome on the camera. Called once per frame after `applyCamera` and before `renderer.render`. */
@@ -65,6 +68,7 @@ export function precompileScene(
   geometry.setAttribute('color', new THREE.Float32BufferAttribute(new Float32Array(count * 3), 3))
   geometry.setAttribute('mk', new THREE.Float32BufferAttribute(new Float32Array(count), 1))
   geometry.setAttribute('bao', new THREE.Float32BufferAttribute(new Float32Array(count).fill(1), 1))
+  geometry.setAttribute('blShift', new THREE.Float32BufferAttribute(new Float32Array(count * 3), 3))
   const materials = [
     figureMaterial('A', envMap, detail), // a figure, a gun
     Object.assign(figureMaterial('A', envMap, detail), { transparent: true, opacity: 0.5 }), // a figure fading out
@@ -72,12 +76,26 @@ export function precompileScene(
     new THREE.MeshBasicMaterial({ color: 0xe07a2b }), // missile tail
     new THREE.MeshBasicMaterial({ color: 0xffb347, transparent: true, opacity: 0.8, depthWrite: false }), // blast, bullet hole
   ]
-  const standIns = materials.map((m) => new THREE.Mesh(geometry, m))
+  const standIns: THREE.Mesh[] = materials.map((m) => new THREE.Mesh(geometry, m))
+  // BL-137: a figure's body is a SkinnedMesh, which three compiles as a program of its own (the skinning chunks): one skinned stand-in for each of the two figure materials
+  const skeletons: THREE.Skeleton[] = []
+  const skinGeometry = geometry.clone()
+  skinGeometry.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(new Uint16Array(count * 4), 4))
+  skinGeometry.setAttribute('skinWeight', new THREE.Float32BufferAttribute(new Float32Array(count * 4).fill(0.25), 4))
+  for (const m of materials.slice(0, 2)) {
+    const skinned = new THREE.SkinnedMesh(skinGeometry, m)
+    const skeleton = new THREE.Skeleton([new THREE.Bone()])
+    skinned.bind(skeleton)
+    skeletons.push(skeleton)
+    standIns.push(skinned)
+  }
   scene.add(...standIns)
   gl.compile(scene, camera)
   gl.render(scene, camera)
   scene.remove(...standIns)
   geometry.dispose()
+  skinGeometry.dispose()
+  for (const s of skeletons) s.dispose() // their bone textures were made by the render above (fix-1, review 1 render SHOULD 3)
   // Not disposed here: Material.dispose() destroys a program nobody else uses, which would undo the compile for the fading figure,
   // the missile and the blast. The five small materials live until the next restore, which replaces them.
   return materials
@@ -91,7 +109,7 @@ export function buildScene(map: MapData, textures: WorldTextures | null = null):
   const world = worldTexturesComplete(textures) && WORLD.enabled ? textures : null
   // BL-108: with the sky picture the dome, the light and the fog are the photographed sky's; without it BL-102's gradient look (H6)
   const skyTexture = worldSky(textures)
-  const fog = skyTexture ? LOOK.world.fog : LOOK.fog
+  const fog = fogOf(map.id, skyTexture !== null)
   const towardsSun = skyTexture ? worldSunDirection() : sunDirection()
   const scene = new THREE.Scene()
   scene.background = null // the sky dome draws the sky
@@ -102,6 +120,7 @@ export function buildScene(map: MapData, textures: WorldTextures | null = null):
   scene.add(sky)
 
   const { min, max } = map.bounds
+  let shadowWindow: ShadowWindow | null = null
   const cx = (min[0] + max[0]) / 2
   const cz = (min[2] + max[2]) / 2
   const hemi = skyTexture ? LOOK.world.hemisphere : LOOK.hemisphere
@@ -118,6 +137,8 @@ export function buildScene(map: MapData, textures: WorldTextures | null = null):
     sun.shadow.mapSize.set(sh.mapSize, sh.mapSize)
     Object.assign(sun.shadow.camera, { left: -half, right: half, top: half, bottom: -half, near: sh.near, far: sh.far })
     sun.shadow.camera.updateProjectionMatrix()
+    // BL-137 rule 6: on Ridgeline the window is 200 m around the player and follows him; the other maps keep the static window above
+    if (map.id === 'ridgeline') shadowWindow = createShadowWindow(sun, towardsSun, max[1] - min[1], min[1], [cx, cz])
     sun.shadow.bias = sh.bias
     sun.shadow.normalBias = sh.normalBias
     sun.shadow.radius = sh.radius
@@ -259,5 +280,5 @@ export function buildScene(map: MapData, textures: WorldTextures | null = null):
     trim.userData.trim = true
     scene.add(trim)
   }
-  return { scene, boxInstances, contactTexture: contact, decalAtlas }
+  return { scene, boxInstances, contactTexture: contact, decalAtlas, shadowWindow }
 }

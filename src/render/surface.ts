@@ -8,8 +8,8 @@ import type { Team } from '../sim/state'
 import { skyEnvironmentMaterial } from './sky'
 import { FIGURE_DETAIL, type FigureDetail, type FigurePack } from './world'
 
-/** The material kinds (the value of the vertex attribute `mk`). 5 was the prototype's skin kind and is not used: a soldier has no skin. 8 is leather (gloves, boots). */
-export const MK = { camo: 0, fabric: 1, web: 2, poly: 3, metal: 4, lens: 6, rail: 7, leather: 8 } as const
+/** The material kinds (the value of the vertex attribute `mk`). 5 was the prototype's skin kind and is not used: a soldier has no skin. 8 is leather (gloves, boots), 9 is wood (the AK-47's furniture, BL-124). */
+export const MK = { camo: 0, fabric: 1, web: 2, poly: 3, metal: 4, lens: 6, rail: 7, leather: 8, wood: 9 } as const
 export type MkName = keyof typeof MK
 
 /** The `uDetail` uniform of a figure material (made by `figureMaterial`, 0 or 1): the one place that reads it out of `userData`. */
@@ -31,6 +31,7 @@ export const MK_LOOK: Record<MkName, { roughness: number; metalness: number }> =
   lens: { roughness: 0.08, metalness: 0 },
   rail: { roughness: 0.45, metalness: 0.55 },
   leather: { roughness: 0.78, metalness: 0 },
+  wood: { roughness: 0.55, metalness: 0 }, // a satin lacquer (BL-124); no roughness map is used
 }
 
 /** One row of molle webbing every 38 mm in y. (Rail teeth are geometry on the guns, BL-99: the shader draws none.) */
@@ -94,6 +95,7 @@ const PACK_SAMPLER: Record<FigurePack, { sampler: string; perMetre: number }> = 
   weathered_pvc_tank: { sampler: 'tPoly', perMetre: PER.poly },
   fabric_leather_02: { sampler: 'tLea', perMetre: PER.lea },
   blue_metal_plate: { sampler: 'tMet', perMetre: PER.met },
+  black_walnut_veneer_01: { sampler: 'tWood', perMetre: PER.wood },
 }
 
 /**
@@ -115,9 +117,25 @@ export function detailKindGlsl(packOfKind: Record<MkName, FigurePack | null> = F
 
 // BL-107: fine bumps from five normal maps, sampled triplanar from the object-space position at the real tile size of each scan (tiles per metre in
 // `FIGURE_DETAIL.perMetre`), with a derivative tangent frame (no tangent attribute) and textureGrad. `uDetail` guards the whole path: a far figure skips every fetch.
+// BL-124: kind wood also takes its albedo from the scan's diffuse map (tWoodD), triplanar like the bump, divided by the mean colour of the map so that
+// the mean colour of the wood stays the vertex token. The mean is the top mip level of the map (the GPU has averaged the 1024 x 1024 texels by then).
+const WOOD_MEAN_LOD = 10
+const W = FIGURE_DETAIL.woodAxes
+/** The image axes of a wood projection in place of the plain ones: `wd` is true on kind wood. */
+const axes = (v: string, plain: string, wood: string): string => `(wd ? ${v}.${wood} : ${v}.${plain})`
 const DETAIL_FRAG = /* glsl */ `
-uniform sampler2D tFab; uniform sampler2D tWeb; uniform sampler2D tLea; uniform sampler2D tPoly; uniform sampler2D tMet; uniform float uDetail;
+uniform sampler2D tFab; uniform sampler2D tWeb; uniform sampler2D tLea; uniform sampler2D tPoly; uniform sampler2D tMet; uniform sampler2D tWood; uniform sampler2D tWoodD; uniform float uDetail;
 ${detailKindGlsl()}
+vec3 blWoodAlbedo(float k) {
+  vec3 q = vBlO * ${lit(PER.wood)}; vec3 qx = dFdx(q); vec3 qy = dFdy(q);
+  if (k < 8.5 || k > 9.5) return vec3(1.0);
+  vec3 w = pow(abs(normalize(vBlN)), vec3(6.0)); w /= (w.x + w.y + w.z);
+  vec3 c = vec3(0.0); float ws = 0.0;
+  if (w.x > 0.02) { c += w.x * textureGrad(tWoodD, q.${W.x}, qx.${W.x}, qy.${W.x}).rgb; ws += w.x; }
+  if (w.y > 0.02) { c += w.y * textureGrad(tWoodD, q.${W.y}, qx.${W.y}, qy.${W.y}).rgb; ws += w.y; }
+  if (w.z > 0.02) { c += w.z * textureGrad(tWoodD, q.${W.z}, qx.${W.z}, qy.${W.z}).rgb; ws += w.z; }
+  return c / ws / max(textureLod(tWoodD, vec2(0.5), ${lit(WOOD_MEAN_LOD)}).rgb, vec3(0.02));
+}
 vec3 blTbn(vec3 p0, vec3 p1, vec3 N, vec2 st0, vec2 st1, vec3 mapN) {
   vec3 q1p = cross(p1, N); vec3 q0p = cross(N, p0);
   vec3 T = q1p * st0.x + q0p * st1.x; vec3 B = q1p * st0.y + q0p * st1.y;
@@ -131,11 +149,12 @@ vec3 blDetailNormal(vec3 N, float k, vec3 viewPos) {
   vec3 p0 = dFdx(viewPos); vec3 p1 = dFdy(viewPos);
   if (s <= 0.0) return N;
   vec3 w = pow(abs(normalize(vBlN)), vec3(6.0)); w /= (w.x + w.y + w.z);
-  float amp = uDetail * (k > 2.5 && k < 3.5 ? ${lit(FIGURE_DETAIL.strength.poly)} : ${lit(FIGURE_DETAIL.strength.other)});
+  bool wd = k > 8.5 && k < 9.5; // wood: its own image axes, grain along the gun (BL-124)
+  float amp = uDetail * (k > 2.5 && k < 3.5 ? ${lit(FIGURE_DETAIL.strength.poly)} : wd ? ${lit(FIGURE_DETAIL.strength.wood)} : ${lit(FIGURE_DETAIL.strength.other)});
   vec3 dn = vec3(0.0);
-  if (w.x > 0.02) { vec3 m = blSampleK(k, q.zy, qx.zy, qy.zy); m.xy *= amp; dn += w.x * (blTbn(p0, p1, N, qx.zy, qy.zy, m) - N); }
-  if (w.y > 0.02) { vec3 m = blSampleK(k, q.xz, qx.xz, qy.xz); m.xy *= amp; dn += w.y * (blTbn(p0, p1, N, qx.xz, qy.xz, m) - N); }
-  if (w.z > 0.02) { vec3 m = blSampleK(k, q.xy, qx.xy, qy.xy); m.xy *= amp; dn += w.z * (blTbn(p0, p1, N, qx.xy, qy.xy, m) - N); }
+  if (w.x > 0.02) { vec2 u = ${axes('q', 'zy', W.x)}; vec2 ux = ${axes('qx', 'zy', W.x)}; vec2 uy = ${axes('qy', 'zy', W.x)}; vec3 m = blSampleK(k, u, ux, uy); m.xy *= amp; dn += w.x * (blTbn(p0, p1, N, ux, uy, m) - N); }
+  if (w.y > 0.02) { vec2 u = ${axes('q', 'xz', W.y)}; vec2 ux = ${axes('qx', 'xz', W.y)}; vec2 uy = ${axes('qy', 'xz', W.y)}; vec3 m = blSampleK(k, u, ux, uy); m.xy *= amp; dn += w.y * (blTbn(p0, p1, N, ux, uy, m) - N); }
+  if (w.z > 0.02) { vec2 u = ${axes('q', 'xy', W.z)}; vec2 ux = ${axes('qx', 'xy', W.z)}; vec2 uy = ${axes('qy', 'xy', W.z)}; vec3 m = blSampleK(k, u, ux, uy); m.xy *= amp; dn += w.z * (blTbn(p0, p1, N, ux, uy, m) - N); }
   return normalize(N + dn);
 }
 `
@@ -163,6 +182,7 @@ if (blK < 0.5) {
   cc = mix(cc, camo3, smoothstep(0.66, 0.69, bfbm(vBlO * 30.0 + 5.0)));
   diffuseColor.rgb *= cc;
 }
+if (uDetail > 0.0) diffuseColor.rgb *= blWoodAlbedo(blK); // kind wood only (BL-124); 1.0 on every other kind
 diffuseColor.rgb *= mix(0.86, 1.06, bn(vBlO * 9.0)); // dirt and fade
 if (blK > 2.5 && blK < 4.5) diffuseColor.rgb *= 1.0 + 0.35 * smoothstep(0.82, 0.97, bn(vBlO * 70.0)); // scuffed edges
 ${EDGE_WEAR}`
@@ -180,7 +200,11 @@ const flat = (): THREE.DataTexture => {
   return flatNormal
 }
 
-/** Patches the standard shader of `material`: it EXTENDS three's own chunks (their text is kept), adds the camo palette of `team` as uniforms and binds the five detail maps. */
+/**
+ * Patches the standard shader of `material`: it EXTENDS three's own chunks (their text is kept), adds the camo palette of `team` as uniforms and binds the five detail maps.
+ * The object-space point of every pattern (`vBlO`) is `position + blShift`: the merged figure geometry bakes `blShift = -offset` per part, so a limb samples the pattern at
+ * the point of its own pivot-centred coordinates as before the merge (fix-1, review 1 render SHOULD 1); every other geometry that shares the program (guns, animals, crates, the view gun, the far figures) carries an explicit zero `blShift` (`paintMk`, geo.ts), so the generic attribute default can never leak into it (fix-2, review 2 render NIT 5).
+ */
 function patch(material: THREE.MeshStandardMaterial, team: Team, detail: FigureDetail | null): void {
   const chunk = THREE.ShaderChunk
   material.onBeforeCompile = (shader) => {
@@ -190,10 +214,12 @@ function patch(material: THREE.MeshStandardMaterial, team: Team, detail: FigureD
     shader.uniforms.tLea = { value: detail?.lea ?? flat() }
     shader.uniforms.tPoly = { value: detail?.poly ?? flat() }
     shader.uniforms.tMet = { value: detail?.met ?? flat() }
+    shader.uniforms.tWood = { value: detail?.wood ?? flat() }
+    shader.uniforms.tWoodD = { value: detail?.woodDiff ?? flat() }
     shader.uniforms.uDetail = detailUniform(material) // created with the material, so it can be set before the first compile
     shader.vertexShader = shader.vertexShader
-      .replace('#include <common>', `${chunk.common}\nattribute float mk;\nattribute float bao;\n${SHADER_COMMON}`)
-      .replace('#include <begin_vertex>', `${chunk.begin_vertex}\nvBlO = position; vBlK = mk; vBao = bao; vBlN = normal;`)
+      .replace('#include <common>', `${chunk.common}\nattribute float mk;\nattribute float bao;\nattribute vec3 blShift;\n${SHADER_COMMON}`)
+      .replace('#include <begin_vertex>', `${chunk.begin_vertex}\nvBlO = position + blShift; vBlK = mk; vBao = bao; vBlN = normal;`)
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <common>', `${chunk.common}\n${SHADER_COMMON}\n${FRAG_EXTRA}\n${DETAIL_FRAG}`)
       .replace('#include <color_fragment>', `${chunk.color_fragment}\n${COLOR_EXTRA}`)

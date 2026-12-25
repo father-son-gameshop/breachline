@@ -5,11 +5,14 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { longshore } from '../map/longshore'
+import { ridgeline } from '../map/ridgeline'
 import { segmentClear } from '../sim/raycast'
+import { BODY } from '../sim/tuning'
 import { cie76, cie76Rgb, lin, lit, litHex, NEW_RIG, normalsOf, OLD_RIG, srgb, type V3 } from '../testing/colour'
 import { root } from '../testing/files'
 import { WORLD_PAGE_LIB } from '../testing/worldpage'
 import { TEAM_TOKENS } from './actors'
+import { bloodArea } from './blood'
 import { LOOK } from './look'
 import { WORLD, WORLD_MATERIALS, type WorldMaterial } from './world'
 
@@ -50,12 +53,12 @@ function serve(html: string, url: string): { body: string | Buffer; type: string
 async function inBrowser(
   html: string,
   check: (page: { evaluate(f: string): Promise<unknown> }, errors: string[], warnings: string[]) => Promise<void>,
-  opts: { abortTextures?: boolean } = {},
+  opts: { abortTextures?: boolean; viewport?: { width: number; height: number }; deviceScaleFactor?: number } = {},
 ): Promise<void> {
   const { chromium } = createRequire(import.meta.url)('../../ai-agent/node_modules/playwright')
   const browser = await chromium.launch({ headless: true, args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'] })
   try {
-    const page = await browser.newPage({ viewport: { width: 512, height: 512 } })
+    const page = await browser.newPage({ viewport: opts.viewport ?? { width: 512, height: 512 }, deviceScaleFactor: opts.deviceScaleFactor ?? 1 }) // BL-184: a page of another size and device ratio
     const errors: string[] = []
     const warnings: string[] = []
     page.on('pageerror', (e: Error) => errors.push(e.message))
@@ -81,7 +84,7 @@ const IMPORTMAP = `<script type="importmap">{"imports":{"three":"https://breach.
  * The game's own `createRenderer` on Saltworks with its 11 figures, as the page of the game builds it. `window.r` is the renderer, `window.frame(events)`
  * draws one frame of `window.state`. A missile, a bullet hole, a blast and a fading figure are added by the tests, not here.
  */
-const rendererPage = (mapId: 'saltworks' | 'longshore', textures: 'none' | 'load', detail: 'none' | 'load' = 'none'): string => `<!doctype html><meta charset="utf-8">${IMPORTMAP}<body><script type="module">
+const rendererPage = (mapId: 'saltworks' | 'longshore' | 'ridgeline' | 'foundry', textures: 'none' | 'load', detail: 'none' | 'load' = 'none'): string => `<!doctype html><meta charset="utf-8">${IMPORTMAP}<body><script type="module">
 import * as THREE from 'three'
 import { createRenderer } from 'https://breach.local/src/render/renderer'
 import { loadFigureDetail, loadWorldTextures } from 'https://breach.local/src/render/world'
@@ -221,12 +224,12 @@ window.ready = true
         bot.pos = ahead(6, s.player.pos[1])
         window.frame()
         // a shot of the player (the gun's flash, a casing, a tracer), a shot of a bot in view (its flash and tracer), a hit on a box (a hole and particles),
-        // a hit on a soldier (the cloth puff), a blast (billboards, sparks, a scorch), then a few frames more
+        // a hit on a soldier (the blood spray), a blast (billboards, sparks, a scorch), then a few frames more
         window.frame([
           { type: 'shot', tick: s.tick, actorId: s.player.id, pos: [x, 1.65, z], weapon: 'kestrel', suppressed: false },
           { type: 'shot', tick: s.tick, actorId: bot.id, pos: bot.pos, weapon: 'kestrel', suppressed: false },
           { type: 'hit', tick: s.tick, actorId: s.player.id, pos: ahead(8, 1), normal: [0, 1, 0], weapon: 'kestrel' },
-          { type: 'hit', tick: s.tick, actorId: s.player.id, targetId: bot.id, zone: 'body', pos: bot.pos, weapon: 'kestrel', damage: 20 },
+          { type: 'hit', tick: s.tick, actorId: s.player.id, targetId: bot.id, zone: 'body', pos: bot.pos, weapon: 'kestrel', damage: 20 }, // the blood spray (BL-184; the cloth puff before)
           { type: 'explosion', tick: s.tick, actorId: s.player.id, pos: ahead(10, 1), weapon: 'petrel' },
         ])
         const seen = { flashes: window.r.scene.getObjectByName('flashes').count, tracers: window.r.scene.getObjectByName('tracers').count, particles: window.r.scene.getObjectByName('particles').geometry.drawRange.count, casings: window.r.scene.getObjectByName('casings').count, holes: window.r.scene.getObjectByName('holes').count, blasts: window.r.scene.getObjectByName('blasts').count }
@@ -236,8 +239,137 @@ window.ready = true
       expect(errors).toEqual([])
       for (const [k, v] of Object.entries(r.seen)) expect(v, `${k} appeared`).toBeGreaterThan(0)
       expect(r.programs, 'no program compiled in play').toBe(programs)
+      // BL-163: the player's bolt casing (`bolt_casings`) is a first casing too: a Longwatch shot, then the ticks to its ejection, compile nothing
+      const bolt = (await page.evaluate(`(() => {
+        const s = window.state
+        s.player.weapon = 'longwatch'
+        const t0 = s.tick
+        window.frame([{ type: 'shot', tick: t0, actorId: s.player.id, pos: [s.player.pos[0], 1.65, s.player.pos[2]], weapon: 'longwatch', suppressed: false }])
+        for (let k = 1; k <= 25; k++) {
+          s.tick = t0 + k
+          window.frame()
+        }
+        const n = window.r.scene.getObjectByName('bolt_casings').count
+        for (let i = 0; i < 4; i++) window.frame()
+        return { n, programs: window.r.three.info.programs.length }
+      })()`)) as { n: number; programs: number }
+      expect(errors).toEqual([])
+      expect(bolt.n, 'a bolt casing appeared').toBe(1)
+      expect(bolt.programs, 'no program compiled for the bolt casing').toBe(programs)
     })
   }, 180_000)
+
+  it("a player's Longwatch shot produces one casing at the ejection tick, none for a bot's, and Renderer.casingBounces returns the first contact once (BL-163)", async () => {
+    await inBrowser(RENDERER_PAGE, async (page, errors) => {
+      const r = (await page.evaluate(`(() => {
+        const s = window.state
+        const mesh = window.r.scene.getObjectByName('bolt_casings')
+        s.player.weapon = 'longwatch'
+        const run = (id) => {
+          s.tick = 900
+          window.frame() // the tick fell: a new match, the pool is cleared
+          const t0 = 1000
+          const counts = []
+          const bounces = []
+          s.tick = t0
+          window.frame([{ type: 'shot', tick: t0, actorId: id, pos: [s.player.pos[0], 1.65, s.player.pos[2]], weapon: 'longwatch', suppressed: false }])
+          counts.push(mesh.count)
+          bounces.push(...window.r.casingBounces())
+          for (let k = 1; k <= 70; k++) {
+            s.tick = t0 + k
+            window.frame()
+            counts.push(mesh.count)
+            bounces.push(...window.r.casingBounces())
+          }
+          return { counts, bounces, again: window.r.casingBounces() }
+        }
+        return { mine: run(s.player.id), bot: run(s.bots[0].id), id: s.player.id }
+      })()`)) as { mine: { counts: number[]; bounces: { cls: string; spin: number; pos: number[] }[]; again: unknown[] }; bot: { counts: number[]; bounces: unknown[] }; id: number }
+      expect(errors).toEqual([])
+      expect(r.mine.counts.length).toBe(71)
+      r.mine.counts.forEach((n, k) => expect(n, `tick ${1000 + k}`).toBe(k >= 19 ? 1 : 0))
+      expect(r.mine.bounces.length, 'the first contact once').toBe(1)
+      expect(r.mine.bounces[0]).toMatchObject({ cls: 'sniper', spin: 1019 * 7 + r.id })
+      expect(r.mine.again).toEqual([])
+      expect(r.bot.counts.every((n) => n === 0), 'a bot throws no bolt casing').toBe(true)
+      expect(r.bot.bounces).toEqual([])
+    })
+  }, 180_000)
+
+  it('the precompile covers the figure, animal and crate programs on Ridgeline: no program compiles in play when the first skinned figure, a fading one and the first crate appear (BL-137)', async () => {
+    await inBrowser(rendererPage('ridgeline', 'load', 'load'), async (page, errors) => {
+      const programs = (await page.evaluate('window.r.three.info.programs.length')) as number
+      const r = (await page.evaluate(`(() => {
+        const s = window.state
+        s.pickups = [{ id: 1, pos: [s.player.pos[0] + 3, s.player.pos[1], s.player.pos[2]], dropTick: 0 }]
+        for (let i = 0; i < 2; i++) window.frame()
+        const dead = s.bots[0]
+        dead.alive = false
+        dead.deathTick = s.tick - 100 // fading
+        for (let i = 0; i < 3; i++) window.frame()
+        // the five animals stand 4 to 12 m in front of the player (BL-137 rule 4), one lies down, and a frag is in the air (BL-55): the same programs
+        s.animals.forEach((a, i) => { a.pos = [s.player.pos[0] + 4 + 2 * i, s.player.pos[1], s.player.pos[2] - 4] })
+        s.animals[4].hp = 0
+        s.projectiles.push({ id: 900, kind: 'frag', ownerId: 1, pos: [s.player.pos[0], s.player.pos[1] + 1.5, s.player.pos[2] - 3], vel: [0, 0, -15], fuseTicks: 100 })
+        const uploadsBefore = window.uploads.length
+        for (let i = 0; i < 3; i++) window.frame()
+        const fuse = window.r.scene.getObjectByName('fuse-number') // BL-55 rule 11 (e): the player's own frag shows its number, drawn by a program the precompile built
+        const cellOf = () => { const m = fuse.material.map; return { text: fuse.userData.text, red: fuse.userData.red, ox: m.offset.x, oy: m.offset.y, rx: m.repeat.x, ry: m.repeat.y } }
+        const cellWhite = cellOf()
+        s.projectiles.find((p) => p.id === 900).fuseTicks = 30 // 0.5 s left: the red text 0.5
+        window.frame()
+        const cellRed = cellOf()
+        const bodies = []
+        window.r.scene.traverse((o) => { if (o.isSkinnedMesh) bodies.push(o) })
+        const beasts = window.r.scene.getObjectByName('animals').children.filter((c) => c.visible)
+        return { skinned: bodies.length, crates: window.r.scene.getObjectByName('pickups').children.length, animals: beasts.length, programs: window.r.three.info.programs.length, uploadsAfter: window.uploads.length, uploadsBefore, fuse: { visible: fuse.visible, text: cellWhite.text }, cellWhite, cellRed, fuseInScene: fuse.parent.parent === window.r.scene }
+      })()`)) as { skinned: number; crates: number; animals: number; programs: number; uploadsAfter: number; uploadsBefore: number; fuse: { visible: boolean; text: string }; cellWhite: { text: string; red: boolean; ox: number; oy: number; rx: number; ry: number }; cellRed: { text: string; red: boolean; ox: number; oy: number; rx: number; ry: number }; fuseInScene: boolean }
+      expect(errors).toEqual([])
+      expect(r.skinned, 'a skinned body for each actor').toBe(44)
+      expect(r.animals, 'the five animals are drawn').toBe(5)
+      expect(r.crates).toBe(1)
+      expect(r.programs, 'no program compiled in play').toBe(programs)
+      expect(r.fuse, 'the frag of the player shows 1.7 over the ball').toEqual({ visible: true, text: '1.7' })
+      // the sheet is 9 x 3 cells and a CanvasTexture has flipY true: offset.y = (3 - 1 - row) / 3; '1.7' is white cell 7 (row 0, column 7), '0.5' is red cell 21 (16 + 5: row 2, column 3)
+      expect(r.cellWhite, 'the white 1.7 is cell 7 of the sheet').toMatchObject({ text: '1.7', red: false, rx: 1 / 9, ry: 1 / 3 })
+      expect([r.cellWhite.ox, r.cellWhite.oy]).toEqual([7 / 9, 2 / 3])
+      expect(r.cellRed, 'the red 0.5 is cell 21 of the sheet').toMatchObject({ text: '0.5', red: true, rx: 1 / 9, ry: 1 / 3 })
+      expect([r.cellRed.ox, r.cellRed.oy]).toEqual([3 / 9, 0])
+      expect(r.fuseInScene, 'the number has its own group in the scene, not inside effects.group').toBe(true)
+      expect(r.uploadsAfter, 'the sprite changes cell by offset only: no texture is uploaded by the three frames').toBe(r.uploadsBefore)
+    })
+  }, 280_000)
+
+  it('a Foundry page loads with 0 console errors and draws the shell, the hall, a loft and a spawn bay: 45 skinned figures, under 300 draw calls at each eye position, the roof drawn as one more instance (BL-189)', async () => {
+    await inBrowser(rendererPage('foundry', 'load', 'load'), async (page, errors) => {
+      const r = (await page.evaluate(`(() => {
+        const s = window.state
+        const views = [[66, 0, 33, -Math.PI / 2], [70, 0, 55, 0], [15, 0, 6, Math.PI / 2], [19, 3.4, 27, -Math.PI / 2]] // the hall between two banks, its plaza, a spawn bay, the loft of c1r2 from the slab
+        const calls = []
+        for (const [x, y, z, yaw] of views) {
+          s.player.pos = [x, y, z]
+          s.player.yaw = yaw
+          window.frame()
+          calls.push([window.r.three.info.render.calls, window.r.three.info.render.triangles])
+        }
+        const bodies = []
+        window.r.scene.traverse((o) => { if (o.isSkinnedMesh) bodies.push(o) })
+        return { calls, skinned: bodies.length, mapId: s.mapId, bots: s.bots.length, animals: s.animals.length }
+      })()`)) as { calls: number[][]; skinned: number; mapId: string; bots: number; animals: number }
+      expect(errors).toEqual([])
+      expect([r.mapId, r.bots, r.animals]).toEqual(['foundry', 44, 0])
+      expect(r.skinned, 'a skinned body for each actor').toBe(44)
+      for (const [calls, triangles] of r.calls) {
+        expect(calls, 'draw calls in one frame').toBeGreaterThan(10)
+        expect(calls, 'draw calls in one frame').toBeLessThan(300)
+        expect(triangles).toBeGreaterThan(1000)
+      }
+    })
+  }, 280_000)
+
+  // BL-137 rule 8 (review 3, B9): 2,000 ms is a target set from a measurement with an unknown cause; it was measured on 2026-12-19 (650 ms at 45 actors on the real page, `reference/big-battle-measure-2026-12-18.md`
+  // is the earlier 21.9 s), and the gate stays a todo until the owner wants it enforced: software GL timing is noisy.
+  it.todo('with 45 actors on Ridgeline the largest requestAnimationFrame interval in the first 120 frames after the first figure is at most 2,000 ms')
 
   it('a frame drawn with the player far from the origin puts the sky dome at the camera position (BL-102: the renderer calls followCamera every frame)', async () => {
     await inBrowser(RENDERER_PAGE, async (page, errors) => {
@@ -354,8 +486,8 @@ window.ready = true
       expect(errors).toEqual([])
       expect(r.same, 'built once').toBe(true)
       expect(r.sceneEnvNull).toBe(true)
-      expect(r.withEnv, 'every mesh of the 11 figures has the map').toBe(88)
-      expect(r.viewGun, 'the 3 meshes of the first-person gun have the map (BL-104)').toBe(3)
+      expect(r.withEnv, 'every mesh of the 11 figures has the map (2 draw objects a figure since BL-137: the skinned body and the gun)').toBe(22)
+      expect(r.viewGun, 'the 6 meshes of the first-person gun (the Kestrel: gun, hands, spare, support, mag, part) have the map (BL-104, BL-155)').toBe(6)
       expect(r.strangers, 'no other material has an envMap').toBe(0)
     })
   }, 180_000)
@@ -391,10 +523,29 @@ window.ready = true
     })
   }, 180_000)
 
+  it('the first crate in the scene compiles no new shader program (BL-132, BL-102): the crates use the figures\' program', async () => {
+    await inBrowser(RENDERER_PAGE, async (page, errors) => {
+      const r = (await page.evaluate(`(() => {
+        const setup = window.r.three.info.programs.length
+        const s = window.state
+        const [x, y, z] = s.player.pos
+        s.pickups.push({ id: 1, pos: [x - Math.sin(s.player.yaw) * 3, y, z - Math.cos(s.player.yaw) * 3], dropTick: s.tick })
+        window.frame()
+        window.frame()
+        const crate = window.r.scene.getObjectByName('pickup-1')
+        return { setup, after: window.r.three.info.programs.length, drawn: !!crate && crate.visible }
+      })()`)) as { setup: number; after: number; drawn: boolean }
+      expect(errors).toEqual([])
+      expect(r.drawn).toBe(true)
+      expect(r.after, 'no program compiled for the first crate').toBe(r.setup)
+    })
+  }, 180_000)
+
   // A figure with its camo, rendered under a stub light rig, in a page of its own: object-space camo sticks to the part wherever the figure stands and however it is turned.
   const CAMO_PAGE = `<!doctype html><meta charset="utf-8">${IMPORTMAP}<canvas id="c"></canvas><script type="module">
 import * as THREE from 'three'
 import { createActorViews } from 'https://breach.local/src/render/actors'
+import { partOf } from 'https://breach.local/src/render/testing/parts'
 import { validateMap } from 'https://breach.local/src/map/map'
 import { createBotBrains, spawnBots } from 'https://breach.local/src/sim/bots'
 import { createState } from 'https://breach.local/src/sim/state'
@@ -433,7 +584,7 @@ function shoot(x, z, yaw, behind, pixels) {
 }
 /** The ten body points in the world: chest, back, both upper arms, both forearms, both thighs and both shins. */
 function points(root) {
-  const part = (n) => root.getObjectByName(n)
+  const part = (n) => partOf(root, n)
   const centre = (g, pick) => { const p = g.getAttribute('position'); const mk = g.getAttribute('mk'); const v = V(0, 0, 0); let k = 0; for (let i = 0; i < p.count; i++) if (pick(i, p, mk)) { v.add(V(p.getX(i), p.getY(i), p.getZ(i))); k++ } return v.divideScalar(k) }
   const out = [root.localToWorld(V(0, 1.3, 0)), root.localToWorld(V(0, 1.3, 0))]
   for (const n of ['armL', 'armR']) {
@@ -769,15 +920,18 @@ window.longshore = longshore`
     expect(counts[0], 'the same programs with a set and without one (the five samplers are always bound)').toBe(counts[1])
   }, 600_000)
 
-  it('initial upload: createRenderer with the 15 textures and a FigureDetail set calls renderer.initTexture (wrapped by the test) for each of the 27 + 1 + 1 + 1 + 4 = 34 distinct textures (the 27 world files, the sky, the contact grid from BuiltScene.contactTexture, the decal atlas from BuiltScene.decalAtlas and the 4 figure files; the fifth figure file is one of the 27) before the precompile, so nothing uploads in the first live frame', async () => {
+  it('initial upload: createRenderer with the 15 textures and a FigureDetail set calls renderer.initTexture (wrapped by the test) for each of the 39 distinct textures (the 27 world files, the sky, the contact grid from BuiltScene.contactTexture, the decal atlas from BuiltScene.decalAtlas, the 4 figure files, the 2 wood files, the effects atlas, the blob shadow and the fuse number sheet; the fifth figure file is one of the 27) before the precompile, so nothing uploads in the first live frame', async () => {
     await inBrowser(rendererPage('saltworks', 'load', 'load'), async (page, errors) => {
-      const r = await run<{ total: number; distinct: number; atCompile: number; world: number; sky: number; contact: number; atlas: number; figure: number; before: number; after: number }>(page, `(() => {
+      const r = await run<{ bones: number; total: number; distinct: number; atCompile: number; world: number; sky: number; contact: number; atlas: number; figure: number; before: number; after: number }>(page, `(() => {
         const set = new Set(window.uploads)
         const world = Object.values(window.textures).flatMap((m) => (m.diff ? [m.diff, m.nor, m.arm] : []))
         const figure = Object.values(window.detail)
         const before = window.r.three.info.memory.textures
         for (let i = 0; i < 3; i++) window.frame()
+        let bones = 0
+        window.r.scene.traverse((o) => { if (o.isSkinnedMesh && o.skeleton.boneTexture) bones++ })
         return {
+          bones,
           total: window.uploads.length, distinct: set.size, atCompile: window.uploadsAtCompile,
           world: world.filter((t) => set.has(t)).length,
           sky: set.has(window.textures.sky) ? 1 : 0,
@@ -789,14 +943,15 @@ window.longshore = longshore`
       })()`)
       expect(errors).toEqual([])
       expect(r.world, 'the 27 world files').toBe(27)
-      expect(r.figure, 'the 5 figure textures (the fifth is one of the 15)').toBe(5)
+      expect(r.figure, 'the 7 figure textures (the fifth is one of the 15; the two wood maps of BL-124)').toBe(7)
       expect(r.sky, 'the sky picture (BL-108)').toBe(1)
       expect(r.contact, 'the contact grid').toBe(1)
-      expect(r.atlas, 'the decal atlas of BL-111 and the effects atlas of BL-113, drawn in code').toBe(2)
-      expect(r.distinct, 'distinct textures: 27 + the sky + the contact grid + the decal atlas + 4 + the effects atlas + the blob shadow').toBe(36)
-      expect(r.total, 'each uploaded once').toBe(36)
-      expect(r.atCompile, 'all of them before the first compile').toBe(36)
-      expect(r.after, 'the first live frames upload no new texture').toBe(r.before)
+      expect(r.atlas, 'the decal atlas of BL-111, the effects atlas of BL-113 and the fuse number sheet of BL-55 rule 11, drawn in code').toBe(3)
+      expect(r.distinct, 'distinct textures: 27 + the sky + the contact grid + the decal atlas + 4 + 2 wood + the effects atlas + the blob shadow + the fuse number sheet (27 pictures, ONE texture)').toBe(39)
+      expect(r.total, 'each uploaded once').toBe(39)
+      expect(r.atCompile, 'all of them before the first compile').toBe(39)
+      // BL-137: three makes a tiny data texture (the bone matrices, 8 x 4 floats) for each skinned figure body when it is first drawn: no file or generated picture is uploaded, only these
+      expect(r.after - r.bones, 'the first live frames upload no new texture but the bone texture of each skinned figure').toBe(r.before)
     })
   }, 180_000)
 
@@ -866,9 +1021,9 @@ window.ready = true
         })
       })()`)
       console.log(`wall centre patch, fine detail: textured ${r.before.hf.toFixed(2)} before, ${r.after.hf.toFixed(2)} after the restore; plain ${plainHf.toFixed(2)}`)
-      expect(r.uploadsBefore, 'the 27 maps, the sky, the contact grid, the effects atlas and the blob shadow at set-up (a test map has no decals)').toBe(31)
-      expect(r.uploadsAfterRestore - r.uploadsBefore, 'uploaded again by the restore handler').toBe(31)
-      expect(r.distinctAfter, 'all 31 distinct').toBe(31)
+      expect(r.uploadsBefore, 'the 27 maps, the sky, the contact grid, the effects atlas, the blob shadow and the fuse number sheet at set-up (a test map has no decals)').toBe(32)
+      expect(r.uploadsAfterRestore - r.uploadsBefore, 'uploaded again by the restore handler').toBe(32)
+      expect(r.distinctAfter, 'all 32 distinct').toBe(32)
       expect(r.programsAfterPlay, 'no program compiled in play after the restore').toBe(r.programsAfterRestore)
       expect(r.before.hf, 'the wall is textured: far more fine detail than the flat palette colour').toBeGreaterThan(plainHf * 2)
       expect(r.after.hf, 'still textured after the restore').toBeGreaterThan(plainHf * 2)
@@ -877,9 +1032,9 @@ window.ready = true
     })
   }, 300_000)
 
-  it('a page whose texture files all fail to load starts, draws today\'s look (tally 108 / 140 with the effects on), logs one console.warn per loader (two when both loaders run, as main.ts runs them) and no page error', async () => {
-    // both loaders run, as main.ts runs them: one warning each
-    for (const [mapId, tally] of [['saltworks', 108], ['longshore', 140]] as const) { // meshes drawn with the effects on: 1 hole mesh in place of 64, the blob shadow, the new effects
+  it('a page whose texture files all fail to load starts, draws today\'s look (tally 45 / 53 with the effects on, 108 / 140 with 8 meshes a figure), logs one console.warn per loader (three when both loaders run, as main.ts runs them: the world textures, the five figure maps and the AK-47 wood pair, BL-124) and no page error', async () => {
+    // both loaders run, as main.ts runs them: one warning each, and the figure loader warns once for the five maps and once for the optional wood pair
+    for (const [mapId, tally] of [['saltworks', 108 + 3 - 11 * 6], ['longshore', 140 + 3 - 15 * 6]] as const) { // + 3: the first-person gun is 6 meshes, not 3 (BL-155); meshes drawn with the effects on: 1 hole mesh in place of 64, the blob shadow, the new effects; a figure is 2 draw objects, not 8 (BL-137)
       await inBrowser(rendererPage(mapId, 'load', 'load'), async (page, errors, warnings) => {
         const r = await run<{ textures: unknown; detail: unknown; meshes: number; trim: boolean; ground: string }>(page, `(() => {
           const events = Array.from({ length: 74 }, () => ({ type: 'hit', tick: 0, pos: [1, 1, 1], normal: [0, 1, 0] }))
@@ -895,7 +1050,8 @@ window.ready = true
         expect(r.ground, 'a plain ground plane').toBe('PlaneGeometry')
         expect(warnings.filter((w) => /world textures/.test(w)), `${mapId} one console.warn from the world loader`).toHaveLength(1)
         expect(warnings.filter((w) => /figure detail textures/.test(w)), `${mapId} one console.warn from the figure loader`).toHaveLength(1)
-        expect(warnings.filter((w) => !/GL Driver Message/.test(w)), `${mapId} two console.warn in all`).toHaveLength(2)
+        expect(warnings.filter((w) => /wood textures/.test(w)), `${mapId} one console.warn from the wood pair loader`).toHaveLength(1)
+        expect(warnings.filter((w) => !/GL Driver Message/.test(w)), `${mapId} three console.warn in all`).toHaveLength(3)
         // the aborted requests are logged by the browser as failed resources; nothing else is an error
         expect(errors.filter((e) => !/Failed to load resource/.test(e)), mapId).toEqual([])
       }, { abortTextures: true })
@@ -957,7 +1113,7 @@ describe('the photographed sky in a headless browser (BL-108)', () => {
 })
 
 describe('figure detail in a headless browser (BL-107)', () => {
-  it('after the WebGL context is lost and restored, the five figure textures are uploaded again before the next live frame: renderer.initTexture, wrapped by the test, is called once for each of the five detail textures between webglcontextrestored and the next frame, and no program compiles in play', async () => {
+  it('after the WebGL context is lost and restored, the seven figure textures (the five maps and the AK-47 wood pair, BL-124) are uploaded again before the next live frame: renderer.initTexture, wrapped by the test, is called once for each of the seven detail textures between webglcontextrestored and the next frame, and no program compiles in play', async () => {
     await inBrowser(rendererPage('saltworks', 'load', 'load'), async (page, errors) => {
       const r = await run<{ counts: number[]; programsAfterRestore: number; programsAfterPlay: number; laterUploads: number }>(page, `(async () => {
         const three = window.r.three
@@ -978,7 +1134,7 @@ describe('figure detail in a headless browser (BL-107)', () => {
           setTimeout(() => lose.restoreContext(), 50)
         })
       })()`)
-      expect(r.counts, 'each of the five detail textures uploaded once by the restore handler').toEqual([1, 1, 1, 1, 1])
+      expect(r.counts, 'each of the seven detail textures uploaded once by the restore handler').toEqual([1, 1, 1, 1, 1, 1, 1])
       expect(r.laterUploads, 'the live frames upload nothing').toBe(0)
       expect(r.programsAfterPlay, 'no program compiled in play after the restore').toBe(r.programsAfterRestore)
       expect(errors.filter((e) => !/context/i.test(e))).toEqual([])
@@ -992,7 +1148,7 @@ describe('figure detail in a headless browser (BL-107)', () => {
         for (let i = 0; i < 3; i++) window.frame()
         const mats = new Set()
         let figures = 0
-        window.r.scene.traverseVisible((o) => { if (o.isMesh && o.name === 'body') { figures++; mats.add(o.material) } })
+        window.r.scene.traverseVisible((o) => { if (o.isMesh && o.name === 'figureBody') { figures++; mats.add(o.material) } })
         return { detail: window.detail, figures, calls: window.r.three.info.render.calls, uDetail: [...mats].map((m) => m.userData.uDetail.value) }
       })()`)
       expect(r.detail, 'no figure set').toBeNull()
@@ -1009,6 +1165,7 @@ describe('figure detail in a headless browser (BL-107)', () => {
 import * as THREE from 'three'
 import { createActorViews } from 'https://breach.local/src/render/actors'
 import { TEAM_TOKENS } from 'https://breach.local/src/render/actors'
+import { partOf } from 'https://breach.local/src/render/testing/parts'
 import { loadFigureDetail } from 'https://breach.local/src/render/world'
 import { validateMap } from 'https://breach.local/src/map/map'
 import { createBotBrains, spawnBots } from 'https://breach.local/src/sim/bots'
@@ -1047,7 +1204,7 @@ root(withSet).updateMatrixWorld(true)
 const colourIs = (g, i, hex) => { const c = new THREE.Color(hex); const a = g.getAttribute('color'); return Math.abs(a.getX(i) - c.r) < 1e-4 && Math.abs(a.getY(i) - c.g) < 1e-4 && Math.abs(a.getZ(i) - c.b) < 1e-4 }
 /** The visible vertices (first hit of the ray from the camera) of the part that pass \`pick\`, as the median world point. */
 function spot(name, pick) {
-  const mesh = root(withSet).getObjectByName(name)
+  const mesh = partOf(root(withSet), name) // the part cut out of the merged body (BL-137), in its own coordinates
   const g = mesh.geometry
   const p = g.getAttribute('position')
   const mk = g.getAttribute('mk')
@@ -1237,5 +1394,142 @@ window.longshore = validateMap(await (await fetch('https://breach.local/maps/lon
       }
       expect(errors).toEqual([])
     })
+  }, 300_000)
+})
+
+// Three choices of the builder that the spec did not foresee, each measured: (1) the baseline frame carries the SAME hit with no zone, not no hit at all, because the
+// figure flinches at any `hit` on it (actors.ts) and a flinch alone changes thousands of pixels at 0.5 m; (2) the first-person gun's corner of the box is left out, its
+// breathing drift (G2) differs between two sequences with no hit; (3) the pool and the figure are let to settle with 4 frames of 0.5 s and 2 of 1/60 s, not 48 of 1/60 s
+// (half the time in software GL). The control (two baselines against each other) reads 0 changed pixels with these.
+describe('blood in a headless browser (BL-184)', () => {
+  type Counts = Record<string, Record<number, number>>
+  type Run = { dpr: number; innerH: number; bufH: number; control: number; counts: Counts; small40: number; before: number[]; after: number[]; ms: number }
+
+  /** A spawn point and a yaw with 45 m of clear line at eye height on Ridgeline (the test fails with a message if none is found). */
+  const spot = (): { feet: number[]; yaw: number } => {
+    const solid = ridgeline.boxes.filter((b) => b.material !== 'glass')
+    for (const sp of ridgeline.spawns) {
+      for (let k = 0; k < 8; k++) {
+        const yaw = (k * Math.PI) / 4
+        const eye: [number, number, number] = [sp.pos[0], sp.pos[1] + BODY.eyeStand, sp.pos[2]]
+        const end: [number, number, number] = [eye[0] - Math.sin(yaw) * 45, eye[1], eye[2] - Math.cos(yaw) * 45]
+        if (segmentClear(solid, eye, end, 'solid')) return { feet: sp.pos, yaw }
+      }
+    }
+    throw new Error('blood test: no spawn point of Ridgeline has 45 m of clear line at eye height')
+  }
+
+  /** The procedure of BL-184 on one page: per origin depth, a baseline with no hit event, the same frames with ONE hit on the first, the changed pixels of the 640 x 640 device-pixel box. */
+  const run = async (viewport: { width: number; height: number }, deviceScaleFactor: number, where: { feet: number[]; yaw: number }): Promise<Run> => {
+    let out: Run | undefined
+    await inBrowser(
+      rendererPage('ridgeline', 'none'),
+      async (page, errors) => {
+        const t0 = Date.now()
+        out = (await page.evaluate(`(async () => {
+          const P = ${JSON.stringify({ ...where, eye: BODY.eyeStand })}
+          const { BLOOD } = await import('https://breach.local/src/render/fxflag')
+          const s = window.state
+          const gl = window.r.three.getContext()
+          const dir = [-Math.sin(P.yaw), -Math.cos(P.yaw)]
+          const p = s.player
+          p.pos = [...P.feet]; p.vel = [0, 0, 0]; p.yaw = p.aimYaw = P.yaw; p.pitch = p.aimPitch = 0
+          const bot = s.bots[0]
+          const eyeY = P.feet[1] + P.eye
+          const frames = (n) => { for (let i = 0; i < n; i++) window.frame() }
+          const quiet = () => { for (let i = 0; i < 4; i++) window.r.render(s, [], 0.5); frames(2) } // 2 s pass: the pool empties, the flinch ends, the figure settles (the 48 frames of 1/60 s of the spec cost twice as much)
+          const box = () => {
+            const a = new Uint8Array(640 * 640 * 4)
+            gl.readPixels((gl.drawingBufferWidth - 640) >> 1, (gl.drawingBufferHeight - 640) >> 1, 640, 640, gl.RGBA, gl.UNSIGNED_BYTE, a)
+            return a
+          }
+          // the first-person gun sways with the time (G2: a slow breathing drift), so its corner of the box (the right 200 and the bottom 380 pixel rows; readPixels counts rows from the bottom) differs between two sequences with no hit at all and is left out
+          const changed = (a, b) => {
+            let n = 0
+            for (let i = 0; i < a.length; i += 4) {
+              const px = (i / 4) % 640, py = Math.floor(i / 4 / 640)
+              if (px >= 440 && py <= 380) continue
+              if (Math.abs(a[i] - b[i]) >= 16 || Math.abs(a[i + 1] - b[i + 1]) >= 16 || Math.abs(a[i + 2] - b[i + 2]) >= 16) n++
+            }
+            return n
+          }
+          // frames 1 .. max(idx) from now; the first frame carries a hit of the player on the bot: with hit a body hit (blood), without it the SAME hit with no zone, which
+          // the figure answers with the same flinch (actors.ts) and the effects with nothing, so the figure's own reaction cancels in the difference; the box is read in the same task as the frame it follows
+          const seq = (idx, hit) => {
+            const o = {}
+            for (let f = 1; f <= Math.max(...idx); f++) {
+              const zone = hit ? { zone: 'body' } : {}
+              window.frame(f === 1 ? [{ type: 'hit', tick: s.tick, actorId: p.id, targetId: bot.id, ...zone, damage: 20, weapon: 'kestrel', pos: hit ? [bot.pos[0], bot.pos[1] + 1.225, bot.pos[2]] : [...p.pos] }] : [])
+              if (idx.includes(f)) o[f] = box()
+            }
+            return o
+          }
+          const place = (d) => { bot.pos = [P.feet[0] + dir[0] * (d + 0.25), eyeY - 1.225, P.feet[2] + dir[1] * (d + 0.25)]; quiet() } // the burst origin (0.25 m toward the player) is at depth d, at the eye's height; the pass lets the figure settle after the move
+          const measure = (d, idx) => {
+            place(d)
+            const base = seq(idx, false)
+            quiet() // the flinch ends
+            const hit = seq(idx, true)
+            const r = {}
+            for (const f of idx) r[f] = changed(base[f], hit[f])
+            quiet() // the pool empties
+            return r
+          }
+          frames(8)
+          const holes = window.r.scene.getObjectByName('holes')
+          const stat = () => [holes.count, window.r.scene.children.length, window.r.three.info.programs.length]
+          const before = stat()
+          const counts = {}
+          counts['0.25'] = measure(0.25, [1])
+          counts['0.5'] = measure(0.5, [2])
+          counts['1'] = measure(1, [2])
+          counts['25'] = measure(25, [8])
+          counts['40'] = measure(40, [8])
+          // a control: two no-hit sequences against each other (what the method itself reads as changed)
+          place(25)
+          const c1 = seq([8], false)
+          quiet()
+          const c2 = seq([8], false)
+          const control = changed(c1[8], c2[8])
+          // the low end of the size range at 40 m: every droplet 0.22 (the 3 px floor)
+          const keep = BLOOD.size
+          let small40
+          try {
+            BLOOD.size = [0.22, 0.22]
+            small40 = measure(40, [8])[8]
+          } finally {
+            BLOOD.size = keep
+          }
+          quiet()
+          return { dpr: window.devicePixelRatio, innerH: window.innerHeight, bufH: gl.drawingBufferHeight, control, counts, small40, before, after: stat() }
+        })()`)) as Run
+        expect(errors).toEqual([])
+        out!.ms = Date.now() - t0
+      },
+      { viewport, deviceScaleFactor },
+    )
+    return out!
+  }
+
+  it('blood is seen at 25 and 40 m in device pixels, is capped and faded near the camera, and leaves nothing behind (BL-184)', async () => {
+    const where = spot()
+    const one = await run({ width: 1920, height: 1080 }, 1, where)
+    const two = await run({ width: 960, height: 540 }, 2, where)
+    const n = (r: Run, d: string, f: number): number => r.counts[d]![f]!
+    console.log(`blood pictures (changed pixels against the no-hit frame): DPR 1 ${JSON.stringify(one.counts)} low-end 40 m ${one.small40} control ${one.control} ${one.ms} ms; DPR 2 ${JSON.stringify(two.counts)} low-end 40 m ${two.small40} control ${two.control} ${two.ms} ms`)
+    expect([one.dpr, one.bufH, two.dpr, two.bufH, two.innerH], 'the pages are 1080 device px high at ratios 1 and 2').toEqual([1, 1080, 2, 1080, 540])
+    for (const r of [one, two]) {
+      expect(r.control, `two sequences with no blood differ in no pixel (ratio ${r.dpr}): what the method reads as changed is blood`).toBe(0)
+      expect(n(r, '0.25', 1), `origin 0.25 m, frame 1: the near fade hides it (ratio ${r.dpr})`).toBe(0)
+      for (const d of ['0.5', '1']) expect(n(r, d, 2), `${d} m is capped (ratio ${r.dpr})`).toBeLessThanOrEqual(18 * 15 ** 2 + 41 ** 2)
+      expect(n(r, '1', 2), `1 m shows something (ratio ${r.dpr})`).toBeGreaterThanOrEqual(1)
+      for (const d of [25, 40]) expect(n(r, String(d), 8), `${d} m (ratio ${r.dpr})`).toBeGreaterThanOrEqual(0.5 * bloodArea(18, d, 1080, false))
+      expect(r.small40, `40 m at the low end of the size (ratio ${r.dpr})`).toBeGreaterThanOrEqual(0.5 * bloodArea(18, 40, 1080, false, 0.22))
+      expect(r.after, `nothing is left behind (holes, scene children, programs; ratio ${r.dpr})`).toEqual(r.before)
+    }
+    for (const [d, f] of [['1', 2], ['25', 8], ['40', 8]] as const) {
+      const [a, b] = [n(one, d, f), n(two, d, f)]
+      expect(Math.abs(a - b) / Math.max(a, b), `the two ratios agree at ${d} m (${a} against ${b})`).toBeLessThanOrEqual(0.15)
+    }
   }, 300_000)
 })

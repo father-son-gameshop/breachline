@@ -25,12 +25,15 @@ describe('window.__game (BL-12, C7)', () => {
   })
   it('state() has every field of C7', () => {
     const s = liveGame().api.state() as View
-    for (const k of ['tick', 'phase', 'mode', 'difficulty', 'seed', 'rng', 'score', 'timeLeft', 'player', 'bots', 'brains', 'projectiles', 'drones', 'echoUntilTick', 'points', 'events']) {
+    for (const k of ['tick', 'phase', 'mode', 'difficulty', 'seed', 'rng', 'score', 'timeLeft', 'player', 'bots', 'brains', 'projectiles', 'drones', 'echoUntilTick', 'points', 'events', 'pickups', 'nextPickupId']) {
       expect(s, k).toHaveProperty(k)
     }
-    for (const k of ['id', 'pos', 'vel', 'yaw', 'pitch', 'aimYaw', 'aimPitch', 'hp', 'alive', 'weapon', 'attachment', 'mag', 'stance', 'sprinting', 'ads', 'recoil', 'streak', 'rewards', 'grenades', 'kills', 'deaths', 'assists', 'lastShotTick', 'lastShotSuppressed']) {
+    for (const k of ['id', 'pos', 'vel', 'yaw', 'pitch', 'aimYaw', 'aimPitch', 'hp', 'alive', 'weapon', 'attachment', 'mag', 'stance', 'sprinting', 'ads', 'recoil', 'streak', 'rewards', 'grenades', 'kills', 'deaths', 'assists', 'lastShotTick', 'lastShotWeapon', 'lastShotSuppressed', 'armour', 'helmet', 'reserve', 'slot', 'mags', 'loadout', 'reloading', 'reloadTicks', 'burst']) {
       expect(s.player, `player.${k}`).toHaveProperty(k)
     }
+    expect(s.player).toMatchObject({ armour: 100, helmet: true, slot: 0, reloading: false, reloadTicks: 0, burst: 0 })
+    expect(s.player.reserve).toEqual([90, 96, 36])
+    expect((s as unknown as { nextPickupId: number }).nextPickupId).toBe(1)
   })
   it('state() has mapId', () => {
     expect((liveGame().api.state() as View).mapId).toBe('saltworks')
@@ -58,6 +61,28 @@ describe('window.__game (BL-12, C7)', () => {
     expect(s.bots.filter((b) => b.team === 'A')).toHaveLength(5)
     for (const b of s.bots) expect(b.state).toBe(s.brains.bots[b.id]!.state)
     expect(new Set(s.bots.map((b) => b.state)).size).toBeGreaterThan(0)
+  })
+  it('state().bots.length is 44 after start on Ridgeline, with picks and with bodyguards null; start({ perSide: 8 }) gives 12 bots in team A (7 ordinary and the 5 added bodyguard slots) and 8 in team B; a perSide above teamSize(map) or below 1 is ignored; a start without perSide is unchanged (BL-141, BL-146)', () => {
+    const bots = (opts: Partial<typeof DEFAULT_START> & { perSide?: number }): number[] => {
+      const api = createDebugApi(createGame(MAPS.ridgeline))
+      api.start({ ...DEFAULT_START, ...opts })
+      const s = api.state() as View & { bots: { team: string }[] }
+      return [s.bots.length, s.bots.filter((b) => b.team === 'A').length, s.bots.filter((b) => b.team === 'B').length]
+    }
+    expect(bots({})).toEqual([44, 24, 20])
+    expect(bots({ bodyguard: null })).toEqual([44, 24, 20])
+    expect(bots({ perSide: 8 })).toEqual([20, 12, 8])
+    expect(bots({ perSide: 21 })).toEqual([44, 24, 20])
+    expect(bots({ perSide: 0 })).toEqual([44, 24, 20])
+  })
+  it('__game.start accepts bodyguards, and state() lists bodyguards and, for each bot, guardSlot (1 to 5 for the five, null for the others) and the state ORBIT for slot 5 (BL-145)', () => {
+    const api = createDebugApi(createGame(MAPS.ridgeline))
+    api.start({ ...DEFAULT_START, bodyguards: [{ primary: 'harrier', secondary: 'glock18' }] })
+    const s = api.state() as View & { bodyguards: { primary: string }[]; bots: { id: number; guardSlot: number | null; state: string }[] }
+    expect(s.bodyguards).toHaveLength(5)
+    expect(s.bodyguards[0]).toEqual({ primary: 'harrier', secondary: 'glock18' })
+    expect(s.bots.slice(0, 5).map((b) => [b.guardSlot, b.state])).toEqual([[1, 'GUARD'], [2, 'GUARD'], [3, 'GUARD'], [4, 'GUARD'], [5, 'ORBIT']])
+    expect(s.bots.slice(5).every((b) => b.guardSlot === null)).toBe(true)
   })
   it('two matches started with the same seed and no input are identical, bots included', () => {
     const run = () => {
@@ -120,6 +145,18 @@ describe('window.__game (BL-12, C7)', () => {
     const s = api.state() as View & { events: { type: string }[] }
     expect(s.player.mag as number).toBeLessThan(30)
     expect(s.events.filter((e) => e.type === 'shot' && (e as { actorId?: number }).actorId === 1).length).toBe(6)
+  })
+  it('state() lists lastShotWeapon for every actor: null before a shot, the gun id after it, and JSON.stringify keeps it (BL-160, C7)', () => {
+    const { api } = liveGame()
+    const before = api.state() as View & { bots: Record<string, unknown>[] }
+    expect(before.player.lastShotWeapon).toBeNull()
+    expect(before.bots.length).toBeGreaterThan(0)
+    for (const b of before.bots) expect(b.lastShotWeapon, 'bot.lastShotWeapon is null, never undefined').toBeNull()
+    api.act({ buttons: { fire: true } })
+    api.step(1)
+    const after = JSON.parse(JSON.stringify(api.state())) as View
+    expect(after.player.lastShotWeapon).toBe(after.player.weapon)
+    expect(typeof after.player.lastShotWeapon).toBe('string')
   })
   it('player.weapon changes after act({buttons: {weapon3: true}}) and step(1) (BL-24, BL-90)', () => {
     const { api } = liveGame()

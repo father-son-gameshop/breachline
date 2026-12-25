@@ -4,7 +4,8 @@ import type { MapData, Vec3 } from '../map/map'
 import { blast } from './damage'
 import { actorBox } from './movement'
 import { rayBoxFace, raycastBoxes } from './raycast'
-import type { Actor, SimEvent, SimState } from './state'
+import { rayTargets } from './animals'
+import type { Actor, Animal, SimEvent, SimState } from './state'
 import { DT, GUNS, MISSILE } from './tuning'
 
 /** A new missile for the shooter's launch tick: at the muzzle point, 0.5 m in front of the eye along `dir` (a unit vector). */
@@ -22,7 +23,7 @@ export function launchMissile(state: SimState, owner: Actor, eye: Vec3, dir: Vec
 const inside = (p: Vec3, map: MapData): boolean => p.every((v, i) => v >= map.bounds.min[i]! && v <= map.bounds.max[i]!)
 
 /** Fraction t in [0, 1] of the first contact of the segment a to b, or null: solid boxes (glass included), the ground, living enemies. */
-function firstContact(owner: Actor, a: Vec3, b: Vec3, actors: Actor[], map: MapData): number | null {
+export function firstContact(owner: Actor, a: Vec3, b: Vec3, actors: Actor[], map: MapData, animals?: readonly Animal[]): number | null {
   const seg: Vec3 = [b[0] - a[0], b[1] - a[1], b[2] - a[2]]
   let best = raycastBoxes(a, seg, map.boxes, 1, 'solid')?.t ?? null
   const floor = map.bounds.min[1]!
@@ -34,6 +35,12 @@ function firstContact(owner: Actor, a: Vec3, b: Vec3, actors: Actor[], map: MapD
     if (!o.alive || o.team === owner.team) continue
     const h = rayBoxFace(a, seg, actorBox(o), best ?? 1)
     if (h && (best === null || h.t < best)) best = h.t
+  }
+  if (animals) {
+    for (const { box } of rayTargets(animals, a)) {
+      const h = rayBoxFace(a, seg, box, best ?? 1)
+      if (h && (best === null || h.t < best)) best = h.t
+    }
   }
   return best
 }
@@ -51,7 +58,7 @@ export function stepMissiles(state: SimState, actors: Actor[], map: MapData, eve
     const start: Vec3 = first
       ? [m.pos[0] - (m.vel[0] / speed) * MISSILE.muzzle, m.pos[1] - (m.vel[1] / speed) * MISSILE.muzzle, m.pos[2] - (m.vel[2] / speed) * MISSILE.muzzle]
       : m.pos
-    const t = firstContact(owner, start, next, actors, map)
+    const t = firstContact(owner, start, next, actors, map, state.animals)
     let centre: Vec3 | null = null
     if (t !== null) {
       // Impact point moved back along the path so a wall hit does not put the centre inside the wall; none at a start inside a box.

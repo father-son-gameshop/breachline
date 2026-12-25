@@ -10,6 +10,7 @@ type Route = { request(): { url(): string }; fulfill(o: object): Promise<void>; 
 interface Page {
   evaluate<T = unknown>(f: string): Promise<T>
   setViewportSize(s: { width: number; height: number }): Promise<void>
+  screenshot(o: { clip: { x: number; y: number; width: number; height: number }; type: 'png' }): Promise<Buffer>
 }
 interface Rect { left: number; top: number; right: number; bottom: number }
 
@@ -53,6 +54,7 @@ spawnBots(state, createBotBrains(1), map)
 state.phase = 'live'
 const hud = createHud(document, map)
 window.state = state
+window.hud = hud
 window.update = (events = []) => hud.update(state, events, 16)
 window.rect = (test) => { const r = document.querySelector('[data-test="' + test + '"]').getBoundingClientRect(); return { left: r.left, top: r.top, right: r.right, bottom: r.bottom } }
 // five kill lines, so the kill feed has its full size
@@ -66,16 +68,16 @@ const SIZES = [
   { width: 3840, height: 992 },
   { width: 3840, height: 2160 },
 ]
-const MAP_IDS = ['saltworks', 'longshore']
+const MAP_IDS = ['saltworks', 'longshore', 'foundry']
 
 /** Runs `check` on the live HUD for every map, every device pixel ratio and every window size. */
-async function eachCase(check: (page: Page, label: string, size: { width: number; height: number }) => Promise<void>): Promise<void> {
+async function eachCase(check: (page: Page, label: string, size: { width: number; height: number }) => Promise<void>, mapIds: string[] = MAP_IDS, sizes = SIZES): Promise<void> {
   const { chromium } = createRequire(import.meta.url)('../../ai-agent/node_modules/playwright')
   const browser = await chromium.launch({ headless: true })
   try {
-    for (const map of MAP_IDS) {
+    for (const map of mapIds) {
       for (const dpr of [1, 2]) {
-        const page = await browser.newPage({ viewport: SIZES[0], deviceScaleFactor: dpr })
+        const page = await browser.newPage({ viewport: sizes[0], deviceScaleFactor: dpr })
         try {
           const errors: string[] = []
           page.on('pageerror', (e: Error) => errors.push(e.message))
@@ -85,7 +87,7 @@ async function eachCase(check: (page: Page, label: string, size: { width: number
           })
           await page.goto(`https://breach.local/index.html?map=${map}`)
           await page.waitForFunction('window.ready === true', null, { timeout: 30000 })
-          for (const size of SIZES) {
+          for (const size of sizes) {
             await page.setViewportSize(size)
             await page.evaluate('window.update()')
             await check(page, `${map} dpr ${dpr} ${size.width}x${size.height}`, size)
@@ -149,9 +151,117 @@ describe('the HUD in a headless browser (BL-77, BL-95, BL-96)', () => {
     })
   }, 120000)
 
+  it('the 45-row scoreboard stays inside the window and the page does not scroll at 800x600, 1280x720 and 3840x992, on Ridgeline, at dpr 1 and 2 (BL-134, BL-146)', async () => {
+    await eachCase(
+      async (page, label, size) => {
+        await page.evaluate('window.hud.setScoreboard(true); window.update()')
+        expect(await page.evaluate<number>('document.querySelectorAll(\'[data-test="score-row"]\').length'), label).toBe(45)
+        expect(inside(await page.evaluate<Rect>('window.rect("screen-scoreboard")'), size), label).toBe(true)
+        // fix-2 (review 2 render SHOULD 2): the pointer is locked while Tab is held, so the board cannot be scrolled: it needs no scroll, and every row lies inside the window
+        expect(await page.evaluate<boolean>('(() => { const b = document.querySelector(\'[data-test="screen-scoreboard"]\'); return b.scrollHeight <= b.clientHeight })()'), `${label}: no scroll needed`).toBe(true)
+        expect(
+          await page.evaluate<boolean>(
+            '[...document.querySelectorAll(\'[data-test="score-row"]\')].every((r) => { const b = r.getBoundingClientRect(); return b.left >= 0 && b.top >= 0 && b.right <= innerWidth && b.bottom <= innerHeight })',
+          ),
+          `${label}: every row inside the window`,
+        ).toBe(true)
+        expect(await page.evaluate<number[]>('[document.documentElement.scrollWidth, document.documentElement.scrollHeight]'), label).toEqual([size.width, size.height])
+        await page.evaluate('window.hud.setScoreboard(false)')
+      },
+      ['ridgeline', 'foundry'],
+      SIZES.slice(0, 3),
+    )
+  }, 240000)
+
   it('the radar lies fully inside the window at the same sizes, maps and dpr', async () => {
     await eachCase(async (page, label, size) => {
       expect(inside(await page.evaluate<Rect>('window.rect("radar")'), size), label).toBe(true)
     })
   }, 120000)
+
+  it('a 4-digit reserve (1,000) and the refill hint fit: the ammo line and the hint lie inside the window, the hint is under the ammo line and neither meets a slot label, at the same sizes, maps and dpr (BL-133, BL-132)', async () => {
+    await eachCase(async (page, label, size) => {
+      await page.evaluate('window.state.player.reserve[0] = 1000; window.update()')
+      const ammo = await page.evaluate<Rect>('window.rect("ammo")')
+      expect(inside(ammo, size), label).toBe(true)
+      expect(await page.evaluate<string>('document.querySelector(\'[data-test="ammo"]\').textContent'), label).toBe('30 / 1000')
+      await page.evaluate('window.state.player.mag = 0; window.state.player.reserve[0] = 0; window.state.player.refill[0] = 840; window.update()')
+      const hint = await page.evaluate<Rect>('window.rect("ammo-refill")')
+      expect(await page.evaluate<string>('document.querySelector(\'[data-test="ammo-refill"]\').textContent'), label).toBe('refill in 14 s')
+      expect(inside(hint, size), label).toBe(true)
+      expect(hint.top, label).toBeGreaterThanOrEqual(ammo.bottom - 1)
+      for (const slot of ['slot-1', 'slot-2', 'slot-3']) {
+        expect(intersect(hint, await page.evaluate<Rect>(`window.rect("${slot}")`)), `${label}: ${slot}`).toBe(false)
+      }
+      await page.evaluate('window.state.player.mag = 30; window.state.player.reserve[0] = 90; window.state.player.refill[0] = 0; window.update()')
+    })
+  }, 120000)
+
+  it('the grenades line lies inside the window and clear of the ammo line, slot labels, ammo-toast and ammo-refill at 800x600, 1280x720 and 3840x992, on all maps, at dpr 1 and 2 (BL-63)', async () => {
+    await eachCase(async (page, label, size) => {
+      await page.evaluate('window.state.player.mag = 0; window.state.player.reserve[0] = 0; window.state.player.refill[0] = 840; window.update(); document.querySelector(\'[data-test="ammo-toast"]\').style.display = "block"')
+      const g = await page.evaluate<Rect>('window.rect("grenades")')
+      expect(await page.evaluate<string>('document.querySelector(\'[data-test="grenades"]\').textContent'), label).toBe('grenades 20/20')
+      expect(inside(g, size), label).toBe(true)
+      for (const other of ['ammo', 'ammo-refill', 'ammo-toast', 'slot-1', 'slot-2', 'slot-3']) {
+        expect(intersect(g, await page.evaluate<Rect>(`window.rect("${other}")`)), `${label}: ${other}`).toBe(false)
+      }
+      await page.evaluate('window.state.player.mag = 30; window.state.player.reserve[0] = 90; window.state.player.refill[0] = 0; window.update()')
+    })
+  }, 120000)
+})
+
+describe('the grenade countdown in a headless browser (BL-183)', () => {
+  it('the fuse number lies inside the window at 800x600, 1280x720, 3840x992 and 3840x2160, on the maps of MAP_IDS, at dpr 1 and 2, with grenadeFuse 144 and again with 59, and its rectangle meets none of the four crosshair ticks, grenades, ammo, slot-1 to slot-3 and the kill feed', async () => {
+    await eachCase(async (page, label, size) => {
+      for (const fuse of [144, 59]) {
+        await page.evaluate(`window.state.player.grenadeFuse = ${fuse}; window.update()`)
+        const r = await page.evaluate<Rect>('window.rect("fuse-count")')
+        expect(inside(r, size), `${label} fuse ${fuse}`).toBe(true)
+        for (const other of ['crosshair-left', 'crosshair-right', 'crosshair-top', 'crosshair-bottom', 'grenades', 'ammo', 'slot-1', 'slot-2', 'slot-3', 'kill-feed']) {
+          expect(intersect(r, await page.evaluate<Rect>(`window.rect("${other}")`)), `${label} fuse ${fuse}: ${other}`).toBe(false)
+        }
+      }
+      await page.evaluate('window.state.player.grenadeFuse = 0; window.update()')
+    })
+  }, 240000)
+
+  it('the picture of the number: with grenadeFuse 144 the element\'s clip holds light pixels (every channel at least 200, at least 20 of them) and no red pixel (red at least 200, green and blue under 100); with grenadeFuse 59 the same clip holds at least 20 red pixels, and textContent reads 1.0', async () => {
+    await eachCase(async (page, label) => {
+      await page.evaluate("document.body.style.background = '#000'") // HUD_PAGE sets none: on black every light pixel is the number
+      /** Screenshots the element's rectangle, decodes the PNG in the page and counts the light and the red pixels. */
+      const count = async (fuse: number): Promise<{ light: number; red: number; text: string }> => {
+        await page.evaluate(`window.state.player.grenadeFuse = ${fuse}; window.update()`)
+        const r = await page.evaluate<Rect>('window.rect("fuse-count")')
+        const x = Math.floor(r.left)
+        const y = Math.floor(r.top)
+        const png = await page.screenshot({ clip: { x, y, width: Math.ceil(r.right) - x, height: Math.ceil(r.bottom) - y }, type: 'png' })
+        const [light, red] = await page.evaluate<[number, number]>(`(async () => {
+          const img = new Image()
+          img.src = 'data:image/png;base64,${png.toString('base64')}'
+          await img.decode()
+          const c = document.createElement('canvas')
+          c.width = img.width
+          c.height = img.height
+          const g = c.getContext('2d')
+          g.drawImage(img, 0, 0)
+          const d = g.getImageData(0, 0, c.width, c.height).data
+          let light = 0, red = 0
+          for (let i = 0; i < d.length; i += 4) {
+            if (d[i] >= 200 && d[i + 1] >= 200 && d[i + 2] >= 200) light++
+            else if (d[i] >= 200 && d[i + 1] < 100 && d[i + 2] < 100) red++
+          }
+          return [light, red]
+        })()`)
+        return { light, red, text: await page.evaluate<string>('document.querySelector(\'[data-test="fuse-count"]\').textContent') }
+      }
+      const white = await count(144)
+      expect(white.light, `${label} 2.4 light`).toBeGreaterThanOrEqual(20)
+      expect(white.red, `${label} 2.4 red`).toBe(0)
+      const red = await count(59)
+      expect(red.red, `${label} 1.0 red`).toBeGreaterThanOrEqual(20)
+      expect(red.text, label).toBe('1.0')
+      await page.evaluate("document.body.style.background = ''; window.state.player.grenadeFuse = 0; window.update()")
+    })
+  }, 240000)
 })

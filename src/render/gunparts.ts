@@ -1,13 +1,13 @@
-// The 8 gun classes of BL-99 and BL-100 (round 3), after specs/reference/figures-prototype-r3/gun.js: sweeps, lofts, plates with slots, three levels from ONE part list:
+// The 11 gun classes of BL-99 and BL-100 (round 3), after specs/reference/figures-prototype-r3/gun.js: sweeps, lofts, plates with slots, three levels from ONE part list:
 //   'fp' = first person (everything), 'near' = third person on the soldier (tier 0 and 1), 'far' = beyond 15 m (tier 0, flat boxes, 6-sided tubes).
 // Each part is added with a tier: 0 = outline part (all levels), 1 = near and first person, 2 = first person only.
 // Model frame as in the game's guns.ts: rear end at z 0, muzzle at z -length, y 0 on the barrel axis, x 0 on the centre line. Original design, no markings.
 // Ported from the prototype's JavaScript: the geometry numbers are the spec's, the tests read the result.
-import type { Ext } from './geo'
+import { type Ext, side } from './geo'
 import { glove, sleeve } from './hands'
-import { cap, type Capsule, cylK, cylX, cylY, ell, finish, kbox, parts, type PartList, plateH, type Pt, rrect, type Section, slab, slot, sweep, THREE, tube, V3, zloft } from './kit'
+import { cap, type Capsule, cylK, cylX, cylY, ell, finish, kbox, paintMk, type Part, parts, type PartList, plateH, type Pt, rrect, type Section, slab, slot, sweep, THREE, tube, V3, zloft } from './kit'
 import { MK } from './surface'
-import { GUN_TOKENS, type GunClass, LENS } from './tokens'
+import { GUN_TOKENS, type GunClass, HANDLE_STEEL, LENS } from './tokens'
 
 type Level = 'fp' | 'near' | 'far'
 type Vec3 = [number, number, number]
@@ -18,9 +18,11 @@ const B = GUN_TOKENS.body
 const D = GUN_TOKENS.dark
 const T = GUN_TOKENS.tube
 const BL = GUN_TOKENS.black
+const ST = HANDLE_STEEL
 const RUB = GUN_TOKENS.buttPad
-const { metal: M, poly: P, rail: RL, lens: LN, fabric: FB } = MK
-export const LENGTH: Record<GunClass, number> = { pistol: 0.18, smg: 0.45, rifle: 0.7, shotgun: 0.72, marksman: 0.72, sniper: 0.72, lmg: 0.72, launcher: 0.7 }
+const { metal: M, poly: P, rail: RL, lens: LN, fabric: FB, wood: WD } = MK
+const W = GUN_TOKENS.wood
+export const LENGTH: Record<GunClass, number> = { pistol: 0.18, smg: 0.45, rifle: 0.7, shotgun: 0.72, marksman: 0.72, sniper: 0.72, lmg: 0.72, launcher: 0.7, stamped: 0.7, heavypistol: 0.26, boltsniper: 0.72 }
 /** Where the two hands hold each class (the game's table, kept). */
 const HOLD: Record<GunClass, { grip: Vec3; support: Vec3 }> = {
   pistol: { grip: [0.034, -0.075, -0.045], support: [-0.036, -0.08, -0.06] },
@@ -31,6 +33,9 @@ const HOLD: Record<GunClass, { grip: Vec3; support: Vec3 }> = {
   sniper: { grip: [0.034, -0.07, -0.215], support: [-0.04, -0.02, -0.43] },
   lmg: { grip: [0.036, -0.09, -0.215], support: [-0.05, -0.04, -0.44] },
   launcher: { grip: [0.04, -0.12, -0.27], support: [-0.085, 0.0, -0.46] },
+  heavypistol: { grip: [0.034, -0.08, -0.058], support: [-0.036, -0.085, -0.06] }, // BL-130: the pistol's points moved to the middle of the deeper grip (the baked arms)
+  boltsniper: { grip: [0.034, -0.07, -0.195], support: [-0.04, -0.02, -0.41] }, // BL-131: the sniper's points moved 0.02 m back in the gun frame (the thumbhole grip at z -0.19, the chassis forend z -0.32 to -0.48), the mount moves the gun forward by the same
+  stamped: { grip: [0.034, -0.095, -0.225], support: [-0.044, -0.05, -0.43] }, // the rifle's points: the arms are baked for them (BL-118)
 }
 
 /** A hex bolt head on a face (axis x | y | z, dir +-1). 6 sides, no slot. */
@@ -67,7 +72,7 @@ interface Ctx {
   Z(x: number, y: number, z0: number, z1: number, r0: number, r1: number, hex: number, mk: number): Geo
   L(secs: Section[], hex: number, mk: number): Geo
   R(x: number, y: number, prof: Pt[], hex: number, mk: number, n?: number): Geo
-  grip(y0: number, y1: number, z0: number, z1: number, w: number, d: number, hex?: number, scallop?: boolean): Geo
+  grip(y0: number, y1: number, z0: number, z1: number, w: number, d: number, hex?: number, scallop?: boolean, mk?: number): Geo
   mag(path: Pt[], w: number, d: number, hex?: number, ribbed?: boolean): Geo
 }
 
@@ -93,10 +98,10 @@ function ctx(level: Level): Ctx {
     /** a rounded round-section tube along z through [z, r] pairs (front last), `y` and `x` centre */
     R: (x, y, prof, hex, mk, n = sides + 4) => sweep(thin(prof).map(([z]) => V3(x, y, z)), (i) => Array.from({ length: far ? 6 : n }, (_, k): Pt => { const a = (k / (far ? 6 : n)) * Math.PI * 2; return [thin(prof)[i]![1] * Math.cos(a), thin(prof)[i]![1] * Math.sin(a)] }), V3(0, 1, 0), hex, mk, { dir: V3(0, 0, -1) }),
     /** a swept pistol grip or forward grip: top (y0, z0) to bottom (y1, z1), width w across x, depth d along z, finger scallops */
-    grip: (y0, y1, z0, z1, w, d, hex = T, scallop = true) => {
+    grip: (y0, y1, z0, z1, w, d, hex = T, scallop = true, mk = P) => {
       const n = far ? 1 : fp ? 7 : 4
       const pts = Array.from({ length: n + 1 }, (_, i) => V3(0, y0 + ((y1 - y0) * i) / n, z0 + ((z1 - z0) * i) / n))
-      return sweep(pts, (i) => rrect(w - 0.0002 * i, d * (scallop && !far ? (i % 2 ? 1.06 : 0.98) : 1), 0.007, 1, 0, 0), V3(0, 0, 1), hex, P)
+      return sweep(pts, (i) => rrect(w - 0.0002 * i, d * (scallop && !far ? (i % 2 ? 1.06 : 0.98) : 1), 0.007, 1, 0, 0), V3(0, 0, 1), hex, mk)
     },
     /** a curved magazine through the points (y, z), width w, depth d (z), floor plate at the end */
     mag: (path, w, d, hex = D, ribbed = true) => {
@@ -157,7 +162,7 @@ const prox = (cls: GunClass): Capsule[] => {
   ]
 }
 
-// ---- the 8 classes --------------------------------------------------------------------------------------------------------------
+// ---- the 11 classes --------------------------------------------------------------------------------------------------------------
 
 function rifle(c: Ctx): void {
   const { K, S, Z, L, grip, mag } = c
@@ -174,7 +179,9 @@ function rifle(c: Ctx): void {
   c.tag('upper')
   c.b(0, 1, L([{ z: -0.19, w: 0.034, y0: -0.014, y1: 0.03, r: 0.006 }, { z: -0.255, w: 0.034, y0: -0.014, y1: 0.03, r: 0.006 }, { z: -0.256, w: 0.034, y0: -0.014, y1: 0.0325, r: 0.006 }, { z: -0.335, w: 0.034, y0: -0.014, y1: 0.0325, r: 0.006 }, { z: -0.336, w: 0.034, y0: -0.014, y1: 0.03, r: 0.006 }, { z: -0.4, w: 0.034, y0: -0.014, y1: 0.03, r: 0.006 }], B, M))
   c.b(1, 1, K([-0.0172, -0.0168, -0.0145, -0.0115, -0.19, -0.4], BL, M), S([-0.007, 0.007, 0.03, 0.039, -0.188, -0.226], 0.002, D, M), S([-0.0205, 0.0205, 0.03, 0.0365, -0.188, -0.204], 0.002, D, M))
-  c.b(1, 1, cylX(0.017, 0.0265, 0.004, -0.345, 0.0065, 0.0065, 8, B, M), S([0.0168, 0.0192, 0.0, 0.027, -0.255, -0.333], 0.002, D, M), S([0.017, 0.0225, 0.0105, 0.0225, -0.336, -0.352], 0.002, B, M))
+  c.tag('handle') // the charging handle: a mover of the reload (BL-155)
+  c.b(1, 1, S([-0.006, 0.006, 0.0408, 0.0525, -0.2205, -0.2035], 0.0015, ST, M), S([-0.027, 0.027, 0.0525, 0.0625, -0.2245, -0.1995], 0.003, ST, M), cylX(0.027, 0.036, 0.0575, -0.212, 0.0075, 0.0075, 8, ST, M), cylX(-0.027, -0.036, 0.0575, -0.212, 0.0075, 0.0075, 8, ST, M)) // a T-bar on the top, behind the optic: seen from the camera on the left and above
+  c.tag('upper')
   c.b(2, 1, cylX(-0.0172, -0.0205, -0.034, -0.205, 0.0048, 0.0048, 8, B, M), cylX(-0.0172, -0.0205, -0.034, -0.356, 0.0048, 0.0048, 8, B, M), bolt(-0.0172, 0.018, -0.31, 'x', -1, 0.003), bolt(-0.0172, 0.02, -0.385, 'x', -1, 0.003))
   c.tag('lower')
   c.b(0, 1, L([{ z: -0.18, w: 0.03, y0: -0.056, y1: -0.012, r: 0.005 }, { z: -0.29, w: 0.03, y0: -0.056, y1: -0.012, r: 0.005 }, { z: -0.292, w: 0.035, y0: -0.076, y1: -0.012, r: 0.005 }, { z: -0.378, w: 0.035, y0: -0.076, y1: -0.012, r: 0.005 }], B, M))
@@ -223,7 +230,9 @@ function smg(c: Ctx): void {
   c.tag('receiver')
   c.b(0, 1, L([{ z: -0.07, w: 0.046, y0: -0.03, y1: 0.034, r: 0.01 }, { z: -0.2, w: 0.05, y0: -0.032, y1: 0.036, r: 0.011 }, { z: -0.3, w: 0.048, y0: -0.03, y1: 0.034, r: 0.01 }], B, M))
   for (let i = 0; i < (c.fp ? 9 : 5); i++) c.b(i % 2 ? 2 : 1, 1, K([0.0245, 0.0265, -0.025, 0.028, -0.12 - i * 0.02, -0.126 - i * 0.02], D, M), K([-0.0265, -0.0245, -0.025, 0.028, -0.12 - i * 0.02, -0.126 - i * 0.02], D, M))
-  c.b(1, 1, S([-0.01, 0.01, 0.0, 0.014, -0.065, -0.085], 0.002, D, M), S([0.026, 0.034, -0.01, 0.004, -0.09, -0.11], 0.003, D, M)) // cocking handle and knob
+  c.tag('handle')
+  c.b(1, 1, S([-0.006, 0.006, 0.0465, 0.0535, -0.1435, -0.1265], 0.0015, ST, M), S([-0.026, 0.026, 0.0535, 0.0625, -0.1465, -0.1235], 0.003, ST, M), cylX(0.026, 0.0335, 0.058, -0.135, 0.0065, 0.0065, 8, ST, M), cylX(-0.026, -0.0335, 0.058, -0.135, 0.0065, 0.0065, 8, ST, M)) // a T-bar on the top behind the optic
+  c.tag('receiver')
   c.b(2, 1, cylX(0.0245, 0.0285, -0.02, -0.12, 0.007, 0.007, 8, D, M), S([0.026, 0.03, -0.045, -0.025, -0.11, -0.125], 0.001, B, M))
   c.tag('shroud')
   c.b(0, 3, Z(0, 0, -0.3, -0.44, 0.0165, 0.0135, D, M), Z(0, 0, -0.44, -0.45, 0.014, 0.014, B, M))
@@ -233,10 +242,10 @@ function smg(c: Ctx): void {
   c.b(0, 5, grip(-0.03, -0.105, -0.0915, -0.074, 0.03, 0.033, T))
   c.b(0, 5, grip(-0.03, -0.095, -0.305, -0.305, 0.028, 0.03, D)) // forward grip
   c.b(2, 5, ...[0, 1, 2].map((i) => K([-0.0145, 0.0145, -0.045 - i * 0.017, -0.052 - i * 0.017, -0.29, -0.32], B, P)))
+  guard(c, 1, -0.108, -0.14, -0.03, -0.068, 0.008)
   c.tag('magazine')
   c.b(0, 4, mag([[-0.03, -0.157], [-0.095, -0.158], [-0.16, -0.162]], 0.026, 0.035))
   c.b(1, 4, S([-0.014, 0.014, -0.17, -0.16, -0.135, -0.18], 0.004, B, M))
-  guard(c, 1, -0.108, -0.14, -0.03, -0.068, 0.008)
   c.tag('rail')
   c.t(0, 6, K([-0.0145, 0.0145, 0.034, 0.04, -0.07, -0.26], D, RL), K([-0.004, 0.004, 0.034, 0.05, -0.27, -0.285], D, M))
   c.t(1, 6, comb(0.0105, 0.04, 0.0465, -0.07, -0.26, c.fp ? 14 : 8, B, RL), K([-0.011, 0.011, 0.035, 0.046, -0.06, -0.075], D, M), K([-0.01, 0.01, 0.034, 0.05, -0.035, -0.05], D, M))
@@ -290,7 +299,10 @@ function marksman(c: Ctx): void {
   for (let i = 0; i < 5; i++) c.b(2, 0, K([-0.0165, 0.0165, -0.055 + i * 0.016, -0.051 + i * 0.016, -0.02 - i * 0.026, -0.03 - i * 0.026], BL, FB))
   c.tag('receiver')
   c.b(0, 1, L([{ z: -0.16, w: 0.036, y0: -0.04, y1: 0.034, r: 0.008 }, { z: -0.26, w: 0.04, y0: -0.04, y1: 0.034, r: 0.01 }, { z: -0.36, w: 0.04, y0: -0.04, y1: 0.034, r: 0.01 }], B, M))
-  c.b(1, 1, K([0.021, 0.025, 0.0, 0.02, -0.2, -0.26], D, M), K([0.021, 0.027, -0.012, 0.0, -0.17, -0.2], B, M), S([-0.0205, -0.0165, -0.03, -0.006, -0.265, -0.277], 0.002, D, M))
+  c.tag('handle')
+  c.b(1, 1, K([-0.006, 0.006, 0.058, 0.0625, -0.0835, -0.0665], ST, M), S([-0.026, 0.026, 0.0625, 0.0715, -0.0865, -0.0635], 0.003, ST, M), cylX(0.026, 0.0335, 0.067, -0.075, 0.0065, 0.0065, 6, ST, M), cylX(-0.026, -0.0335, 0.067, -0.075, 0.0065, 0.0065, 6, ST, M)) // a T-bar on the top behind the scope, riding on the cheek rest
+  c.tag('receiver')
+  c.b(1, 1, K([0.021, 0.027, -0.012, 0.0, -0.17, -0.2], B, M), S([-0.0205, -0.0165, -0.03, -0.006, -0.265, -0.277], 0.002, D, M))
   c.b(2, 1, cylX(-0.0205, -0.0235, -0.05, -0.3, 0.0048, 0.0048, 8, D, M), K([-0.0165, -0.0145, 0.0, 0.026, -0.17, -0.355], BL, M))
   c.tag('grip')
   c.b(0, 5, grip(-0.035, -0.115, -0.196, -0.2, 0.028, 0.034, T))
@@ -323,7 +335,11 @@ function sniper(c: Ctx): void {
   c.tag('receiver')
   c.b(0, 1, L([{ z: -0.18, w: 0.04, y0: -0.03, y1: 0.035, r: 0.012 }, { z: -0.27, w: 0.042, y0: -0.032, y1: 0.037, r: 0.013 }, { z: -0.36, w: 0.04, y0: -0.03, y1: 0.035, r: 0.012 }], B, M))
   if (c.far) c.b(0, 1, K([0.016, 0.07, 0.004, 0.014, -0.244, -0.256], D, M))
-  else c.b(0, 1, tube([V3(0.016, 0.01, -0.25), V3(0.036, 0.011, -0.25), V3(0.062, 0.008, -0.25)], 0.0042, D, M, 8, 4), ell(0.074, 0.008, -0.25, 0.0095, 0.0095, 0.0095, D, M, 10, 8)) // bolt handle and knob
+  else {
+    c.tag('bolt')
+    c.b(0, 1, tube([V3(0.016, 0.01, -0.25), V3(0.036, 0.011, -0.25), V3(0.062, 0.008, -0.25)], 0.0042, D, M, 8, 4), ell(0.074, 0.008, -0.25, 0.0095, 0.0095, 0.0095, D, M, 10, 8)) // bolt handle and knob
+    c.tag('receiver')
+  }
   c.b(1, 1, Z(0, 0.012, -0.17, -0.19, 0.012, 0.012, D, M), K([-0.012, 0.012, -0.07, -0.03, -0.3, -0.34], D, M), K([-0.0085, 0.0085, 0.035, 0.045, -0.18, -0.36], D, RL))
   c.b(2, 1, S([-0.0015, 0.0015, 0.0355, 0.0365, -0.2, -0.34], 0.0005, BL, M), K([-0.004, 0.004, -0.075, -0.04, -0.205, -0.215], D, M))
   c.tag('grip')
@@ -354,7 +370,13 @@ function lmg(c: Ctx): void {
   c.b(2, 0, ...[0, 1, 2, 3].map((i) => K([-0.0175, 0.0175, -0.06 + i * 0.02, -0.056 + i * 0.02, -0.02 - i * 0.03, -0.034 - i * 0.03], BL, FB)))
   c.tag('receiver')
   c.b(0, 1, L([{ z: -0.16, w: 0.056, y0: -0.04, y1: 0.04, r: 0.01 }, { z: -0.26, w: 0.06, y0: -0.04, y1: 0.04, r: 0.012 }, { z: -0.36, w: 0.058, y0: -0.04, y1: 0.04, r: 0.012 }], B, M))
-  c.b(1, 1, S([-0.026, 0.026, 0.04, 0.052, -0.2, -0.33], 0.004, D, M), S([-0.02, 0.02, -0.04, 0.0, -0.2, -0.3], 0.006, D, M), S([0.03, 0.036, -0.02, 0.0, -0.2, -0.23], 0.002, B, M), S([0.03, 0.04, 0.0, 0.01, -0.21, -0.23], 0.002, D, M))
+  c.tag('cover') // the feed cover plate, with its rail strip and comb below: a mover (BL-152, BL-155)
+  c.b(1, 1, S([-0.026, 0.026, 0.04, 0.052, -0.2, -0.33], 0.004, D, M))
+  c.tag('receiver')
+  c.b(1, 1, S([-0.02, 0.02, -0.04, 0.0, -0.2, -0.3], 0.006, D, M))
+  c.tag('handle') // the cocking handle: two slabs, a mover
+  c.b(1, 1, S([-0.007, 0.007, 0.04, 0.054, -0.15, -0.134], 0.0015, ST, M), S([-0.028, 0.028, 0.054, 0.065, -0.1535, -0.1305], 0.003, ST, M), cylX(0.028, 0.0365, 0.0595, -0.142, 0.0075, 0.0075, 8, ST, M), cylX(-0.028, -0.0365, 0.0595, -0.142, 0.0075, 0.0075, 8, ST, M)) // a T-bar on the top behind the cover
+  c.tag('receiver')
   c.b(2, 1, bolt(-0.0295, 0.02, -0.25, 'x', -1, 0.004), bolt(-0.0295, 0.02, -0.32, 'x', -1, 0.004), K([-0.03, -0.0285, -0.03, 0.03, -0.18, -0.19], BL, M))
   c.tag('grip')
   c.b(0, 5, grip(-0.04, -0.125, -0.215, -0.211, 0.03, 0.036, T))
@@ -377,8 +399,11 @@ function lmg(c: Ctx): void {
   c.b(1, 3, Z(0, -0.11, -0.5, -0.53, 0.014, 0.014, D, M), K([-0.056, -0.044, -0.125, -0.115, -0.49, -0.54], B, M), K([0.044, 0.056, -0.125, -0.115, -0.49, -0.54], B, M))
   c.tag('top')
   c.t(0, 6, K([-0.008, 0.008, 0.04, 0.085, -0.4, -0.42], B, M), K([-0.008, 0.008, 0.04, 0.085, -0.5, -0.52], B, M), S([-0.013, 0.013, 0.085, 0.1, -0.4, -0.52], 0.005, B, M), K([-0.004, 0.004, 0.04, 0.06, -0.62, -0.63], D, M))
+  c.tag('cover')
   c.t(1, 6, K([-0.012, 0.012, 0.04, 0.05, -0.2, -0.3], D, RL))
-  c.t(2, 6, comb(0.0125, 0.052, 0.058, -0.2, -0.3, 6, D, RL), ...[0, 1, 2, 3].map((i) => K([-0.014, 0.014, 0.088, 0.098, -0.41 - i * 0.025, -0.414 - i * 0.025], B, M)))
+  c.t(2, 6, comb(0.0125, 0.052, 0.058, -0.2, -0.3, 6, D, RL))
+  c.tag('top')
+  c.t(2, 6, ...[0, 1, 2, 3].map((i) => K([-0.014, 0.014, 0.088, 0.098, -0.41 - i * 0.025, -0.414 - i * 0.025], B, M)))
 }
 
 function launcher(c: Ctx): void {
@@ -406,10 +431,11 @@ function launcher(c: Ctx): void {
 function pistol(c: Ctx): void {
   const { K, S, Z, L, grip } = c
   c.tag('slide')
-  c.b(0, 1, L([{ z: -0.002, w: 0.03, y0: -0.012, y1: 0.03, r: 0.007 }, { z: -0.04, w: 0.031, y0: -0.012, y1: 0.031, r: 0.007 }, { z: -0.1, w: 0.03, y0: -0.012, y1: 0.031, r: 0.007 }, { z: -0.16, w: 0.026, y0: -0.01, y1: 0.029, r: 0.007 }], B, M))
-  for (let i = 0; i < (c.fp ? 8 : 5); i++) c.b(i % 2 ? 2 : 1, 1, K([-0.0158, 0.0158, 0.0, 0.026, -0.02 - i * 0.007, -0.0235 - i * 0.007], D, M))
-  c.b(2, 1, ...[0, 1, 2, 3].map((i) => K([-0.0138, 0.0138, 0.0, 0.026, -0.125 - i * 0.007, -0.1285 - i * 0.007], D, M)))
-  c.b(1, 1, K([0.0155, 0.017, -0.01, 0.026, -0.1, -0.13], D, M), Z(0, 0, -0.16, -0.18, 0.0075, 0.0075, D, M))
+  c.b(0, 1, L([{ z: -0.002, w: 0.03, y0: -0.012, y1: 0.03, r: 0.007 }, { z: -0.04, w: 0.031, y0: -0.012, y1: 0.031, r: 0.007 }, { z: -0.1, w: 0.03, y0: -0.012, y1: 0.031, r: 0.007 }, { z: -0.16, w: 0.026, y0: -0.01, y1: 0.029, r: 0.007 }], ST, M))
+  for (let i = 0; i < (c.fp ? 8 : 5); i++) c.b(i % 2 ? 2 : 1, 1, K([-0.0158, 0.0158, 0.0, 0.026, -0.02 - i * 0.007, -0.0235 - i * 0.007], ST, M))
+  c.b(2, 1, ...[0, 1, 2, 3].map((i) => K([-0.0138, 0.0138, 0.0, 0.026, -0.125 - i * 0.007, -0.1285 - i * 0.007], ST, M)))
+  c.tag('barrel') // the port block and the barrel tip stay in `gun` while the slide moves (BL-155, RR7)
+  c.b(1, 1, K([0.0155, 0.017, -0.01, 0.026, -0.1, -0.13], D, M), Z(0, 0, -0.1, -0.18, 0.0075, 0.0075, D, M)) // the barrel runs from the slide's rear-stop front (z -0.10) to the tip, so it shows above the frame when the slide is back (inside the slide at rest)
   c.tag('frame')
   c.b(0, 1, L([{ z: -0.01, w: 0.024, y0: -0.036, y1: -0.01, r: 0.006 }, { z: -0.08, w: 0.024, y0: -0.036, y1: -0.01, r: 0.006 }, { z: -0.14, w: 0.022, y0: -0.034, y1: -0.01, r: 0.006 }], D, P))
   c.b(2, 1, S([-0.011, 0.011, -0.04, -0.034, -0.075, -0.14], 0.002, B, RL), cylX(-0.0125, -0.0155, -0.026, -0.05, 0.004, 0.004, 8, B, M), cylX(-0.012, -0.0145, -0.018, -0.115, 0.0035, 0.0035, 6, B, M))
@@ -424,7 +450,205 @@ function pistol(c: Ctx): void {
   c.t(2, 6, Z(0, 0.038, -0.148, -0.155, 0.0035, 0.0035, D, M))
 }
 
-const BUILD: Record<GunClass, (c: Ctx) => void> = { rifle, smg, shotgun, marksman, sniper, lmg, launcher, pistol }
+// ---- the Desert Eagle, class `heavypistol` (BL-130) ------------------------------------------------------------------------------
+// The silhouette is the key-point table a.4 of specs/reference/looks-research-2026-12-17.md, in millimetres of the REAL Mark XIX with the 6 inch barrel
+// (x forward from the rear of the slide, y above (+) or below (-) the bore axis), scaled by 260 / 273.1 = 0.952 so that the tang's tip is at z 0 and the
+// muzzle at z -0.26: z = -(x + 31.8) * 0.952 / 1000. Plainly: they come from ONE side photograph of a chrome gun, scaled by the sourced overall length of
+// 273.1 mm, measured to about +-3 to 5 mm (2 to 3 percent), perspective not removed; the bore axis is an estimate. The build is "close to the real
+// pistol", not drawing-exact. Every width is UNSOURCED except the slide's 31.8 mm: the builder chose them. The parts too small for geometry (serrations,
+// sight notches, rail slots, seams, screws, markings, stippling, rifling) are not drawn (BL-130); the photograph was used to measure only, never copied.
+const HS = 0.952 / 1000
+/** Real x (mm from the rear of the slide) to the forward distance `u` of a side plate (plateH) and to model z; real y (mm) to model y. */
+const hu = (x: number): number => (x + 31.8) * HS
+const hz = (x: number): number => -hu(x)
+const hy = (y: number): number => y * HS
+const hpts = (p: [number, number][], far = false): Pt[] => (far ? p.filter((_, i) => i % 2 === 0 || i === p.length - 1) : p).map(([x, y]): Pt => [hu(x), hy(y)])
+/** The barrel block's sections: real x, top y, bottom y (the top is the barrel top, the bottom the shroud underside, then the muzzle face rising). */
+const SHROUD: [number, number, number][] = [
+  [85.4, 11.1, -32.7], [133.4, 11.4, -32.7], [172.8, 11.6, -31.9], [223.7, 11.8, -30.6], [231.3, 11.8, -30.5], [234.3, 11.8, -27.7],
+  [236.4, 10.4, -22.6], [238.2, 7.0, -17.5], [239.7, 3.6, -9.9], [240.6, 1.8, -4.8], [241.3, 0.6, 0.0],
+]
+
+function heavypistol(c: Ctx): void {
+  const { K } = c
+  const W_SLIDE = 0.0303 // 31.8 mm real (sourced)
+  c.tag('slide')
+  const SLIDE: [number, number][] = [[0, -12], [3.7, 2.8], [6.4, 7.9], [9, 10.4], [12.2, 13], [16.5, 14.5], [18.6, 15.5], [31.8, 15.2], [45.7, 15.2], [85.1, 15.8]] // rear face leaning back, flat top, vertical front face
+  if (c.far) c.b(0, 1, plateH(hpts([[0, -15.2], ...SLIDE.slice(1), [85.1, -15]]), W_SLIDE, 0, ST, M))
+  else c.b(0, 1, c.L(SLIDE.map(([x, top]) => ({ z: hz(x), w: W_SLIDE, y0: hy(-15), y1: hy(top), r: 0.002 })), ST, M))
+  c.tag('frame') // the frame under the slide with the beavertail tang
+  c.b(0, 2, plateH(hpts([[-31.8, -27.7], [-30.4, -25.2], [-25.8, -22.6], [-18.3, -20.1], [-7.5, -17.5], [-4.6, -15], [86, -14.5], [86, -34], [114, -34], [114, -40.4], [-0.5, -40.4], [-27.7, -37.9], [-29.5, -32.8]], c.far), 0.0265, 0, B, M))
+  c.tag('barrel') // the triangular barrel shroud: narrow on top, wide at the bottom, ending in the slanted muzzle face
+  const fine: [number, number, number][] = c.fp ? SHROUD.flatMap((r, i) => (i > 0 && i < 4 ? [[(SHROUD[i - 1]![0] + r[0]) / 2, (SHROUD[i - 1]![1] + r[1]) / 2, (SHROUD[i - 1]![2] + r[2]) / 2], r] : [r])) : SHROUD
+  const secs = c.far ? [0, 3, 6, 9, 10].map((i) => SHROUD[i]!) : fine
+  c.b(0, 3, sweep(secs.map(([x]) => V3(0, 0, hz(x))), (i) => {
+    const [x, top, bot] = secs[i]!
+    const muzzle = x > 240 ? 0.4 : 1 // the last sections close to a ridge at the bore
+    return [[-0.0135 * muzzle, hy(bot)], [0.0135 * muzzle, hy(bot)], [0.0075 * muzzle, hy(top)], [-0.0075 * muzzle, hy(top)]]
+  }, V3(0, 1, 0), B, M, { dir: V3(0, 0, -1) }))
+  c.tag('guard') // large rectangular-oval trigger guard merged into the shroud underside
+  c.b(0, 2, plateH(hpts([[70.9, -40.4], [70.9, -64.6], [100.4, -64.6], [109.3, -64], [114.1, -61.4], [114.1, -54.4], [113.2, -49.3], [114.2, -44.2], [117, -40.4], [120.7, -37.4], [127.1, -34.1], [133.4, -32.7], [86, -32.7]]), 0.011, 0, B, M, c.far ? [] : [slot(hu(93.7), hy(-45.75), 28.2 * HS, 14.7 * HS)]))
+  c.b(1, 2, plateH(hpts([[71.8, -43], [76, -43], [82.6, -52.5], [78.6, -52.5]]), 0.003, 0, B, M)) // trigger blade, 3 mm
+  c.tag('grip')
+  c.b(0, 5, plateH(hpts([[70.9, -40.4], [63.9, -69.6], [61.6, -79.8], [59.2, -90], [56.7, -100.1], [54.3, -110.3], [-24.5, -110.3], [-22.6, -100.1], [-17.3, -90], [-11.3, -79.8], [-6, -69.6], [-0.6, -59.5], [4.3, -49.3], [2.9, -43], [-0.5, -40.4]], c.far), 0.022, 0, B, M)) // the metal core with both straps
+  const panel = hpts([[-18, -19], [61, -19], [44, -108], [-23, -108], [-22.6, -100.1], [-17.3, -90], [-11.3, -79.8], [-6, -69.6], [-0.6, -59.5], [4.3, -49.3], [2.9, -43], [-0.5, -40.4], [-27.7, -37.9], [-29.5, -32.8], [-25.8, -22.6]])
+  for (const s of [-1, 1]) c.b(1, 5, plateH(panel, 0.0045, s * 0.01325, D, P)) // the black rubber panels
+  if (c.fp) for (const s of [-1, 1]) c.b(2, 5, K([s * 0.0155, s * 0.0175, hy(-52), hy(-52) - 0.03, hz(30) + 0.007, hz(30) - 0.007], BL, P)) // the inset of each panel: a shape cue only
+  c.tag('magazine')
+  c.b(0, 4, plateH(hpts([[54.3, -108], [54.5, -115.4], [56.3, -120.5], [57.4, -125.6], [-14.7, -125.6], [-23.1, -125.6], [-24.5, -120.5], [-25, -115.4], [-24.5, -108]]), 0.0245, 0, D, P))
+  c.b(0, 4, plateH(hpts([[-14.7, -130.6], [-4.1, -135.7], [0, -137.9], [33, -137.6], [53.5, -135.7], [59.3, -131.3], [57.4, -125.6], [-14.7, -125.6]]), 0.026, 0, B, M)) // the base plate, 74 mm long
+  c.tag('controls')
+  for (const s of [-1, 1]) {
+    c.b(1, 1, cylX(s * 0.0150, s * 0.0175, hy(6), hz(20), 0.00665, 0.00665, c.fp ? 12 : 8, B, M)) // the safety's pivot plate, 13 mm across
+    c.b(1, 1, plateH(hpts([[20, 6], [44, -5], [44, -8], [20, 1]]), 0.0025, s * 0.01625, B, M)) // its tab leaning forward
+  }
+  c.b(1, 2, c.S([-0.0176, -0.0128, hy(-21), hy(-16), hz(94.7), hz(113.7)], 0.0008, B, M)) // the slide release, on the left side only
+  c.tag('spur') // exempt for the `part` mover: the slide passes through it (RR7, RR17)
+  c.b(1, 1, plateH(hpts([[-10, -1.7], [-4, -17], [0, 2]]), 0.006, 0, B, M)) // the hammer spur behind the slide
+  c.tag('controls')
+  if (c.fp) for (const s of [-1, 1]) c.b(2, 3, cylX(s * 0.0108, s * 0.0138, hy(-17), hz(227), 0.00285, 0.00285, 10, B, M)) // gas cylinder plug on the lower front block
+  c.b(1, 3, cylK(0, 0, -0.2563, -0.2587, 0.006, 0.006, c.fp ? 16 : 10, BL, P)) // the bore: a dark disc 0.001 into the muzzle face (review 2 R-n7: the face slants back from z -0.26, so at the bore centre the disc may sit 1.3 mm or more behind it and only a sliver shows; a check for look gate 2)
+  c.tag('rail')
+  c.t(1, 6, c.S([-0.008, 0.008, 0.009, 0.0112, hz(85), hz(222)], 0.0007, B, RL)) // one flat box from the slide front to behind the front sight, no slots
+  c.tag('rearsight') // moves with the slide (BL-155)
+  c.t(0, 6, c.S([-0.0055, 0.0055, 0.0135, hy(17.7), hz(18.6), hz(29.2)], 0.0006, BL, M)) // rear sight block, the highest vertex of the model
+  c.tag('sights')
+  c.t(0, 6, c.S([-0.002, 0.002, 0.011, 0.0132, hz(222.4), hz(228.7)], 0.0005, BL, M)) // front sight block, 2 mm above the rail
+}
+
+// ---- the AWP, class `boltsniper` (BL-131) ----------------------------------------------------------------------------------------
+// The silhouette is the key-point table of BL-131 (specs/requirements/guns.md), taken from specs/reference/looks-research-2026-12-17.md part b.5: the side
+// view of an L115A3 photograph, moved to the AWP's short action (every station from the stock's B6 on reduced by 41 mm, the chassis front at 740) and scaled
+// by 720 / 1,120 = 0.643 so that the brake's front is at z -0.72. The numbers below are already in millimetres of the MODEL (x forward from the back of the
+// butt plate, y above (+) or below (-) the bore). Plainly: close to the real gun, from ONE photograph of a different rifle, accuracy about +-5 percent on
+// the unshifted stations (butt, stock, grip), worse on the shifted ones, the bolt handle, the brake and the barrel taper; not drawing-exact. Every width is
+// UNSOURCED (the builder chose them). The parts too small for geometry (screws on the receiver, rail slots, magazine ribs, ring bolts, tick marks, the
+// reticle, bolt serrations, barrel flutes, finer brake slits) are not drawn; the photograph was used to measure only, never copied.
+const bu = (v: number): number => v / 1000
+/** A side-plate outline from model millimetres [x forward, y] to metres [forward distance u, y]. */
+const bpts = (p: [number, number][]): Pt[] => p.map(([x, y]): Pt => [bu(x), bu(y)])
+const BOLT_BUTT: [number, number][] = [[3.7, -5.5], [0.3, -95.9], [16, -94.5], [17.5, -7]] // B1 and B2, the rear face leaning so that its top is 3.4 mm forward of its bottom
+const BOLT_SPACER: [number, number][] = [[17.5, -7], [16, -94.5], [49.6, -89.9], [49.6, -10.3]] // up to B3
+/** The stock slab with the grip: the comb at y -10.3 to -11.8, B4 to B8 along the underside, B9 to B11 the grip. */
+const BOLT_STOCK: [number, number][] = [[49.6, -10.3], [198.7, -11.8], [198.7, -59.9], [188.8, -99.9], [178.2, -99.9], [136.1, -92], [115, -83.6], [93.9, -68.5], [88.6, -68.3], [59.6, -74.3], [49.6, -89.9]]
+const BOLT_CHEEK: [number, number][] = [[52.7, 3.7], [115.1, 1.9], [115.1, -9.7], [52.7, -7.9]] // 11.6 thick, top 14 above the comb
+const BOLT_HOLE = { u: 155.8, y: -49.8, l: 42.2, h: 36.4 } // the thumbhole: z -0.1347 to -0.1769, y -31.6 to -68.0
+const BOLT_RECEIVER: [number, number][] = [[198.7, 1], [198.7, 5], [203, 7.7], [215.1, 7.7], [225.7, 9.8], [352.2, 9.8], [352.2, 1]] // C5, C6, C7 (top 11.8 with the rail)
+const BOLT_RAIL: [number, number][] = [[215.1, 7.7], [225.7, 11.8], [352.2, 11.8], [352.2, 14.8], [383.9, 14.8], [383.9, 1], [215.1, 1]] // C7, C8 and the block to z -0.3839 (top +14.8)
+const BOLT_CHASSIS: [number, number][] = [[198.7, 1], [475.8, 1], [475.8, -34.8], [450.1, -33.5], [319.2, -45.3], [198.7, -45.3]] // top line, front face at z -0.4758, underside
+const BOLT_PANEL: [number, number][] = [[300, -4], [470, -4], [470, -32], [450.1, -30.8], [319.2, -41.5], [300, -41.5]]
+const BOLT_GUARD: [number, number][] = [[198.7, -44], [252.5, -44], [252.5, -56], [247, -64.3], [204.4, -64.3], [198.7, -60]] // ring bottom -64.3, opening z -0.2067 to -0.2449
+const BOLT_MAG: [number, number][] = [[256.2, -44.3], [319.8, -44.3], [319.8, -69.6], [256.2, -74.3]] // the box shows 29 mm below the chassis; its top reaches 1 mm into the chassis (underside -45.3) so that it does not float
+const BOLT_FLOOR: [number, number][] = [[255.2, -74.3], [320.8, -69.6], [320.8, -66.9], [255.2, -71.6]] // floor plate tilted 4.3 degrees
+const BOLT_AXIS = 0.0377 // the scope's axis above the bore
+/** The scope as frusta (z from, z to, radius from, radius to): ocular, tube, objective taper and bell (5-25x56 scaled by 0.643). */
+const BOLT_SCOPE: [number, number, number, number][] = [[-0.1822, -0.1842, 0.0125, 0.014], [-0.1842, -0.2102, 0.014, 0.014], [-0.2102, -0.2202, 0.014, 0.0102], [-0.2202, -0.3852, 0.0102, 0.0102], [-0.3852, -0.4237, 0.0102, 0.0191], [-0.4237, -0.4655, 0.0191, 0.0191]]
+
+function boltsniper(c: Ctx): void {
+  const { K, Z } = c
+  const sd = (p: [number, number][], w: number, hex: number, mk: number): Geo => side(bpts(p), w, 0.0015, hex, mk, c.far ? 0 : c.fp ? 3 : 2)
+  const seg = c.far ? 6 : c.fp ? 16 : 12
+  c.tag('stock') // polymer stock with the thumbhole: a plate with a see-through hole; the butt plate, its spacer, the cheek piece on two posts
+  c.b(0, 0, plateH(bpts(BOLT_BUTT), 0.038, 0, RUB, P))
+  c.b(1, 0, plateH(bpts(BOLT_SPACER), 0.036, 0, BL, P))
+  c.b(0, 0, plateH(bpts(BOLT_STOCK), 0.04, 0, D, P, [slot(bu(BOLT_HOLE.u), bu(BOLT_HOLE.y), bu(BOLT_HOLE.l), bu(BOLT_HOLE.h))]))
+  c.b(1, 0, plateH(bpts(BOLT_CHEEK), 0.03, 0, D, P), ...[-0.065, -0.1].map((z) => K([-0.007, 0.007, -0.0112, -0.0078, z + 0.003, z - 0.003], D, P)))
+  c.tag('receiver') // the steel receiver, flat-sided, and the chassis forend with its polymer side panels
+  c.b(0, 1, sd(BOLT_RECEIVER, 0.03, B, M))
+  c.b(0, 2, sd(BOLT_CHASSIS, 0.032, B, M))
+  for (const s of [-1, 1]) c.b(1, 2, plateH(bpts(BOLT_PANEL), 0.0025, s * 0.01725, D, P))
+  if (c.fp) for (const s of [-1, 1]) for (const z of [-0.425, -0.455]) c.b(2, 2, cylX(s * 0.0185, s * 0.0207, -0.018, z, 0.003, 0.003, 10, B, M)) // 4 screw discs, 6 mm across
+  c.tag('bolt') // the bolt handle bent rearward to the right, with its round knob (an ESTIMATE, BL-131)
+  if (!c.far) c.b(1, 1, tube([V3(0.014, 0.004, -0.226), V3(0.034, 0.001, -0.214), V3(0.0527, -0.006, -0.203), V3(0.061, -0.011, -0.199)], 0.0025, B, M, 8, 6), ell(0.061, -0.011, -0.199, 0.00835, 0.00835, 0.00835, BL, P, 12, 8))
+  c.tag('grip') // trigger guard ring, trigger blade
+  c.b(0, 5, plateH(bpts(BOLT_GUARD), 0.008, 0, B, M, [slot(bu(225.8), bu(-52.6), bu(38.2), bu(11.8))]))
+  c.b(1, 5, plateH(bpts([[214.5, -46.8], [218, -46.8], [220.5, -55.9], [217, -55.9]]), 0.003, 0, B, M))
+  c.tag('magazine') // 5-round box magazine, floor plate
+  c.b(0, 4, sd(BOLT_MAG, 0.024, B, M))
+  c.b(1, 4, plateH(bpts(BOLT_FLOOR), 0.027, 0, D, P))
+  c.tag('barrel') // 0.20 m of barrel in front of the chassis (z -0.4758 to -0.6752), the shank in the forend, the muzzle brake with three dark slot bars on each face
+  c.b(0, 3, Z(0, 0, -0.3839, -0.4758, 0.00925, 0.00925, B, M), Z(0, 0, -0.4758, -0.6752, 0.00925, 0.0079, B, M), Z(0, 0, -0.6752, -0.72, 0.009, 0.009, B, M))
+  for (const z of [-0.6855, -0.6975, -0.7095]) c.b(1, 3, K([-0.006, 0.006, 0.0085, 0.0105, z + 0.0016, z - 0.0016], BL, M), ...[-1, 1].map((s) => K([s * 0.0085, s * 0.0105, -0.005, 0.005, z + 0.0016, z - 0.0016], BL, M)))
+  c.tag('rail') // the Picatinny rail with its block, in the top mesh
+  c.t(1, 6, plateH(bpts(BOLT_RAIL), 0.02, 0, B, RL))
+  c.tag('scope') // the telescopic sight: tube with ocular, objective taper and bell, a lens at each end, rings on the rail, the elevation turret and the side knobs
+  const AY = BOLT_AXIS
+  for (const [z0, z1, r0, r1] of BOLT_SCOPE) c.t(0, 6, Z(0, AY, z0, z1, r0, r1, BL, M))
+  c.t(0, 6, Z(0, AY, -0.1812, -0.1832, 0.0105, 0.0105, LENS, LN), Z(0, AY, -0.4645, -0.4665, 0.017, 0.017, LENS, LN))
+  for (const z of [-0.2739, -0.3414]) c.t(1, 6, Z(0, AY, z + 0.006, z - 0.006, 0.0125, 0.0125, BL, M), K([-0.008, 0.008, 0.0118, AY - 0.009, z + 0.006, z - 0.006], BL, M))
+  c.t(1, 6, cylY(0.0452, 0.0705, 0, -0.31, 0.0085, 0.0085, seg, BL, M), cylY(0.0705, 0.0765, 0, -0.31, 0.0106, 0.0106, seg, BL, M)) // the elevation turret, its top at +0.0765
+  c.t(1, 6, cylX(0.0085, 0.0215, AY, -0.31, 0.0093, 0.0093, seg, BL, M), cylX(-0.0215, -0.0085, AY, -0.31, 0.0093, 0.0093, seg, BL, M)) // the side knobs, 18.6 mm across
+}
+
+// ---- the AK-47, class `stamped` (BL-118) -----------------------------------------------------------------------------------------
+// The silhouette is the key points of specs/reference/cs-rules-research-2026-12-17.md section b.7, in millimetres of the REAL AKM-pattern rifle
+// (x along the bore from the rear of the butt plate, the muzzle at 880; y above (+) or below (-) the bore axis), scaled by 700 / 880 to the 0.70 m model.
+// Plainly: they come from ONE side photograph of an unidentified AKM-pattern rifle, measured to about +-3 to 5 mm of the real rifle (2.4 to 4 mm on the model,
+// perspective not removed); no dimensioned drawing exists. The build is "close to the real rifle", not drawing-exact. The widths (left to right) are UNSOURCED:
+// the builder chose them (the research has only 32 mm for a replica magazine). The parts too small for geometry (selector lever, sight notch, rivets, ribs,
+// compensator slits) are not drawn (BL-118); the pictures of the real rifle were used to measure only, never copied.
+const AKS = 700 / 880 / 1000
+/** Real x (mm from the butt) to model z; real y (mm) to model y; real x to the positive forward distance `u` of a side plate (plateH). */
+const az = (x: number): number => -x * AKS
+const ay = (y: number): number => y * AKS
+const au = (x: number): number => x * AKS
+/** A loft section from real mm: x, bottom y, top y, width (model m), corner radius. */
+const sec = (x: number, y0: number, y1: number, w: number, r = 0.006): Section => ({ z: az(x), w, y0: ay(y0), y1: ay(y1), r })
+/** A smooth curve through real-mm points: n + 1 samples. */
+const smooth = (pts: Pt[], n: number): Pt[] => new THREE.CatmullRomCurve3(pts.map(([x, y]) => V3(x, y, 0)), false, 'centripetal').getPoints(n).map((p): Pt => [p.x, p.y])
+/** A small loop (sling swivel): a stadium plate with a stadium hole, centre at real (x, y), thickness t across x. */
+const loop = (x: number, y: number, t: number): Geo => plateH(slot(au(x), ay(y), 0.011, 0.0075), t, 0, D, M, [slot(au(x), ay(y), 0.0055, 0.0025)])
+
+function stamped(c: Ctx): void {
+  const { K, S } = c
+  const Z = (x: number, y: number, z0: number, z1: number, r0: number, r1: number, hex: number, mk: number): Geo => cylK(x, y, z0, z1, r0, r1, c.far ? 6 : 16, hex, mk)
+  const L = (s: Section[], hex: number, mk: number): Geo => (c.far ? c.L(s, hex, mk) : zloft(s, hex, mk, 2)) // round corners (12-point sections) on the near and first-person levels
+  const W_MAG = 0.025
+  c.tag('stock') // wooden stock, almost level with the bore, with a small drop to the toe; a metal butt plate on the back face
+  c.b(0, 0, L([sec(8, -94, -1, 0.036, 0.008), sec(39, -89, -1, 0.0345, 0.008), sec(76, -78, -1, 0.033, 0.008), sec(113, -70, -1, 0.032, 0.007), sec(150, -59, -1, 0.031, 0.007), sec(165, -54, -3, 0.0308, 0.007), sec(187, -48, 1, 0.03, 0.006), sec(224, -39, 7, 0.03, 0.006), sec(236, -35, 9, 0.03, 0.005)], W, WD))
+  c.b(0, 0, L([{ z: 0, w: 0.036, y0: ay(-93), y1: ay(-1), r: 0.008 }, { z: az(10), w: 0.037, y0: ay(-94.5), y1: ay(0), r: 0.008 }], B, M))
+  c.b(1, 0, loop(56, -86, 0.003)) // rear sling loop under the stock
+  c.tag('receiver') // the stamped body, its rounded dust cover and the front part that ends under the handguards
+  c.b(0, 1, L([sec(236, -35, 8, 0.031, 0.004), sec(268, -35, 30, 0.031, 0.004), sec(445, -35, 30, 0.031, 0.004)], B, M))
+  c.b(0, 1, L([sec(445, -12, 30, 0.031, 0.004), sec(535, -12, 30, 0.031, 0.004)], B, M))
+  c.b(0, 1, L([sec(242, 10, 20, 0.029, 0.012), sec(268, 10, 37, 0.029, 0.012), sec(535, 10, 37, 0.029, 0.012)], D, M)) // dust cover: rises at the rear, flat on top
+  c.tag('handle')
+  c.b(1, 1, S([-0.034, 0.034, 0.0294, 0.0334, -0.2885, -0.2465], 0.0015, ST, M), K([0.034, 0.045, 0.0294, 0.0334, -0.281, -0.254], ST, M), K([-0.045, -0.034, 0.0294, 0.0334, -0.281, -0.254], ST, M)) // a T-bar on the dust cover (it was on the right, where the camera does not see it)
+  c.tag('receiver')
+  c.tag('grip') // wooden pistol grip, leaning back, wider at the top
+  const GRIP: [number, number, number][] = [[-34, 277, 56], [-64, 271, 54], [-94, 267, 54], [-118, 262, 50], [-130, 262, 36]] // real y, centre x, depth
+  const gp = c.far ? [GRIP[0]!, GRIP[4]!] : GRIP
+  c.b(0, 5, sweep(gp.map(([y, x]) => V3(0, ay(y), az(x))), (i) => rrect(0.027, gp[i]![2] * AKS, 0.007, c.far ? 1 : 2, 0, 0), V3(0, 0, 1), W, WD))
+  c.b(1, 5, S([-0.0125, 0.0125, ay(-131), ay(-125), az(285), az(240)], 0.003, B, M)) // grip cap
+  c.tag('guard') // trigger guard as a loop, trigger blade
+  const ring: Pt[] = [[au(306), ay(-34)], [au(314), ay(-58)], [au(336), ay(-62)], [au(360), ay(-55)], [au(363), ay(-34)]]
+  c.b(1, 1, plateH(ring, 0.003, 0, D, M, [[[au(310), ay(-37)], [au(318), ay(-54)], [au(336), ay(-57.5)], [au(356), ay(-51)], [au(358), ay(-37)]]]))
+  c.b(1, 1, K([-0.002, 0.002, ay(-55), ay(-34), az(331), az(323)], D, M))
+  c.tag('magazine') // 30 round banana magazine: back and front edges through the key points, the foot well ahead of the top
+  const edge = c.far ? 2 : c.fp ? 14 : 14
+  const back = smooth([[390, -32], [393, -72], [412, -109], [445, -161], [487, -190]], edge)
+  const front = smooth([[522, -146], [482, -117], [456, -72], [445, -35]], edge)
+  const mag: Pt[] = [[390, -20], ...back, ...front, [445, -20]].map(([x, y]): Pt => [au(x!), ay(y!)])
+  c.b(0, 4, plateH(mag, W_MAG, 0, D, M))
+  c.b(1, 4, plateH([[487, -190], [522, -146], [517.3, -142.3], [482.3, -186.3]].map(([x, y]): Pt => [au(x!), ay(y!)]), W_MAG + 0.004, 0, B, M)) // floor plate, a little wider than the magazine
+  c.tag('handguard') // wooden lower handguard with the palm swell at its rear, wooden upper handguard (heat shield) above the barrel
+  c.b(0, 2, L([sec(482, 2, 18, 0.034, 0.012), sec(486, -18, 18, 0.034, 0.012), sec(493, -32, 18, 0.034, 0.012), sec(511, -34, 18, 0.034, 0.012), sec(534, -27, 18, 0.034, 0.012), sec(593, -23, 18, 0.034, 0.012), sec(644, -21, 18, 0.034, 0.012)], W, WD))
+  c.b(0, 2, L([sec(535, 20, 40, 0.028, 0.01), sec(644, 20, 40, 0.028, 0.01)], W, WD))
+  c.b(1, 2, S([-0.0175, 0.0175, ay(-24), ay(41), az(603), az(597)], 0.002, B, M)) // handguard retainer band (x about 600: UNSOURCED)
+  c.tag('barrel') // barrel, gas tube above it, sloped gas block, cleaning rod, slant compensator
+  c.b(0, 3, Z(0, 0, az(535), az(850), 0.006, 0.006, D, M)) // barrel diameter UNSOURCED
+  c.b(0, 3, Z(0, ay(35) - 0.0075, az(644), az(722), 0.0075, 0.0075, B, M)) // gas tube, top at +35
+  c.b(0, 3, plateH([[au(722), ay(35)], [au(737), ay(16)], [au(751), ay(5)], [au(751), -0.0085], [au(722), -0.0085]], 0.014, 0, B, M)) // gas block
+  c.b(1, 3, Z(0, ay(-9.5), az(644), az(843), 0.0022, 0.0022, D, M), Z(0, ay(-9.5), az(741), az(756), 0.0035, 0.0035, D, M)) // cleaning rod and its swivel
+  c.b(1, 3, loop(735, -22, 0.003)) // front sling loop under the gas block
+  c.b(0, 3, L([{ z: az(843), w: 0.015, y0: -0.0075, y1: 0.0075, r: 0.0075 }, { z: az(865), w: 0.015, y0: -0.0075, y1: 0.0075, r: 0.0075 }, { z: -0.7, w: 0.015, y0: -0.0075, y1: -0.0048, r: 0.0075 }], D, M)) // slant compensator, the cut face descends forward at about 43 degrees
+  c.tag('sights') // iron sights in the top mesh, so the first-person sight point follows them
+  c.t(0, 6, plateH([[au(458), ay(37)], [au(458), ay(52)], [au(490), ay(50)], [au(515), ay(46)], [au(526), ay(40)], [au(535), ay(40)], [au(535), ay(37)]], 0.014, 0, D, M)) // rear sight base and leaf
+  c.t(0, 6, S([-0.0065, 0.0065, ay(-9), ay(31), az(807), az(855)], 0.002, D, M)) // front sight base
+  c.t(1, 6, K([-0.0015, 0.0015, ay(31), ay(45), az(822), az(838)], BL, M), K([-0.0058, -0.0033, ay(31), ay(42), az(822), az(838)], D, M), K([0.0033, 0.0058, ay(31), ay(42), az(822), az(838)], D, M)) // front post and its ears
+}
+
+const BUILD: Record<GunClass, (c: Ctx) => void> = { rifle, smg, shotgun, marksman, sniper, lmg, launcher, pistol, stamped, heavypistol, boltsniper }
 
 /** One class at a level: { body, top } part lists (not yet merged). */
 function buildClass(cls: GunClass, level: Level): Ctx {
@@ -435,7 +659,10 @@ function buildClass(cls: GunClass, level: Level): Ctx {
 
 // ---- first person ---------------------------------------------------------------------------------------------------------------
 
-function handsFor(cls: GunClass): PartList {
+/** The support glove's rest point `S0` of a class (the game's hold table): `reload.ts` keeps a copy of it and `viewgun.test.ts` pins the copy (BL-151). */
+export const supportRest = (cls: GunClass): Vec3 => [...HOLD[cls].support]
+/** The glove and sleeve parts of both hands, tagged `glove` and `sleeve`; owner 10 is the grip hand, owner 11 the support hand (BL-155). */
+export function handsFor(cls: GunClass): PartList {
   const hands = parts()
   const mk = (at: Vec3, side: number, owner: number): void => {
     const [x, y, z] = at
@@ -450,15 +677,106 @@ function handsFor(cls: GunClass): PartList {
   mk(HOLD[cls].support, -1, 11)
   return hands
 }
-const fpCache = new Map<GunClass, { gun: Geo; spare: Geo; hands: Geo }>()
-export function buildFirstPerson(cls: GunClass): { gun: Geo; spare: Geo; hands: Geo } {
+
+/** The tags of the parts that move in a reload: the magazine (box), the part (handle, bolt, cover) and the second part (the lmg's handle). Triangles are MOVED out of `gun` and `spare`, not copied (BL-155). */
+const MOVERS: Record<GunClass, { mag: string; part: string[]; part2: string }> = {
+  rifle: { mag: 'magazine', part: ['handle'], part2: '' },
+  smg: { mag: 'magazine', part: ['handle'], part2: '' },
+  marksman: { mag: 'magazine', part: ['handle'], part2: '' },
+  stamped: { mag: 'magazine', part: ['handle'], part2: '' },
+  pistol: { mag: '', part: ['slide', 'sights'], part2: '' },
+  heavypistol: { mag: 'magazine', part: ['slide', 'rearsight'], part2: '' },
+  sniper: { mag: '', part: ['bolt'], part2: '' },
+  boltsniper: { mag: 'magazine', part: ['bolt'], part2: '' },
+  lmg: { mag: 'box', part: ['cover'], part2: 'handle' },
+  launcher: { mag: '', part: [], part2: '' },
+  shotgun: { mag: '', part: [], part2: '' },
+}
+/**
+ * The geometry the model lacks, for the `mag` mover (BL-154, BL-155). The pistol's magazine and the hidden body extensions sit in the model's own frame;
+ * the Longwatch's clip (centre), the shotgun's shell (centre) and the Petrel's rocket (tail, nose toward -z) are built about their reference point
+ * and `reload.ts` returns their absolute group-local point as `pos` (the file header there).
+ */
+function extraMag(cls: GunClass): Geo[] {
+  switch (cls) {
+    case 'pistol': // the new magazine, 0.024 x 0.085 x 0.030, hidden inside the grip at rest (the base plate stays in `gun`)
+      return [kbox([-0.012, 0.012, -0.125, -0.04, -0.056, -0.026], D, P), kbox([-0.0105, 0.0105, -0.04, -0.034, -0.052, -0.03], B, M)]
+    case 'heavypistol': // the body of the stub, extended up into the grip so a pulled magazine leaves no hole
+      return [kbox([-0.009, 0.009, hy(-108), hy(-108) + 0.05, hz(36), hz(3.6)], D, P)]
+    case 'boltsniper': // the body of the box, extended up into the chassis
+      return [kbox([-0.0105, 0.0105, -0.0443, -0.0013, -0.3198, -0.2562], B, M)]
+    case 'sniper': // a stripper clip: five brass rounds side by side along z, centred on its point (1.5 times the first size, so that it is seen: BL-151, Visibility)
+      return [0, 1, 2, 3, 4].map((i) => kbox([-0.006, 0.006, -0.021, 0.021, (i - 2) * 0.0158 - 0.0068, (i - 2) * 0.0158 + 0.0068], GUN_TOKENS.brass, M))
+    case 'shotgun': // one shell, 50 mm long, along z
+      return [cylK(0, 0, 0.025, -0.025, 0.0095, 0.0095, 12, GUN_TOKENS.brass, M)]
+    case 'launcher': // the rocket: body, nose cone and four fins, tail at the origin, 0.14 m long and 0.11 m across the body (the bore is 0.118 m: it was 0.068 m, too small to be seen at the launcher's 0.42 scale, BL-151, Visibility)
+      return [
+        cylK(0, 0, 0, -0.1, 0.055, 0.055, 12, B, M),
+        paintMk(new THREE.ConeGeometry(0.055, 0.04, 12).rotateX(-Math.PI / 2).translate(0, 0, -0.12), D, M),
+        kbox([-0.003, 0.003, 0.05, 0.085, 0, -0.04], D, M), kbox([-0.003, 0.003, -0.085, -0.05, 0, -0.04], D, M),
+        kbox([0.05, 0.085, -0.003, 0.003, 0, -0.04], D, M), kbox([-0.085, -0.05, -0.003, 0.003, 0, -0.04], D, M),
+      ]
+    default:
+      return []
+  }
+}
+
+/** The first-person meshes of a class (BL-100, BL-155): `part` and `part2` are null where the class has no such mover. */
+export interface FirstPerson {
+  gun: Geo
+  /** The top furniture; null where none is left (the pistol's sights moved into `part`). */
+  spare: Geo | null
+  hands: Geo
+  support: Geo
+  mag: Geo
+  part: Geo | null
+  part2: Geo | null
+}
+const fpCache = new Map<GunClass, FirstPerson>()
+const sightBoxes = new Map<GunClass, THREE.Box3>()
+/** The box of the sight triangles of a class as they were built in `spare`, before the pistols' sights moved into `part` (BL-155, RR3): the sight point of the ADS alignment boxes it (a copy: the cached box is not handed out). */
+export function sightBoxOf(cls: GunClass): THREE.Box3 {
+  buildFirstPerson(cls)
+  return sightBoxes.get(cls)!.clone()
+}
+export function buildFirstPerson(cls: GunClass): FirstPerson {
   const cached = fpCache.get(cls)
   if (cached) return cached
   const c = buildClass(cls, 'fp')
   const px = prox(cls)
-  const out = { gun: finish(c.body, px), spare: finish(c.top, px), hands: finish(handsFor(cls), px) }
+  const all: Part[] = [...c.body, ...c.top]
+  const take = (tags: string[]): Part[] => {
+    const l = all.filter((p) => tags.includes(p.g.userData.tag))
+    for (const tag of tags) if (!l.some((p) => p.g.userData.tag === tag)) throw new Error(`gun class ${cls} has no part tagged ${tag}`) // a typo would silently leave the mover empty
+    return l
+  }
+  const row = MOVERS[cls]
+  const sightBox = new THREE.Box3() // the box of the triangles that were in `spare` before the slide mover was split off (BL-155, RR3): the ADS sight point of the pistols reads it
+  for (const { g } of c.top) {
+    g.computeBoundingBox()
+    sightBox.union(g.boundingBox!)
+  }
+  sightBoxes.set(cls, sightBox)
+  const [m, p, q] = [take(row.mag ? [row.mag] : []), take(row.part), take(row.part2 ? [row.part2] : [])]
+  const moved = new Set<Part>([...m, ...p, ...q])
+  const still = (l: Part[]): Part[] => l.filter((x) => !moved.has(x))
+  const hands = handsFor(cls)
+  const out: FirstPerson = {
+    gun: finish(still(c.body), px),
+    spare: still(c.top).length ? finish(still(c.top), px) : null,
+    hands: finish(hands.filter((x) => x.owner === 10), px),
+    support: finish(hands.filter((x) => x.owner === 11), px),
+    mag: finish([...m, ...extraMag(cls).map((g): Part => ({ g, owner: 4 }))], px),
+    part: p.length ? finish(p, px) : null,
+    part2: q.length ? finish(q, px) : null,
+  }
   fpCache.set(cls, out)
   return out
+}
+/** The un-merged parts of a class at a level (body and top lists), for the tests that measure single parts. */
+export function partsOf(cls: GunClass, level: Level): { g: Geo; owner: number }[] {
+  const c = buildClass(cls, level)
+  return [...c.body, ...c.top]
 }
 const thirdCache = new Map<string, Geo>()
 /** The soldier's gun at 'near' or 'far': ONE geometry in the gun frame, with `bao`. */

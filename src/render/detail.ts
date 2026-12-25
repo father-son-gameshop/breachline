@@ -10,6 +10,8 @@ import { WORLD } from './world'
 
 type V3 = [number, number, number]
 const D = WORLD.detail
+/** Ridgeline's contact cell (BL-137 rule 8): 1.56 million cells at 0.25 m, where 0.1 m would be 9.7 million; its blur radius is round(5 x 0.1 / 0.25) = 2 cells, a 5-cell blur of 1.25 m against 1.1 m (11 cells) on the other maps: about the same width, not exactly. */
+const RIDGELINE_CELL = 0.25
 
 // ---- flush faces ------------------------------------------------------------------------------------------------------------------
 
@@ -53,26 +55,30 @@ export interface ContactGridData {
 }
 
 /**
- * One grid over the map bounds (cell 0.1 m): 1 where the footprint of a box that touches the ground (min.y <= 0.4; water and glass excluded)
- * covers the cell, then two rounds of an x blur and a z blur of 11 cells (cells outside the grid count 0, the divisor stays 11).
+ * One grid over the map bounds (cell 0.1 m; 0.25 m on Ridgeline, BL-137 rule 8, with a blur of about the same width in metres: 1.25 m against 1.1 m): 1 where the footprint of a box that
+ * touches the ground (min.y <= 0.4; water and glass excluded) covers the cell, then two rounds of an x blur and a z blur of 11 cells (cells outside the grid count 0,
+ * the divisor stays 11).
  */
 export function contactGrid(map: MapData): ContactGridData {
-  const { cell, maxMinY, radiusCells: r, rounds, gain } = D.contact
+  const { maxMinY, rounds, gain } = D.contact
+  const cell = map.id === 'ridgeline' ? RIDGELINE_CELL : D.contact.cell
+  const r = Math.round((D.contact.radiusCells * D.contact.cell) / cell)
   const { min, max } = map.bounds
   const w = Math.ceil((max[0] - min[0]) / cell)
   const h = Math.ceil((max[2] - min[2]) / cell)
-  let a = new Float32Array(w * h)
-  for (const b of map.boxes) {
-    if (b.material === 'water' || b.material === 'glass' || b.min[1] > maxMinY) continue
-    const x0 = Math.max(0, Math.floor((b.min[0] - min[0]) / cell))
-    const x1 = Math.min(w, Math.ceil((b.max[0] - min[0]) / cell))
-    const z0 = Math.max(0, Math.floor((b.min[2] - min[2]) / cell))
-    const z1 = Math.min(h, Math.ceil((b.max[2] - min[2]) / cell))
+  const a = new Float32Array(w * h)
+  for (const box of map.boxes) {
+    if (box.material === 'water' || box.material === 'glass' || box.min[1] > maxMinY) continue
+    const x0 = Math.max(0, Math.floor((box.min[0] - min[0]) / cell))
+    const x1 = Math.min(w, Math.ceil((box.max[0] - min[0]) / cell))
+    const z0 = Math.max(0, Math.floor((box.min[2] - min[2]) / cell))
+    const z1 = Math.min(h, Math.ceil((box.max[2] - min[2]) / cell))
     for (let z = z0; z < z1; z++) for (let x = x0; x < x1; x++) a[z * w + x] = 1
   }
   const footprint = Uint8Array.from(a)
-  const blur = (src: Float32Array, horizontal: boolean): Float32Array<ArrayBuffer> => {
-    const out = new Float32Array(w * h)
+  // two buffers, blurred back and forth (the same sums as one new array a pass, with half the arrays: Ridgeline's 1.56 million cells would otherwise allocate 41 MB, BL-137 rule 8)
+  const b = new Float32Array(w * h)
+  const blur = (src: Float32Array, dst: Float32Array, horizontal: boolean): void => {
     for (let z = 0; z < h; z++) {
       for (let x = 0; x < w; x++) {
         let s = 0
@@ -81,12 +87,14 @@ export function contactGrid(map: MapData): ContactGridData {
           const zz = horizontal ? z : z + k
           if (xx >= 0 && xx < w && zz >= 0 && zz < h) s += src[zz * w + xx]!
         }
-        out[z * w + x] = s / (2 * r + 1)
+        dst[z * w + x] = s / (2 * r + 1)
       }
     }
-    return out
   }
-  for (let pass = 0; pass < rounds; pass++) a = blur(blur(a, true), false)
+  for (let pass = 0; pass < rounds; pass++) {
+    blur(a, b, true)
+    blur(b, a, false)
+  }
   const value = new Float32Array(w * h)
   const data = new Uint8Array(w * h)
   for (let i = 0; i < a.length; i++) {
