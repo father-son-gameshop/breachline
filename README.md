@@ -1,5 +1,7 @@
 # Breachline
 
+**▶ [Play now](https://father-son-gameshop.github.io/breachline/)** Some sounds are not added yet.
+
 *A game from [Father & Son Game Shop](https://github.com/father-son-gameshop).*
 
 ![A round on Sandgate: first-person view with the pistol, crates, minimap and health bars](docs/images/sandgate.png)
