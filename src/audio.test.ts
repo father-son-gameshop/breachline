@@ -665,6 +665,26 @@ describe('sound (BL-112)', () => {
     expect(sorted.slice(0, 6).every((v) => v.hrtf)).toBe(true)
   })
 
+  it('footsteps are heard with no footstep clip in the repo (synth stand-in), unmuffled on a box floor, and a crouched other soldier stays silent', async () => {
+    const floor = arena([{ min: [40, 0, 30], max: [60, 1.2, 60], material: 'concrete' }])
+    const audio = createAudio({ ctx: makeCtx(), loader: (u) => (u.includes('/kenney/') ? Promise.reject(new Error('404')) : loaderOk()(u)), map: floor, settings: { ...DEFAULT_SETTINGS } })
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    await audio.startAudio()
+    warn.mockRestore()
+    const s = world(floor)
+    s.player.pos = [50, 1.2, 50]
+    const walker = bot(s, 2, [50, 1.2, 45])
+    walker.vel = [0, 0, -4.5]
+    const sneaker = bot(s, 3, [50, 1.2, 46])
+    sneaker.vel = [0, 0, -2.2]
+    sneaker.stance = 'crouch'
+    for (let i = 0; i < 60; i++) audio.update(s, [], 1 / 60)
+    const steps = voicesOf(audio, 'footstep_concrete')
+    expect(steps).toHaveLength(3) // 1 s at 4.5 m/s: floor(2 x 4.5 m / stride 2.4 m) = 3
+    expect(steps.every((v) => v.lowpass === null && v.pos![2] === 45)).toBe(true)
+    expect(audio.skipped).toBe(0)
+  })
+
   it('footsteps follow the swing phase: a bot walking 3 m at a constant 4.5 m/s gives exactly 2 footsteps (one at each half cycle, the phase starts at 0 and the first step is at half a cycle: floor(2 x 3 m / stride(4.5) 2.4 m) = floor(2.5) = 2) and 6 m at a constant 6.5 m/s exactly 3 (floor(2 x 6 / stride(6.5) 3.8) = floor(3.16) = 3), the test feeding the speed with no ramp; surface by the box under the feet, and with no box under the feet by the ground zone (asphalt and worn concrete the concrete steps, earth the earth sound); landing on grounded false to true; a switch on a slot change', async () => {
     const walk = async (speed: number, metres: number): Promise<number> => {
       const { audio } = await boot()
@@ -735,6 +755,14 @@ describe('sound (BL-112)', () => {
     const n = audio.voices.length
     audio.update(s, [{ type: 'shell', tick: 2, actorId: 1, pos: [50, 1, 20], weapon: 'barrage' }, { type: 'explosion', tick: 2, actorId: 1, pos: [50, 1, 20], weapon: 'wasp' }], 1 / 60)
     expect(audio.voices.length).toBe(n)
+  })
+
+  it('a frag of radius 12 is heard at 30 m, without ringing: it sounds further than it hurts', async () => {
+    const { audio } = await boot()
+    audio.update(world(), [{ type: 'explosion', tick: 1, actorId: 1, pos: [50, 1, 20], weapon: 'frag', radius: 12 }], 1 / 60)
+    const kinds = audio.voices.map((v) => v.kind)
+    expect(kinds).toEqual(expect.arrayContaining(['blast', 'boom', 'debris']))
+    expect(kinds).not.toContain('ringing')
   })
 
   it('a frag explosion event plays the explosion row at gain 1.0 with no travel delay, and rings a listener inside 50 m, and a listener at 50 m or beyond hears nothing (BL-55 rule 7)', async () => {

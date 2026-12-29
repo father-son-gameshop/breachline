@@ -25,7 +25,7 @@ export const MOVE = {
   slideDuration: 0.6,
   slideCooldown: 1,
   sprintFireDelay: 0.15,
-  jumpSpeed: 6.32,
+  jumpSpeed: 7.1, // apex 1.26 m: onto 1.1 m cover and over low walls (BL-7, DEFAULT)
   gravity: 20,
   stepUp: 0.35,
   maxPitch: 1.5,
@@ -196,8 +196,8 @@ export const FEEDBACK = {
   crosshairPxPerRad: 400,
 } as const
 
-/** Frag grenade (BL-55 rule 10): about 7 times the Petrel's blast radius (50 m against 7 m), 50 times its damage; `fuse` in seconds, `throwSpeed` and `restSpeed` in m/s, `gravity` in m/s2, `bounce` the share of speed kept. The 0.5 m throw start and the 0.1 m back-off from a face are the Petrel's `MISSILE.muzzle` and `MISSILE.backOff`. */
-export const FRAG = { damageNear: 10000, damageFar: 0, radius: 50, fuse: 2.5, selfRadius: 30, throwSpeed: 60, gravity: 20, bounce: 0.4, restSpeed: 0.5 } as const
+/** Frag grenade (BL-55 rule 10, DEFAULTS of 2026-12-29): 150 at the centre falling to 0 at 12 m, so it kills a full-health soldier within 4 m and the thrower alike (`selfRadius` = `radius`); `fuse` in seconds, `throwSpeed` and `restSpeed` in m/s, `gravity` in m/s2, `bounce` the share of speed kept. The 0.5 m throw start and the 0.1 m back-off from a face are the Petrel's `MISSILE.muzzle` and `MISSILE.backOff`. */
+export const FRAG = { damageNear: 150, damageFar: 0, radius: 12, fuse: 2.5, selfRadius: 12, throwSpeed: 60, gravity: 20, bounce: 0.4, restSpeed: 0.5 } as const
 /** Smoke grenade (BL-201): `start` a game, `fuse` and `duration` in seconds, `radius` of the cloud and `lift` of its centre above the grenade in metres. Flight and bounce are the frag's. */
 export const SMOKE = { start: 30, fuse: 1.5, throwSpeed: 25, radius: 4, lift: 1.5, duration: 18 } as const
 /** Grenades a player gets in a game (BL-55 rule 2); nothing gives more. */

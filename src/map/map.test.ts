@@ -393,7 +393,7 @@ describe('Longshore (BL-92)', () => {
       for (const [i, box] of longshore.boxes.entries()) {
         const inside = box.min[0] >= b.x0 - 1e-9 && box.max[0] <= b.x1 + 1e-9 && box.min[2] >= b.z0 - 1e-9 && box.max[2] <= b.z1 + 1e-9
         if (inside || gap(rect, [box.min[0], box.min[2], box.max[0], box.max[2]]) > 6) continue
-        const nearTop = box.max[1] >= b.roofY - 1.2 - 1e-9 && box.max[1] <= b.roofY + 1e-9
+        const nearTop = box.max[1] >= b.roofY - (MOVE.stepUp + MOVE.jumpSpeed ** 2 / (2 * MOVE.gravity)) - 1e-9 && box.max[1] <= b.roofY + 1e-9
         expect(nearTop, `box ${i} near building ${b.id}`).toBe(false)
       }
       // outer walls: on each of the four sides some wall box reaches the roof top and none goes above it
@@ -672,18 +672,19 @@ describe('Ridgeline (BL-138)', () => {
     // the snapshot grows with the boxes at about 79 bytes each, so a full 2,500 boxes would still fit under 220,000
     expect((snap.length / m.boxes.length) * 2500, 'the snapshot at the 2,500-box cap, from the real bytes a box').toBeLessThanOrEqual(220_000)
   })
-  it('ridgeline: no chain of box steps of at most 0.5 m reaches the top of any landmark from the ground (a landmark cannot be climbed)', () => {
+  it('ridgeline: no chain of box steps of at most 1.61 m reaches the top of any landmark from the ground (a landmark cannot be climbed)', () => {
     const rectOf = (l: (typeof LANDMARKS)[number]): number[] => (l.kind === 'ridge' ? [l.x - 3, l.z - l.length / 2, l.x + 3, l.z + l.length / 2] : [l.x - 4, l.z - 4, l.x + 4, l.z + 4])
     const planGap = (a: MapData['boxes'][number], b: MapData['boxes'][number]) => Math.hypot(Math.max(a.min[0] - b.max[0], 0, b.min[0] - a.max[0]), Math.max(a.min[2] - b.max[2], 0, b.min[2] - a.max[2]))
-    // a box is reached from the ground by steps of at most 0.5 m: it starts a chain when its top is at most 0.5 m, and the next box stands within 0.3 m in plan, rises at most 0.5 m above the top reached and starts no higher than that top
-    const reached = new Set<number>(m.boxes.flatMap((b, i) => (b.min[1] <= 0.01 && b.max[1] <= 0.5 ? [i] : [])))
+    // a box is reached from the ground by jumps of at most the reach: it starts a chain when its top is at most that, and the next box stands within 0.3 m in plan, rises at most that above the top reached and starts no higher than that top
+    const reach = MOVE.stepUp + MOVE.jumpSpeed ** 2 / (2 * MOVE.gravity)
+    const reached = new Set<number>(m.boxes.flatMap((b, i) => (b.min[1] <= 0.01 && b.max[1] <= reach ? [i] : [])))
     for (let grew = true; grew; ) {
       grew = false
       for (const [j, b] of m.boxes.entries()) {
         if (reached.has(j)) continue
         for (const i of reached) {
           const a = m.boxes[i]!
-          if (planGap(a, b) <= 0.3 && b.max[1] <= a.max[1] + 0.5 && b.min[1] <= a.max[1] + 0.05) {
+          if (planGap(a, b) <= 0.3 && b.max[1] <= a.max[1] + reach && b.min[1] <= a.max[1] + 0.05) {
             reached.add(j)
             grew = true
             break
@@ -732,7 +733,7 @@ describe('Ridgeline (BL-138)', () => {
       for (const [i, box] of m.boxes.entries()) {
         const inside = box.min[0] >= b.x0 - 1e-9 && box.max[0] <= b.x1 + 1e-9 && box.min[2] >= b.z0 - 1e-9 && box.max[2] <= b.z1 + 1e-9
         if (inside || gap(rect, [box.min[0], box.min[2], box.max[0], box.max[2]]) > 6) continue
-        expect(box.max[1] >= b.roofY - 1.2 - 1e-9 && box.max[1] <= b.roofY + 1e-9, `box ${i} near building ${b.id}`).toBe(false)
+        expect(box.max[1] >= b.roofY - (MOVE.stepUp + MOVE.jumpSpeed ** 2 / (2 * MOVE.gravity)) - 1e-9 && box.max[1] <= b.roofY + 1e-9, `box ${i} near building ${b.id}`).toBe(false)
       }
       for (const f of b.flights) {
         const alongX = f.x1 - f.x0 > f.z1 - f.z0
@@ -1122,8 +1123,8 @@ describe('foundry (BL-185 to BL-189)', { timeout: 30_000 }, () => {
     expect(r.maxHoriz, 'farthest burst in plan').toBeLessThanOrEqual(30)
     expect(r.maxHurt, 'farthest chest point reached').toBeLessThanOrEqual(30)
   }, 60_000)
-  it('foundry has no step chain to the walls or from the crates: with a step of 1.35 m and a plan gap of at most 1 m, the boxes reached from the ground include no box with top 6.8 m or more, and the boxes reached from the crates alone include no box at least 2.8 m tall that stands on the floor', () => {
-    const REACH = 1.35
+  it('foundry has no step chain to the walls or from the crates: with a step of 1.61 m and a plan gap of at most 1 m, the boxes reached from the ground include no box with top 6.8 m or more, and the boxes reached from the crates alone include no box at least 2.8 m tall that stands on the floor', () => {
+    const REACH = MOVE.stepUp + MOVE.jumpSpeed ** 2 / (2 * MOVE.gravity)
     const chain = (starts: number[]) => {
       const reached = new Set<number>(starts)
       for (let grew = true; grew; ) {
@@ -1544,12 +1545,21 @@ describe('sandgate (BL-209 to BL-211)', () => {
     }
     expect(m.edges.filter((e) => crosses(plan.window, e))).toEqual([])
   })
-  it('sandgate: no step chain (rise at most 1.35 m, any gap) from the ground to a wall top, a roof or a header', () => {
+  it('sandgate: no step chain (rise at most 1.61 m, any gap) from the ground to a wall top, a roof or a header', () => {
     const rise = MOVE.stepUp + MOVE.jumpSpeed ** 2 / (2 * MOVE.gravity)
-    expect(rise).toBeCloseTo(1.35, 2)
+    expect(rise).toBeCloseTo(1.61, 2)
     let top = 0
-    for (const h of m.boxes.map((b) => b.max[1]).sort((a, b) => a - b)) if (h - top <= rise + 1e-9) top = h
+    // a top with a box resting on it over its whole footprint holds nobody (the gate leaves end at their header's underside): it is no step
+    const roofed = (b: Box) => m.boxes.some((q) => q !== b && q.min[1] <= b.max[1] + 1e-9 && q.max[1] > b.max[1] + 1e-9 && q.min[0] <= b.min[0] && q.max[0] >= b.max[0] && q.min[2] <= b.min[2] && q.max[2] >= b.max[2])
+    for (const h of m.boxes.filter((b) => !roofed(b)).map((b) => b.max[1]).sort((a, b) => a - b)) if (h - top <= rise + 1e-9) top = h
     expect(top).toBeLessThan(HANG_TOP)
+  })
+  it('sandgate: a player jumps onto a crate and stays on it (BL-7)', () => {
+    const w = sim({ ...m, rounds: false, elimination: false })
+    w.state.player.pos = [40.6, 2.4, 67] // south of the terrace crate at x 40 to 41.2, z 65 to 66.2, top 3.5
+    for (let i = 0; i < 36; i++) w.tick(1, { moveZ: 1, yaw: 0, buttons: i === 6 ? ['jump'] : [] })
+    w.tick(30)
+    expect(w.state.player.pos[1]).toBeCloseTo(3.5, 9)
   })
   it('sandgate: wall boxes close the whole outer boundary', () => {
     const walled = (x: number, z: number) => m.boxes.some((b) => isWall(b) && covers(b, x, z))

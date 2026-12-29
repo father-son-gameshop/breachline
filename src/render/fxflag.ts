@@ -29,6 +29,6 @@ export const BLOOD = {
 }
 
 
-/** BL-55 rule 7: an explosion event with `radius` of at least `radius` metres is a big blast; its picture is the layered blast scaled to reach `pictureCap` metres (the Petrel's reaches `FX_BLAST_REACH`). `pictureCap` 30 m (was 12; owner 2026-12-20, "Right size, bigger picture", default number): the one constant to change. */
-export const BIG_BLAST = { radius: 20, pictureCap: 30 } as const
+/** BL-55 rule 7: an explosion event with `radius` of at least `radius` metres is a big blast (the frag, 12 m; not the Petrel, 7 m); its picture is the layered blast scaled to reach `pictureCap` metres (the Petrel's reaches `FX_BLAST_REACH`), and a frag's is heard up to `hear` metres, further than it hurts. `pictureCap` 30 m (owner 2026-12-20, "Right size, bigger picture", default number). */
+export const BIG_BLAST = { radius: 10, pictureCap: 30, hear: 50 } as const
 export const FX_BLAST_REACH = 4

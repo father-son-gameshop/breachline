@@ -79,16 +79,18 @@ function playPlayer(map: MapData): { events: string; actors: string; shots: stri
 
 // Re-recorded 2026-12-22 (owner: "All maps", smarter enemy bots, BL-177): the old six values were recorded at 11bd040 and held at 78f5781; these were recorded on the src of 81cf69a
 // Re-recorded 2026-12-24 (owner: "Yes, build this table", gun balance, BL-176): the six values held at 17acb11 (the enemy-bots re-record); these were recorded on the src of df653e8
+// Re-recorded 2026-12-29 (owner: "jump on boxes or walls", BL-7, jump speed 6.32 -> 7.1; a stuck bot and this script's player jump): the values held with 6.32; these were recorded on the src of bcd2683.
+// The Saltworks player now reaches its Petrel shot too.
 const RECORDED_PLAYER = {
-  longshore: { events: '555:eba8669b', actors: 'd0bdb832', shots: '{"kestrel":23,"p10":3,"petrel":1}' },
-  saltworks: { events: '456:bc60a2eb', actors: 'cb8e0f39', shots: '{"kestrel":23,"p10":3}' },
+  longshore: { events: '408:2330b6ac', actors: '6f01f65d', shots: '{"kestrel":23,"p10":3,"petrel":1}' },
+  saltworks: { events: '698:6277ea70', actors: '3df8f73f', shots: '{"kestrel":23,"p10":3,"petrel":1}' },
 }
 
 const RECORDED = {
-  longshoreNone: { events: '959:a8839592', actors: 'b8c2e4f3' },
-  longshoreGuard: { events: '1063:8ed08281', actors: 'cf94cd1b' },
-  saltworksNone: { events: '1062:756f55dd', actors: '6c3e3747' },
-  saltworksGuard: { events: '1087:61640d6b', actors: '023471af' },
+  longshoreNone: { events: '893:eb8b6b10', actors: '59bfa7df' },
+  longshoreGuard: { events: '1221:2021e6fc', actors: 'f5af13c8' },
+  saltworksNone: { events: '1157:60cd3bbd', actors: '5e4e7ada' },
+  saltworksGuard: { events: '947:20a32ef1', actors: '22db7228' },
 }
 
 describe('the recorded event-stream hash (BL-135 rule 6, recorded at 11bd040)', () => {

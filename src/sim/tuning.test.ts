@@ -18,7 +18,7 @@ describe('tuning.ts pins DESIGN.md numbers', () => {
     expect(MOVE.slideDuration).toBe(0.6)
     expect(MOVE.slideCooldown).toBe(1)
     expect(MOVE.sprintFireDelay).toBe(0.15)
-    expect(MOVE.jumpSpeed).toBe(6.32)
+    expect(MOVE.jumpSpeed).toBe(7.1)
     expect(MOVE.gravity).toBe(20)
     expect(MOVE.stepUp).toBe(0.35)
     expect(MOVE.groundAccel).toBe(40)
@@ -48,11 +48,9 @@ describe('tuning.ts pins DESIGN.md numbers', () => {
     expect(GUNS.breaker12).toMatchObject({ damageNear: 21, rangeNear: 8, rangeFar: 14, rpm: 70, mag: 6, reload: 0.5, ads: 0.22, pellets: 8 })
     expect(GUNS.longwatch).toMatchObject({ damageNear: 103, damageFar: 103, rpm: 45, mag: 5, reload: 3.0, ads: 0.45 })
     expect(GUNS.p10).toMatchObject({ damageNear: 34, damageFar: 25, rangeNear: 10, rangeFar: 20, mag: 12, reload: 1.4, ads: 0.15 })
-    expect(FRAG).toEqual({ damageNear: 10000, damageFar: 0, radius: 50, fuse: 2.5, selfRadius: 30, throwSpeed: 60, gravity: 20, bounce: 0.4, restSpeed: 0.5 })
+    expect(FRAG).toEqual({ damageNear: 150, damageFar: 0, radius: 12, fuse: 2.5, selfRadius: 12, throwSpeed: 60, gravity: 20, bounce: 0.4, restSpeed: 0.5 })
     expect(GRENADES).toEqual({ start: 20 })
-    expect(FRAG.radius).toBe(50) // BL-55: 50 m, about 7 times the Petrel's 7 m (7.1), and 50 times its damage
-    expect(FRAG.radius / GUNS.petrel!.rangeFar).toBeCloseTo(7.1, 1)
-    expect(FRAG.damageNear).toBe(GUNS.petrel!.damageNear * 50)
+    expect(FRAG.damageNear * (1 - 4 / FRAG.radius)).toBeCloseTo(100, 6) // BL-55: kills a full-health soldier within 4 m
     expect(ATTACHMENTS).toEqual({ extmagMag: 1.5, extmagAds: 1.15, suppressorRange: 0.85, foregripRecoil: 0.8, foregripAds: 1.1 })
     expect(Math.round(3600 / GUNS.kestrel!.rpm)).toBe(5)
   })

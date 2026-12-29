@@ -244,7 +244,7 @@ describe('slide (BL-6)', () => {
 })
 
 describe('jump (BL-7)', () => {
-  it('jump apex is 1.0 m (±0.05)', () => {
+  it('jump apex is 1.26 m (±0.05)', () => {
     const s = sim(arena())
     s.tick(1, { buttons: ['jump'] })
     let apex = s.state.player.pos[1]
@@ -252,9 +252,33 @@ describe('jump (BL-7)', () => {
       s.tick(1)
       apex = Math.max(apex, s.state.player.pos[1])
     }
-    expect(apex).toBeGreaterThan(1.0 - 0.05)
-    expect(apex).toBeLessThan(1.0 + 0.05)
+    expect(apex).toBeGreaterThan(1.26 - 0.05)
+    expect(apex).toBeLessThan(1.26 + 0.05)
     expect(s.state.player.grounded).toBe(true)
+  })
+  it('a jump gets onto a 1.1 m box and stands on it, running at it or pressed against it, and not onto a 1.6 m one', () => {
+    const on = (top: number, startZ: number, vel: number): number => {
+      const s = sim(arena([{ min: [40, 0, 40], max: [60, top, 47] }]))
+      s.state.player.pos[2] = startZ
+      s.state.player.vel[2] = -vel
+      s.tick(1, { ...W, buttons: ['jump'] })
+      for (let i = 0; i < 60 && !s.state.player.grounded; i++) s.tick(1, W)
+      s.tick(10)
+      return s.state.player.pos[1]
+    }
+    for (const [z, v] of [[47.3, 0], [48.5, MOVE.walk]] as const) {
+      expect(on(1.1, z, v), `from z ${z}`).toBeCloseTo(1.1, 9)
+      expect(on(1.6, z, v), `from z ${z}`).toBe(0)
+    }
+  })
+  it('a jump goes over a 1.1 m wall 0.4 m thick to the other side', () => {
+    const s = sim(arena([{ min: [40, 0, 46], max: [60, 1.1, 46.4] }]))
+    s.state.player.pos[2] = 48.2
+    s.state.player.vel[2] = -MOVE.walk
+    s.tick(1, { ...W, buttons: ['jump'] })
+    s.tick(60, W)
+    expect(s.state.player.pos[2]).toBeLessThan(45.7)
+    expect(s.state.player.pos[1]).toBe(0)
   })
   it('no second jump in the air', () => {
     const s = sim(arena())
@@ -265,7 +289,7 @@ describe('jump (BL-7)', () => {
       apex = Math.max(apex, s.state.player.pos[1])
       if (s.state.player.grounded) break
     }
-    expect(apex).toBeLessThan(1.05)
+    expect(apex).toBeLessThan(1.31)
   })
 })
 

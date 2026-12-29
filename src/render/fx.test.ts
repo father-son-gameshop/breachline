@@ -386,20 +386,20 @@ describe('animal puffs and the big blast picture (BL-140 rule 11, BL-148 rule 10
     expect(h.stats().particles[0]!.pos[2]).toBeCloseTo(target.pos[2], 6)
   })
 
-  it('a big blast (radius 50, the grenade; a radius of 140 draws the same) draws the layered blast with its picture capped at 30 m and a Petrel (radius 7) and a radius of 19 stay at 4 m, the same number of sprites either way', () => {
+  it('a big blast (radius 12, the grenade; a radius of 50 draws the same) draws the layered blast with its picture capped at 30 m and a Petrel (radius 7) and a radius of 9 stay at 4 m, the same number of sprites either way', () => {
     const s = world()
     const f = fx()
-    f.update(s, [{ type: 'explosion', tick: 1, actorId: 1, pos: [3, 1, 4], weapon: 'frag', radius: 50 }, { type: 'explosion', tick: 2, actorId: 1, pos: [30, 1, 4], weapon: 'petrel', radius: 7 }], 0)
+    f.update(s, [{ type: 'explosion', tick: 1, actorId: 1, pos: [3, 1, 4], weapon: 'frag', radius: 12 }, { type: 'explosion', tick: 2, actorId: 1, pos: [30, 1, 4], weapon: 'petrel', radius: 7 }], 0)
     expect(f.stats().blastReach).toEqual([30, 4])
     const g = fx()
     g.update(s, [{ type: 'explosion', tick: 1, actorId: 1, pos: [3, 1, 4], weapon: 'frag', radius: 140 }], 0)
     expect(g.stats().blastReach).toEqual([30]) // the same 30 m picture at 140 m as at 50 m: the picture reads the radius only for the 20 m threshold
     const h = fx()
-    h.update(s, [{ type: 'explosion', tick: 1, actorId: 1, pos: [3, 1, 4], weapon: 'frag', radius: 19 }], 0)
-    expect(h.stats().blastReach).toEqual([4]) // below the 20 m threshold: not a big blast
+    h.update(s, [{ type: 'explosion', tick: 1, actorId: 1, pos: [3, 1, 4], weapon: 'frag', radius: 9 }], 0)
+    expect(h.stats().blastReach).toEqual([4]) // below the 10 m threshold: not a big blast
     expect(f.stats().blasts).toBe(2)
     expect(FX.blast.max).toBe(8)
-    f.update(s, Array.from({ length: 20 }, (_, i) => ({ type: 'explosion', tick: 3 + i, actorId: 1, pos: [3, 1, 4], weapon: 'frag', radius: 50 }) as SimEvent), 0)
+    f.update(s, Array.from({ length: 20 }, (_, i) => ({ type: 'explosion', tick: 3 + i, actorId: 1, pos: [3, 1, 4], weapon: 'frag', radius: 12 }) as SimEvent), 0)
     expect(f.stats().blasts).toBeLessThanOrEqual(FX.blast.max) // the pool cap holds
     expect(Math.max(...f.stats().blastReach)).toBeLessThanOrEqual(30)
   })

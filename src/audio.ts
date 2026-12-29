@@ -327,6 +327,14 @@ const defaultLoader = async (url: string): Promise<ArrayBuffer> => {
   return bytes
 }
 
+/** The synthesised step of each surface while its recording is missing (BL-112, DEFAULTS): a noise burst through a filter swept from `from` to `to` Hz. */
+export const STEP_SYNTH = {
+  concrete: { type: 'lowpass', from: 2500, to: 500, seconds: 0.09, peak: 2.5 },
+  earth: { type: 'lowpass', from: 1600, to: 400, seconds: 0.11, peak: 2.5 },
+  wood: { type: 'bandpass', from: 600, to: 300, seconds: 0.1, peak: 4 },
+  metal: { type: 'bandpass', from: 1800, to: 900, seconds: 0.12, peak: 3 },
+} as const
+
 /** The footstep surface under a pair of feet: the box below them, else the ground zone of BL-111 (asphalt and worn concrete give the concrete steps, the cracked earth the earth sound). */
 export function surfaceAt(map: MapData, pos: Vec3): 'concrete' | 'wood' | 'metal' | 'water' | 'earth' {
   const hit = raycastBoxes([pos[0], pos[1] + 0.3, pos[2]], [0, -1, 0], map.boxes, 0.6)
@@ -860,14 +868,20 @@ export function createAudio(opts: AudioOptions = {}): Audio {
 
   const footstep = (a: Actor, tickN: number, hearer: Vec3): void => {
     const s = map ? surfaceAt(map, a.pos) : 'earth'
-    const pos = a.pos as Vec3
+    // 0.1 m above the feet: a ray ending exactly on the floor box's top counts as a hit, which muffled every step taken on a box
+    const pos: Vec3 = [a.pos[0], a.pos[1] + 0.1, a.pos[2]]
     if (dist3(hearer, pos) > AUDIO.footstepRange) return
     const sp = Math.hypot(a.vel[0], a.vel[2])
     const gain = Math.min(1, 0.4 + sp / 12)
-    if (s === 'metal') sample('impact_metal_light', tickN, a.id, { pos, rate: 0.7, gain })
-    else if (s === 'water') start({ kind: 'splash', pos, gain: 0.5, synth: burst('lowpass', 2500, 400, 0.25) })
-    else if (s === 'earth') sample('footstep_grass', tickN, a.id, { pos, highpass: 800, gain })
-    else sample(s === 'wood' ? 'footstep_wood' : 'footstep_concrete', tickN, a.id, { pos, gain })
+    if (s === 'water') return void start({ kind: 'splash', pos, gain: 0.5, synth: burst('lowpass', 2500, 400, 0.25) })
+    const group = s === 'metal' ? 'impact_metal_light' : s === 'earth' ? 'footstep_grass' : s === 'wood' ? 'footstep_wood' : 'footstep_concrete'
+    // the Kenney clips are not in the repo yet: without its clip a step is synthesised, never silent
+    if (buffer(`audio/kenney/${group}${variant(tickN, a.id)}.ogg`)) sample(group, tickN, a.id, { pos, gain, rate: s === 'metal' ? 0.7 : 1, highpass: s === 'earth' ? 800 : undefined })
+    else {
+      const t = STEP_SYNTH[s]
+      const f = 0.85 + 0.3 * hash(tickN * 7 + a.id) // no two steps quite alike
+      start({ kind: group, pos, gain, synth: burst(t.type, t.from * f, t.to * f, t.seconds, t.peak) })
+    }
   }
 
   const loops = (): void => {
@@ -1136,17 +1150,17 @@ export function createAudio(opts: AudioOptions = {}): Audio {
         return
       case 'explosion': {
         if (!ev.pos) return
-        // BL-55 rule 7 (d): a big blast (a frag, radius 50) is heard by any listener inside its radius at gain 1.0 with NO travel delay (the voices carry no position, so no
-        // distance delay, fall-off or wall muffling), and rings him; one beyond the radius hears nothing. The Petrel (7 m) is as it was.
+        // BL-55 rule 7 (d): a big blast (a frag) is heard up to `BIG_BLAST.hear` at gain 1.0 with NO travel delay (the voices carry no position, so no distance delay,
+        // fall-off or wall muffling) and rings a listener inside its damage radius; one beyond `hear` hears nothing. The Petrel (7 m) is as it was.
         const big = ev.weapon === 'frag' && (ev.radius ?? 0) >= BIG_BLAST.radius
         if (ev.weapon !== 'petrel' && !big) return
         const d = dist3(lastPos.eye, ev.pos)
-        if (big && d >= ev.radius!) return
+        if (big && d >= BIG_BLAST.hear) return
         const at = big ? undefined : ev.pos
         start({ kind: 'blast', file: d >= AUDIO.blast.far ? 'blast_far' : 'blast_near', pos: at, gain: 1 })
         start({ kind: 'boom', pos: at, gain: 0.9, synth: osc('sine', 60, 40, 0.8) })
         start({ kind: 'debris', pos: at, delay: 0.1, gain: 0.3, synth: burst('highpass', 5000, 3000, 0.5) })
-        if (big || d <= AUDIO.blast.ring) {
+        if (big ? d < ev.radius! : d <= AUDIO.blast.ring) {
           start({ kind: 'ringing', gain: 0.15, synth: osc('sine', 4000, 4000, AUDIO.blast.ringSec) })
           const t = base()
           g!.masterLp.frequency.setValueAtTime(1000, t)

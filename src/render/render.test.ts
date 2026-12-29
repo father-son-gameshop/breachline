@@ -1961,23 +1961,23 @@ describe('the frag and the big blast (BL-55 rule 7)', () => {
     expect(fx.group.children.map((o) => o.name)).toEqual(['frag']) // the sprite is not in effects.group
   })
 
-  it('an explosion event with radius 50 (FRAG.radius) draws the layered blast capped at 30 m, the same picture as with a radius of 140 (the picture reads the radius only for the big-blast threshold of 20 m), and one with radius 19 or 7 (the Petrel) is unchanged', () => {
+  it('an explosion event with radius 12 (FRAG.radius) draws the layered blast capped at 30 m, the same picture as with a radius of 50 (the picture reads the radius only for the big-blast threshold of 10 m), and one with radius 9 or 7 (the Petrel) is unchanged', () => {
     const s = state()
     const fx = createEffects() // FX off in this file: the one growing sphere
-    fx.update(s, [{ type: 'explosion', tick: 1, actorId: 1, pos: [3, 1, 4], weapon: 'frag', radius: 50 }, { type: 'explosion', tick: 2, actorId: 1, pos: [30, 1, 4], weapon: 'petrel', radius: 7 }], 0)
+    fx.update(s, [{ type: 'explosion', tick: 1, actorId: 1, pos: [3, 1, 4], weapon: 'frag', radius: 12 }, { type: 'explosion', tick: 2, actorId: 1, pos: [30, 1, 4], weapon: 'petrel', radius: 7 }], 0)
     fx.update(s, [], BLAST.life) // the sphere's last frame is at k = 1, which removes it: look one step before
     expect(fx.group.children).toHaveLength(0)
     const fx2 = createEffects()
-    fx2.update(s, [{ type: 'explosion', tick: 1, actorId: 1, pos: [3, 1, 4], weapon: 'frag', radius: 50 }, { type: 'explosion', tick: 2, actorId: 1, pos: [30, 1, 4], weapon: 'petrel', radius: 7 }], BLAST.life * 0.99)
+    fx2.update(s, [{ type: 'explosion', tick: 1, actorId: 1, pos: [3, 1, 4], weapon: 'frag', radius: 12 }, { type: 'explosion', tick: 2, actorId: 1, pos: [30, 1, 4], weapon: 'petrel', radius: 7 }], BLAST.life * 0.99)
     const [big, small] = fx2.group.children as THREE.Mesh[]
     const fx3 = createEffects()
-    fx3.update(s, [{ type: 'explosion', tick: 1, actorId: 1, pos: [3, 1, 4], weapon: 'frag', radius: 140 }], BLAST.life * 0.99)
-    expect((fx3.group.children[0] as THREE.Mesh).scale.x).toBe(big!.scale.x) // radius 140 and 50 draw the same picture
+    fx3.update(s, [{ type: 'explosion', tick: 1, actorId: 1, pos: [3, 1, 4], weapon: 'frag', radius: 50 }], BLAST.life * 0.99)
+    expect((fx3.group.children[0] as THREE.Mesh).scale.x).toBe(big!.scale.x) // radius 50 and 12 draw the same picture
     expect(big!.scale.x).toBeGreaterThan(BLAST.radius * 2) // far bigger than the Petrel's sphere ...
     expect(big!.scale.x).toBeLessThanOrEqual(BLAST.pictureCap) // ... and never past 30 m
     const fx4 = createEffects()
-    fx4.update(s, [{ type: 'explosion', tick: 1, actorId: 1, pos: [3, 1, 4], weapon: 'frag', radius: 19 }], BLAST.life * 0.99)
-    expect((fx4.group.children[0] as THREE.Mesh).scale.x).toBe(small!.scale.x) // radius 19 is below the big-blast threshold 20: the Petrel's picture
+    fx4.update(s, [{ type: 'explosion', tick: 1, actorId: 1, pos: [3, 1, 4], weapon: 'frag', radius: 9 }], BLAST.life * 0.99)
+    expect((fx4.group.children[0] as THREE.Mesh).scale.x).toBe(small!.scale.x) // radius 9 is below the big-blast threshold 10: the Petrel's picture
     expect(small!.scale.x).toBeLessThanOrEqual(BLAST.radius)
     expect(BLAST.pictureCap).toBe(30)
     expect(big!.scale.x / small!.scale.x).toBeCloseTo(BLAST.pictureCap / BLAST.radius, 6)

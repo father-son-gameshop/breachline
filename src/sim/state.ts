@@ -64,7 +64,7 @@ export interface SimEvent {
   team?: Team
   gained?: number[] // `pickup`: the rounds added to each slot's reserve (BL-132)
   animalId?: number // `scratch`: the Raker's animal id (BL-148)
-  radius?: number // `explosion`: the blast radius in metres, 7 for a Petrel, 50 for a frag (BL-84, BL-55)
+  radius?: number // `explosion`: the blast radius in metres, 7 for a Petrel, 12 for a frag (BL-84, BL-55)
   armourLost?: number // `scratch`: the armour points taken (BL-148)
   hpLost?: number // `scratch`: the HP taken, 0 while the soldier had armour (BL-148)
 }

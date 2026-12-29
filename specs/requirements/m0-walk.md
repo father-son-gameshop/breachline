@@ -64,11 +64,15 @@ The 1 s cooldown starts when the slide ends.
 
 ### BL-7 Jump
 P1 · Proposed · DESIGN.md §6
-Space MUST make the player jump 1.0 m high (jump speed 6.32 m/s, gravity 20 m/s², C3). The sim integrates vertical motion with the exact constant-gravity step `y += v·dt − ½·g·dt²; v −= g·dt` (C3). The player MUST NOT jump again while in the air.
+Space MUST make the player jump 1.26 m high (jump speed 7.1 m/s, gravity 20 m/s², C3; DEFAULT, amended 2026-12-29, was 1.0 m and 6.32 m/s). The sim integrates vertical motion with the exact constant-gravity step `y += v·dt − ½·g·dt²; v −= g·dt` (C3). The player MUST NOT jump again while in the air.
 Acceptance:
-- `movement.test.ts › jump apex is 1.0 m (±0.05)`
+- `movement.test.ts › jump apex is 1.26 m (±0.05)`
+- `movement.test.ts › a jump gets onto a 1.1 m box and stands on it, running at it or pressed against it, and not onto a 1.6 m one`
+- `movement.test.ts › a jump goes over a 1.1 m wall 0.4 m thick to the other side`
 - `movement.test.ts › no second jump in the air`
 No double jump; sprint and slide cannot start in the air. (default; owner may change at PLAYTEST)
+
+**Amended 2026-12-29 (jump onto boxes and over walls).** Owner: "I want to allow soldiers be able to jump on boxes or walls so that they can stay on the boxes or jump over walls." The 1.0 m jump could not reach the 1.1 m cover and rails (there is no step-up in the air). The apex is now 1.26 m (DEFAULT): a player gets onto 1.1 m boxes, stands on them, and jumps over 1.1 m rails and low walls. Tall walls stay unclimbable: the map chain tests use a reach of 1.61 m (apex plus `MOVE.stepUp`, on the safe side). Bots get no new climbing logic: they cannot plan a route over or onto anything; a stuck bot still hops, now as high as the player. The jam and stuck rules are unchanged.
 
 ### BL-8 AABB collision
 P1 · Proposed · DESIGN.md §13

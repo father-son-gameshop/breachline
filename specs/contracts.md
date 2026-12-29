@@ -40,7 +40,7 @@ Status: every value here that is not an owner decision is an orchestrator defaul
 | Body zone | between head and limbs |
 | Zone multipliers | Amended 2026-12-17 (review round 3, BL-20): head x4, body x1, limb x0.75 for every gun; `ZONE_MULTIPLIER` is `{ head: 4, body: 1, limb: 0.75 }` and `headSniper` is removed (m1-shoot.md BL-20) |
 | Gravity | 20 m/s² |
-| Jump speed | 6.32 m/s (apex 1.0 m = v² / 2g) |
+| Jump speed | 7.1 m/s (apex 1.26 m = v² / 2g; DEFAULT, amended 2026-12-29, BL-7) |
 | Step-up | 0.35 m: a box edge up to 0.35 m high is walked over |
 
 Bots use the same box and the same zones as the player. All values are in `tuning.ts`.
@@ -152,7 +152,7 @@ R4's five events (`shot`, `hit`, `kill`, `spawn`, `streak`) are the minimum set.
 | `damage` | number | damage dealt (`hit`): since 2026-12-17 (Proposed, BL-119) the HP loss after armour |
 | `armourAbsorbed` | number | Proposed 2026-12-17 (BL-119): the damage the armour took from this hit (`hit`); 0 when armour did not apply (a limb hit, a hit with no helmet, armour 0, a blast, a drone hit); present on every `hit` that has a `targetId` |
 | `gained` | [n, n, n] | Proposed 2026-12-17 (BL-132): on `pickup`, the rounds added to the reserve of each slot's gun (500, `AMMO.crateRounds`, for every gun, less the remainder below the ceiling of 1,000 rounds, `AMMO.reserveCeiling`, amended 2026-12-18; 0 for a gun at the ceiling and for an empty slot, index 1 (the second main gun) when `primary2` is null) |
-| `radius` | number | Building 2026-12-19 (build 6d; was Proposed 2026-12-18) (BL-55, BL-84): on `explosion`, the blast's radius in metres: 7 for a Petrel missile, 50 for a grenade (Amended 2026-12-20 (grenade radius): it was 140; `FRAG.radius`); render, sound and shake scale with it (a radius of 20 m or more is a big blast, BL-55 rule 7) |
+| `radius` | number | Building 2026-12-19 (build 6d; was Proposed 2026-12-18) (BL-55, BL-84): on `explosion`, the blast's radius in metres: 7 for a Petrel missile, 12 for a grenade (Amended 2026-12-29, DEFAULT: it was 50; `FRAG.radius`); render, sound and shake scale with it (a radius of 10 m or more is a big blast, was 20 m, BL-55 rule 7) |
 | `suppressed` | boolean | true if the Suppressor was on (`shot`) |
 
 Fields per type (all others absent):

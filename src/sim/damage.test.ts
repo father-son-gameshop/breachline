@@ -925,29 +925,16 @@ describe('frag grenade blast radius (BL-55 rules 5, 10)', () => {
   }
   const damageOf = (events: SimEvent[], id: number): number | undefined => events.find((e) => e.type === 'hit' && e.targetId === id)?.damage
 
-  it('grenade damage is 10,000 at 0 m, 6,000 at 20 m, 5,000 at 25 m, 200 at 49 m, 100 (within 0.1) at 49.5 m, and nothing at 51 m and at exactly 50 m; an enemy at 49.4 m dies from 100 hp (damage 120) and one at 49.9 m lives with 80', () => {
-    const { foes, events } = blastAt([0, 20, 25, 49, 49.5, 51, 50, 49.4, 49.9])
-    expect(damageOf(events, 2)).toBe(10000)
-    expect(damageOf(events, 3)).toBeCloseTo(6000, 6)
-    expect(damageOf(events, 4)).toBeCloseTo(5000, 6)
-    expect(damageOf(events, 5)).toBeCloseTo(200, 6)
-    expect(damageOf(events, 6)).toBeCloseTo(100, 1)
-    expect(damageOf(events, 7)).toBeUndefined() // 51 m
-    expect(damageOf(events, 8)).toBeUndefined() // exactly 50 m
-    expect(foes[7]!.alive).toBe(false)
-    expect(damageOf(events, 9)).toBeCloseTo(120, 6)
-    expect(damageOf(events, 10)).toBeCloseTo(20, 6)
-    expect(foes[8]!.alive).toBe(true)
-    expect(foes[8]!.hp).toBeCloseTo(80, 6)
-  })
-
-  it('a target at radius - 1 m (49 m) with a clear line dies (damage 200), a target at radius + 1 m (51 m) takes 0 damage and gets no hit event, and a target at 25 m is killed too (damage 5,000), all read from `FRAG.radius`, not from the number 50', () => {
-    const { foes, events } = blastAt([FRAG.radius - 1, FRAG.radius + 1, 25])
-    expect(foes[0]!.alive).toBe(false)
-    expect(damageOf(events, 2)).toBeCloseTo(200, 6)
-    expect(foes[1]!.hp).toBe(100)
-    expect(events.some((e) => e.type === 'hit' && e.targetId === 3)).toBe(false)
-    expect(foes[2]!.alive).toBe(false)
-    expect(damageOf(events, 4)).toBeCloseTo(5000, 6)
+  it('grenade damage is 150 at 0 m falling to 0 at 12 m: a full-health enemy dies within 4 m and is only hurt beyond', () => {
+    const { foes, events } = blastAt([0, 3.9, 4.1, 8, 11, 12, 13])
+    expect(damageOf(events, 2)).toBe(150)
+    expect(damageOf(events, 3)).toBeCloseTo(101.25, 6)
+    expect(damageOf(events, 4)).toBeCloseTo(98.75, 6)
+    expect(damageOf(events, 5)).toBeCloseTo(50, 6)
+    expect(damageOf(events, 6)).toBeCloseTo(12.5, 6)
+    expect(damageOf(events, 7)).toBeUndefined() // exactly 12 m
+    expect(damageOf(events, 8)).toBeUndefined()
+    expect(foes.map((f) => f.alive)).toEqual([false, false, true, true, true, true, true])
+    expect(foes[2]!.hp).toBeCloseTo(1.25, 6)
   })
 })

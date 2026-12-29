@@ -12,7 +12,7 @@ import { segmentClear } from './raycast'
 import { actorName, floorOf } from './selectors'
 import { type Actor, type InputFrame, type SimEvent, allActors, bodyguardsOf, buttonMask, createActor, createState, emptyFrame, equip, fullReserve, random } from './state'
 import { step } from './step'
-import { BOT, DT, GUNS, HEALTH, SPREAD, fireInterval, guardReach, ticks } from './tuning'
+import { MOVE, BOT, DT, GUNS, HEALTH, SPREAD, fireInterval, guardReach, ticks } from './tuning'
 
 const rad = (deg: number) => (deg * Math.PI) / 180
 const fire = buttonMask('fire')
@@ -3458,10 +3458,12 @@ describe('smarter enemy bots (BL-177 to BL-182)', () => {
     }
     const kept = Object.fromEntries(Object.keys(OLD_GUNS).map((id) => [id, { ...GUNS[id]! }]))
     const keptGannetSpread = SPREAD.hipDeg.gannet!
+    const keptJumpSpeed = MOVE.jumpSpeed
     let played
     try {
      for (const [id, old] of Object.entries(OLD_GUNS)) Object.assign(GUNS[id]!, old)
      SPREAD.hipDeg.gannet = 2.8
+     Object.assign(MOVE, { jumpSpeed: 6.32 }) // the jump of that commit: a stuck bot hops (raised 2026-12-29, BL-7)
      played = withBot(LEVERS_OFF, () => {
       const state = createState(longshore, { mode: 'tdm', difficulty: 'regular', seed: 1, bodyguard: null })
       const brains = createBotBrains(1)
@@ -3481,6 +3483,7 @@ describe('smarter enemy bots (BL-177 to BL-182)', () => {
     } finally {
       for (const [id, row] of Object.entries(kept)) Object.assign(GUNS[id]!, row)
       SPREAD.hipDeg.gannet = keptGannetSpread
+      Object.assign(MOVE, { jumpSpeed: keptJumpSpeed })
     }
     expect(played).toEqual({ events: '1242:2f51b3be', actors: '2f9d7845' })
   })

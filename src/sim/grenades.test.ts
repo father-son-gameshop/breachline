@@ -11,6 +11,20 @@ import { PLAYER_ID, type Actor, type Animal, type InputFrame, type SimEvent, typ
 import { step } from './step'
 import { BODY, FRAG, GRENADES, GUNS, ticks } from './tuning'
 
+/**
+ * Runs a test of a blast MECHANIC (walls, glass, air bursts, flight) with the wide blast it was built on (10,000 damage, 50 m), so its geometry stays;
+ * the shipped numbers (150, 12 m, DEFAULT of 2026-12-29) are tested on their own.
+ */
+const wide = (body: () => void) => (): void => {
+  const kept = { ...FRAG }
+  try {
+    Object.assign(FRAG, { damageNear: 10000, radius: 50, selfRadius: 30 })
+    body()
+  } finally {
+    Object.assign(FRAG, kept)
+  }
+}
+
 const EYE = BODY.eyeStand
 const DY = EYE - BODY.standHeight / 2 // eye height above a standing target's box centre
 
@@ -93,7 +107,7 @@ describe('the count and who has grenades (BL-55 rules 1, 2)', () => {
 
   it('the count never rises above 20: a kill, a crate, a refill, a respawn and a level-up give none, and a press at 0 does nothing', () => {
     const s = sim(big())
-    const e = foe(s, 5)
+    const e = foe(s, 33) // where a flat throw bursts
     throwAfter(s, 1)
     s.tick(160) // the frag explodes and kills the enemy
     expect(e.alive).toBe(false)
@@ -464,7 +478,7 @@ describe('flight (BL-55 rule 4)', () => {
     const e = explosions(s)
     expect(e).toHaveLength(1)
     expect(e[0]!.weapon).toBe('frag')
-    expect(e[0]!.radius).toBe(50)
+    expect(e[0]!.radius).toBe(FRAG.radius)
     const p = e[0]!.pos!
     expect(p[0]).toBeLessThan(26)
     expect(Math.abs(p[0] - 7.6625)).toBeLessThan(0.05)
@@ -499,7 +513,7 @@ describe('flight (BL-55 rule 4)', () => {
     expect(explosions(f)[0]!.pos![1]).toBeCloseTo(0.1, 3)
   })
 
-  it('a thrown frag flies through an animal with no collision and its blast hurts the animal; the grenade timers run before the press, a press in tick P leaves grenadeFuse 150 at the end of P', () => {
+  it('a thrown frag flies through an animal with no collision and its blast hurts the animal; the grenade timers run before the press, a press in tick P leaves grenadeFuse 150 at the end of P', wide(() => {
     const s = sim(withAnimals([{ x: 200, z: 194 }]))
     const an = s.state.animals[0] as Animal
     an.standUntil = 1e9
@@ -511,7 +525,7 @@ describe('flight (BL-55 rule 4)', () => {
     s.tick(120)
     expect(explosions(s)).toHaveLength(1)
     expect(an.hp).toBe(0)
-  })
+  }))
 })
 
 describe('the blast (BL-55 rules 5, 6)', () => {
@@ -521,37 +535,37 @@ describe('the blast (BL-55 rules 5, 6)', () => {
   }
 
   it('a solid wall between the grenade and the target blocks the damage; a glass pane does not', () => {
-    const wall = sim(big([{ min: [190, 0, 185], max: [210, 8, 185.3] }]))
-    const a = foe(wall, 30)
+    const wall = sim(big([{ min: [190, 0, 198], max: [210, 8, 198.3] }]))
+    const a = foe(wall, 3)
     hand(wall)
     expect(a.hp).toBe(100)
-    const glass = sim(big([{ min: [190, 0, 185], max: [210, 8, 185.3], material: 'glass' }]))
-    const b = foe(glass, 30)
+    const glass = sim(big([{ min: [190, 0, 198], max: [210, 8, 198.3], material: 'glass' }]))
+    const b = foe(glass, 3)
     hand(glass)
     expect(b.alive).toBe(false)
   })
 
   it('grenade line of sight is tested to the target box centre', () => {
-    const slab = { min: [190, 1.0, 175] as Vec3, max: [210, 1.3, 175.3] as Vec3 } // at the eye-to-centre height of the ray (25 m of the 30 m)
+    const slab = { min: [190, 1.0, 197.5] as Vec3, max: [210, 1.3, 197.65] as Vec3 } // at the eye-to-centre height of the ray (2.4 m of the 2.9 m)
     const blocked = sim(big([slab]))
-    const a = foe(blocked, 30) // the head is above the slab, the centre is not
+    const a = foe(blocked, 3) // the head is above the slab, the centre is not
     hand(blocked)
     expect(a.hp).toBe(100)
-    const high = sim(big([{ min: [190, 3, 175], max: [210, 3.3, 175.3] }]))
-    const b = foe(high, 30)
+    const high = sim(big([{ min: [190, 3, 197.5], max: [210, 3.3, 197.65] }]))
+    const b = foe(high, 3)
     hand(high)
     expect(b.alive).toBe(false)
   })
 
   it('friendly fire is off: a teammate and the bodyguard in the radius take nothing; a protected enemy takes nothing; an unprotected one in the same blast does', () => {
     const s = sim(big())
-    const mate = foe(s, 10, 2, 'A')
+    const mate = foe(s, 2, 2, 'A')
     s.state.player.protectedUntil = 1e9 // the thrower stands in his own blast
-    const guard = foe(s, 12, 3, 'A')
+    const guard = foe(s, 2.5, 3, 'A')
     guard.guardOf = PLAYER_ID
-    const shielded = foe(s, 14, 4)
+    const shielded = foe(s, 3, 4)
     shielded.protectedUntil = 1e9
-    const open = foe(s, 16, 5)
+    const open = foe(s, 3.5, 5)
     hand(s)
     expect(mate.hp).toBe(100)
     expect(guard.hp).toBe(100)
@@ -559,7 +573,7 @@ describe('the blast (BL-55 rules 5, 6)', () => {
     expect(open.alive).toBe(false)
   })
 
-  it('a living animal inside the radius with a clear line is hurt and a down one is not', () => {
+  it('a living animal inside the radius with a clear line is hurt and a down one is not', wide(() => {
     const s = sim(withAnimals([{ x: 200, z: 170 }, { x: 210, z: 170 }]))
     const [a, b] = s.state.animals as [Animal, Animal]
     a.standUntil = 1e9
@@ -570,9 +584,9 @@ describe('the blast (BL-55 rules 5, 6)', () => {
     expect(a.hp).toBe(0)
     expect(s.events.some((e) => e.type === 'animal_hit' || e.type === 'animal_down')).toBe(true)
     expect(b.hp).toBe(0)
-  })
+  }))
 
-  it('a blast that kills 20 enemies gives the thrower 20 kills and the team score 20; the hit events read hit.damage 10,000 at 0 m though hp is clamped to 0', () => {
+  it('a blast that kills 20 enemies gives the thrower 20 kills and the team score 20; the hit events read the uncapped hit.damage though hp is clamped to 0', () => {
     const s = sim(big())
     s.state.player.protectedUntil = 1e9 // the thrower stands in his own blast
     for (let i = 0; i < 20; i++) foe(s, 2, 2 + i)
@@ -581,18 +595,18 @@ describe('the blast (BL-55 rules 5, 6)', () => {
     expect(s.state.score.A).toBe(20)
     const hits = s.events.filter((e) => e.type === 'hit')
     expect(hits).toHaveLength(20)
-    expect(hits.every((h) => h.damage! > 9000 && h.weapon === 'frag' && h.zone === undefined)).toBe(true) // uncapped: far above the 100 hp
+    expect(hits.every((h) => h.damage! > 100 && h.weapon === 'frag' && h.zone === undefined)).toBe(true) // uncapped: above the 100 hp
     expect(s.state.bots.every((b) => b.hp === 0)).toBe(true)
   })
 
-  it('a grenade explosion emits one explosion event with weapon frag and radius 50 (FRAG.radius), one hit (weapon frag, no zone) per damaged actor and one kill per death (up to 20 and 20 for a team of 20, the thrower being shielded); a Petrel explosion event has radius 7', () => {
+  it('a grenade explosion emits one explosion event with weapon frag and radius 12 (FRAG.radius), one hit (weapon frag, no zone) per damaged actor and one kill per death (up to 20 and 20 for a team of 20, the thrower being shielded); a Petrel explosion event has radius 7', () => {
     const s = sim(big())
     s.state.player.protectedUntil = 1e9 // the thrower stands in his own blast
     for (let i = 0; i < 20; i++) foe(s, 3, 2 + i)
     hand(s)
     const ex = explosions(s)
     expect(ex).toHaveLength(1)
-    expect(ex[0]).toMatchObject({ weapon: 'frag', radius: 50, actorId: PLAYER_ID })
+    expect(ex[0]).toMatchObject({ weapon: 'frag', radius: 12, actorId: PLAYER_ID })
     expect(s.events.filter((e) => e.type === 'hit')).toHaveLength(20)
     expect(s.events.filter((e) => e.type === 'kill')).toHaveLength(20)
     expect(s.events.filter((e) => e.type === 'kill').every((k) => k.weapon === 'frag' && k.zone === undefined && k.actorId === PLAYER_ID)).toBe(true)
@@ -602,7 +616,7 @@ describe('the blast (BL-55 rules 5, 6)', () => {
     expect(explosions(p)[0]).toMatchObject({ weapon: 'petrel', radius: 7 })
   })
 
-  it('the thrower dies when the burst is under 30 m from him and takes nothing at 30 m or more, and his bodyguard link-dies with him', () => {
+  it('the thrower takes the same damage as anyone: dead within 4 m of the burst with his bodyguard, only hurt further out, untouched at 12 m', () => {
     const at = (d: number) => {
       const s = sim(big())
       const g = foe(s, 3, 2, 'A')
@@ -612,9 +626,10 @@ describe('the blast (BL-55 rules 5, 6)', () => {
       linkDeath(s.state, s.events) // `step` runs this after the actors
       return { p, g }
     }
-    const near = at(FRAG.selfRadius - 0.1)
+    const near = at(3.9)
     expect(near.p.alive).toBe(false)
     expect(near.g.alive).toBe(false)
+    expect(at(4.1).p.hp).toBeCloseTo(100 - 150 * (1 - 4.1 / 12), 6)
     const far = at(FRAG.selfRadius)
     expect(far.p.hp).toBe(100)
     expect(far.p.damageLog).toEqual([])
@@ -638,7 +653,7 @@ describe('the blast (BL-55 rules 5, 6)', () => {
     expect(e.alive).toBe(false)
   })
 
-  it('a Petrel blast still hurts its own thrower at selfScale 0.5, and the frag only under 30 m', () => {
+  it('a Petrel blast still hurts its own thrower at selfScale 0.5, and the frag only under 12 m', () => {
     const s = sim(big())
     const ev: SimEvent[] = []
     blast(s.state, s.state.player, [200, 1.65, 199], { weapon: 'petrel', damage: GUNS.petrel!.damageNear, radius: GUNS.petrel!.rangeFar, selfScale: 0.5 }, [s.state.player], s.map, ev)
@@ -710,7 +725,6 @@ describe('grenade range (BL-55 rules 4, 5, 10; Amended 2026-12-19 (grenade range
     return a
   }
   const hitOf = (s: Sim, id: number) => s.events.find((e) => e.type === 'hit' && e.targetId === id)
-  const spec = { weapon: 'frag', damage: FRAG.damageNear, radius: FRAG.radius, selfRadius: FRAG.selfRadius }
 
   it('at 60 m/s a flat throw (pitch 0) from the standing eye on open flat ground bursts at least 30 m from the thrower\'s feet and rests 0.1 m above the floor (32.8 m measured; first bounce 24.4 m)', () => {
     const s = sim(big())
@@ -731,49 +745,29 @@ describe('grenade range (BL-55 rules 4, 5, 10; Amended 2026-12-19 (grenade range
     for (let i = 1; i < path.length; i++) expect(Math.hypot(path[i]![0] - path[i - 1]![0], path[i]![2] - path[i - 1]![2])).toBeGreaterThan(0.5) // the horizontal speed is never lost to a bounce
   })
 
-  it('enemies in line of sight within 49.5 m of the burst die from a ground burst and from an air burst: from a flat throw at 60 m/s (burst 32.8 m out, 0.1 m up) four enemies standing in line at 8, 20, 30 and 49 m from the burst all die, and one at 51 m takes nothing; the same five around an air burst about 25 m up die and live the same way by their 3D distance (the 8 and 20 m cannot stand on the ground under a burst 25 m up, so the air line is 25, 30, 40 and 49 m)', () => {
+  it('from a flat throw a soldier within 4 m of the burst dies, one at 8 m is only hurt and one at 13 m takes nothing', () => {
     const flat = burst(0)
     expect(horizontal(flat)).toBeCloseTo(32.8, 0)
     expect(flat[1]).toBeCloseTo(0.1, 3)
     const s = sim(big())
-    const line = [8, 20, 30, 49].map((h, i) => manAt(s, flat[0], flat[2] - h, 2 + i))
-    const edge = manAt(s, flat[0], flat[2] - 51, 6)
+    const near = manAt(s, flat[0], flat[2] - 3, 2)
+    const hurt = manAt(s, flat[0], flat[2] - 8, 3)
+    const out = manAt(s, flat[0], flat[2] - 13, 4)
     lob(s, 0)
-    expect(line.map((a) => a.alive)).toEqual([false, false, false, false])
-    expect(hitOf(s, 6)).toBeUndefined()
-    expect(edge.hp).toBe(100)
-    // an air centre 25 m up, by blast() at that point
-    const t = sim(big())
-    const centre: Vec3 = [200, 25, 120]
-    const dy = centre[1] - BODY.standHeight / 2
-    const at = (d: number, id: number): Actor => manAt(t, 200, centre[2] + Math.sqrt(d * d - dy * dy), id)
-    const air = [25, 30, 40, 49].map((d, i) => at(d, 2 + i))
-    const out = at(51, 6)
-    const ev: SimEvent[] = []
-    blast(t.state, t.state.player, centre, spec, t.state.bots, t.map, ev)
-    expect(air.map((a) => a.alive)).toEqual([false, false, false, false])
+    expect(near.alive).toBe(false)
+    expect(hurt.alive).toBe(true)
+    expect(hurt.hp).toBeCloseTo(100 - 150 * (1 - Math.hypot(8, 0.8) / 12), 0)
     expect(out.hp).toBe(100)
-    expect(ev.some((e) => e.type === 'hit' && e.targetId === 6)).toBe(false)
+    expect(hitOf(s, 4)).toBeUndefined()
   })
 
-  it('a 45 degree throw at 60 m/s bursts 45.3 m up and reaches the ground only under it: a target 15 m horizontally from the point below the burst dies (46.9 m away, damage 631) and a target 25 m from it takes nothing (51.0 m away); the kill circle on the ground is 21.9 m (= sqrt(49.5^2 - 44.4^2), box centre 0.9 m up)', () => {
+  it('a 45 degree throw bursts 45.3 m up, out of reach of everyone on the ground', () => {
     const b = burst(DEG45)
     expect(b[1]).toBeCloseTo(45.3, 0)
-    const reach = Math.sqrt((FRAG.radius * (1 - 100 / FRAG.damageNear)) ** 2 - (b[1] - BODY.standHeight / 2) ** 2)
-    expect(reach).toBeCloseTo(21.9, 0)
     const s = sim(big())
-    const near = manAt(s, b[0] + 15, b[2], 2)
-    const far = manAt(s, b[0] + 25, b[2], 3)
-    const inside = manAt(s, b[0] - (reach - 0.3), b[2], 4)
-    const outside = manAt(s, b[0] - (reach + 0.3), b[2], 5)
+    const under = manAt(s, b[0], b[2], 2)
     lob(s, DEG45)
-    expect(near.alive).toBe(false)
-    expect(hitOf(s, 2)!.damage).toBeCloseTo(630.9, 0)
-    expect(far.hp).toBe(100)
-    expect(hitOf(s, 3)).toBeUndefined()
-    expect(inside.alive).toBe(false)
-    expect(outside.hp).toBeGreaterThan(0)
-    expect(outside.alive).toBe(true)
+    expect(under.hp).toBe(100)
   })
 
   it('at 60 m/s a throw at 20 degrees bursts 128.0 m out and 1.8 m up', () => {
@@ -782,7 +776,7 @@ describe('grenade range (BL-55 rules 4, 5, 10; Amended 2026-12-19 (grenade range
     expect(b[1]).toBeCloseTo(1.8, 1)
   })
 
-  it('on a map with walls the air burst from about 25 m up (within the 50 m radius) still kills a target within 49.5 m whose line from the burst is clear over a low wall and spares one hidden behind a tall building (production flight)', () => {
+  it('on a map with walls the air burst from about 25 m up (within the 50 m radius) still kills a target within 49.5 m whose line from the burst is clear over a low wall and spares one hidden behind a tall building (production flight)', wide(() => {
     const HELD = 112 // a 45 degree throw released late: the fuse ends while the grenade is still low
     const [bx, by, bz] = burst(DEG45, HELD)
     expect(by).toBeGreaterThan(20)
@@ -797,9 +791,9 @@ describe('grenade range (BL-55 rules 4, 5, 10; Amended 2026-12-19 (grenade range
     expect(ex.pos![1]).toBeCloseTo(by, 6)
     expect(overLow.alive).toBe(false)
     expect(behindTall.hp).toBe(100)
-  })
+  }))
 
-  it('a solid wall blocks the blast of an air burst about 25 m up (a target in the shadow of a building wall takes nothing, a control in the open dies) and glass does not', () => {
+  it('a solid wall blocks the blast of an air burst about 25 m up (a target in the shadow of a building wall takes nothing, a control in the open dies) and glass does not', wide(() => {
     const HELD = 112
     const [bx, by, bz] = burst(DEG45, HELD)
     const run = (material?: string) => {
@@ -816,9 +810,9 @@ describe('grenade range (BL-55 rules 4, 5, 10; Amended 2026-12-19 (grenade range
     const glass = run('glass')
     expect(glass.shadow.alive).toBe(false)
     expect(glass.open.alive).toBe(false)
-  })
+  }))
 
-  it('at 60 m/s the thrower, his teammates and his five bodyguards take nothing from a flat throw and from a 45 degree throw, no hit event is made for them, and the enemies in the same blast die (from the 45 degree throw those within 21.9 m horizontally of the point below the burst; the thrower\'s health stays 100 in both)', () => {
+  it('at 60 m/s the thrower, his teammates and his five bodyguards take nothing from a flat throw and from a 45 degree throw, no hit event is made for them, and the enemies in the same blast die (from the 45 degree throw those within 21.9 m horizontally of the point below the burst; the thrower\'s health stays 100 in both)', wide(() => {
     for (const pitch of [0, DEG45]) {
       const [bx, , bz] = burst(pitch)
       const s = sim(big())
@@ -836,7 +830,7 @@ describe('grenade range (BL-55 rules 4, 5, 10; Amended 2026-12-19 (grenade range
       expect(s.events.some((e) => e.type === 'hit' && ids.includes(e.targetId!))).toBe(false)
       expect(foes.every((a) => !a.alive)).toBe(true)
     }
-  })
+  }))
 
   it('at 60 m/s no thin wall can be crossed between two ticks: a wall 0.02 m, 0.05 m and 0.3 m thick, at 100 positions 0.07 m apart across one 1 m step, thrown flat and 12 degrees up and at two yaws, never lets the grenade or its blast centre past the wall\'s near face, and a 0.05 m ceiling slab is never passed by a throw straight up (0 crossings in 1,200 throws at 60 m/s and 67 slab heights)', () => {
     let throws = 0
@@ -903,7 +897,7 @@ describe('grenade range (BL-55 rules 4, 5, 10; Amended 2026-12-19 (grenade range
     expect(throws).toBe(200)
   }, 60000)
 
-  it('a straight-up and a straight-down throw at 60 m/s: a teammate takes nothing; the thrower and his bodyguard survive the straight-up throw and die from the straight-down one, while an enemy 40 m away dies after the straight-down throw and takes nothing after the straight-up throw (that burst is above the 50 m radius)', () => {
+  it('a straight-up and a straight-down throw at 60 m/s: a teammate takes nothing; the thrower and his bodyguard survive the straight-up throw and die from the straight-down one, while an enemy 40 m away dies after the straight-down throw and takes nothing after the straight-up throw (that burst is above the 50 m radius)', wide(() => {
     for (const pitch of [Math.PI / 2, -Math.PI / 2]) {
       const s = sim(big())
       const mate = man(s, 2, 2, 'A')
@@ -920,7 +914,7 @@ describe('grenade range (BL-55 rules 4, 5, 10; Amended 2026-12-19 (grenade range
         expect(hitOf(s, 4)).toBeUndefined()
       } else expect(foe1.alive).toBe(false)
     }
-  })
+  }))
 
   it('one tick of a frag in flight at 60 m/s moves it 1.1 m at most (1.002 m measured), and a frag whose segment ends past a 0.3 m wall is stopped by the wall', () => {
     const free = sim(big())

@@ -7,8 +7,8 @@ import { BODY, MOVE, WORLD } from '../sim/tuning'
 
 const HALF = 0.3
 const EPS = 1e-6
-/** The highest top a player can stand on above his own floor: the jump apex jumpSpeed^2 / 2g (1.0 m) plus the step-up (0.35 m). */
-export const REACH = 1.35
+/** The highest top a player can stand on above his own floor, rounded up to be safe: the jump apex jumpSpeed^2 / 2g (1.26 m) plus the step-up (0.35 m). */
+export const REACH = MOVE.stepUp + MOVE.jumpSpeed ** 2 / (2 * MOVE.gravity)
 
 export interface Spot {
   p: Vec3
