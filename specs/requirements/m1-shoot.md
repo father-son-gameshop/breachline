@@ -71,6 +71,7 @@ Acceptance:
 
 ### BL-21 Health and regeneration
 P1 · Proposed · DESIGN.md §7
+Amended 2026-12-26 (Ridgeline tuning, owner words 2026-12-19; Proposed): on a map with `playerHealth` (Ridgeline 1,000) the player alone has that maximum and regenerates it in the same times (BL-203).
 A player MUST have 100 HP; an actor dies when HP ≤ 0. Health MUST start to come back 4 s after the last hit and be full again within 2 s.
 Acceptance:
 - `damage.test.ts › no regen at 3.9 s after a hit`
@@ -92,6 +93,7 @@ Owner answer 17: the builder proposes the recoil and wobble numbers, the owner j
 
 ### BL-23 Spread
 P1 · Proposed · DESIGN.md §6, §7
+Amended 2026-12-26 (Ridgeline tuning, owner words 2026-12-19; Proposed): on a map with `spreadScale` and `adsFactor` (Ridgeline 2.5 and 0.15) every actor's spread is wider and ADS is not under 10 percent of hip (BL-206).
 Hip fire MUST use a spread cone. ADS MUST shrink it to almost nothing. Shots fired in the air MUST spread 3× wider.
 Acceptance:
 - `weapons.test.ts › ADS spread < 10% of hip spread`

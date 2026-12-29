@@ -9,9 +9,11 @@ export const KEY_BUTTONS: Record<string, ButtonName> = {
   ShiftLeft: 'sprintToggle',
   ShiftRight: 'sprintToggle',
   KeyC: 'crouch',
+  KeyE: 'interact',
   Space: 'jump',
   KeyR: 'reload',
   KeyG: 'grenade',
+  KeyH: 'smoke',
   Digit1: 'weapon1',
   Digit2: 'weapon2',
   Digit3: 'weapon3',
@@ -121,11 +123,16 @@ export function attachInput(input: InputState, target: Window, isLocked: () => b
   }
 }
 
-/** Tab is UI-only (C5) and has no InputFrame bit: a keydown shows the scoreboard, a keyup hides it. No pointer lock needed (the robot has none). */
-export function attachScoreboardKey(target: Window, setOpen: (open: boolean) => void): () => void {
+/**
+ * Tab is UI-only (C5) and has no InputFrame bit: a keydown shows the scoreboard, a keyup hides it. No pointer lock needed (the robot has none).
+ * A keydown only counts while `canOpen()` (main.ts: a live or paused match, BL-193 rule 6): elsewhere Tab keeps its job of moving the focus between the buttons.
+ * A keyup always closes it.
+ */
+export function attachScoreboardKey(target: Window, setOpen: (open: boolean) => void, canOpen: () => boolean = () => true): () => void {
   const onKey = (open: boolean) => (e: KeyboardEvent) => {
     if (e.code !== 'Tab') return
-    e.preventDefault()
+    if (open && !canOpen()) return
+    if (open) e.preventDefault()
     setOpen(open)
   }
   const down = onKey(true)
@@ -163,4 +170,11 @@ export function lockPointer(el: { requestPointerLock(): Promise<void> | void }):
   } catch (e) {
     warn(e)
   }
+}
+
+/** A key press that opens or closes a menu (BL-215: B and Escape). UI-only like Tab: no InputFrame bit, no pointer lock needed; a held key counts once. */
+export function attachMenuKeys(target: Document, press: (code: string) => void): void {
+  target.addEventListener('keydown', (e) => {
+    if (!e.repeat) press(e.code)
+  })
 }

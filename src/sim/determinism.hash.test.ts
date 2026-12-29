@@ -78,7 +78,7 @@ function playPlayer(map: MapData): { events: string; actors: string; shots: stri
 }
 
 // Re-recorded 2026-12-22 (owner: "All maps", smarter enemy bots, BL-177): the old six values were recorded at 11bd040 and held at 78f5781; these were recorded on the src of 81cf69a
-// Re-recorded 2026-12-24 (owner: "Yes, build this table", gun balance, BL-176): the six values held at 17acb11 (the enemy-bots re-record); these were recorded on the src of d31a961
+// Re-recorded 2026-12-24 (owner: "Yes, build this table", gun balance, BL-176): the six values held at 17acb11 (the enemy-bots re-record); these were recorded on the src of df653e8
 const RECORDED_PLAYER = {
   longshore: { events: '555:eba8669b', actors: 'd0bdb832', shots: '{"kestrel":23,"p10":3,"petrel":1}' },
   saltworks: { events: '456:bc60a2eb', actors: 'cb8e0f39', shots: '{"kestrel":23,"p10":3}' },

@@ -1,7 +1,7 @@
 // World state as plain data (BL-R5, BL-R6): numeric ids, JSON-serialisable, no classes or functions.
 import type { MapData, Vec3 } from '../map/map'
 import { boxGridOf, waypointGridOf } from './grid'
-import { ARMOUR, ATTACHMENTS, BRINDLE, GRENADES, GUNS, HEALTH, MATCH, RAKER, ROVER, ticks } from './tuning'
+import { ARMOUR, ATTACHMENTS, BRINDLE, GRENADES, GUNS, HEALTH, MATCH, RAKER, ROUNDS, ROVER, SMOKE, ticks } from './tuning'
 
 export type Team = 'A' | 'B'
 export type Stance = 'stand' | 'crouch' | 'slide' | 'air'
@@ -24,6 +24,8 @@ export const BUTTONS = {
   reward4: 10,
   reward5: 11,
   weapon3: 12,
+  smoke: 13,
+  interact: 14, // BL-207: take a dropped gun
 } as const
 export type ButtonName = keyof typeof BUTTONS
 export const BUTTON_NAMES = Object.keys(BUTTONS) as ButtonName[]
@@ -37,11 +39,12 @@ export interface InputFrame {
   moveZ: number
   yaw: number
   pitch: number
+  buy?: string // the player's buy order of this tick on a `rounds` map (BL-215)
 }
 
 /** Events the sim emits (C6). Only the fields of the event's row are present. */
 export interface SimEvent {
-  type: 'shot' | 'hit' | 'kill' | 'spawn' | 'streak' | 'explosion' | 'shell' | 'reload' | 'match_end' | 'capture' | 'pickup' | 'refill' | 'animal_hit' | 'animal_down' | 'animal_up' | 'scratch'
+  type: 'shot' | 'hit' | 'kill' | 'spawn' | 'streak' | 'explosion' | 'shell' | 'reload' | 'match_end' | 'capture' | 'pickup' | 'refill' | 'animal_hit' | 'animal_down' | 'animal_up' | 'scratch' | 'gun_pickup'
   tick: number
   actorId?: number
   ownerId?: number
@@ -114,6 +117,8 @@ export interface Actor {
   grenades: number
   grenadeFuse: number // ticks left on the armed grenade in hand, 0 when none (BL-55 rule 3)
   grenadeHeld: boolean // the grenade bit was set the last tick the sim read it; kept over a respawn (BL-55 rule 3)
+  smokes: number // smoke grenades left (BL-201), the player only
+  smokeHeld: boolean // as `grenadeHeld`, for H
   kills: number
   deaths: number
   assists: number
@@ -129,7 +134,8 @@ export interface Actor {
   switchLock: number // ticks of weapon switch left (M1)
   reloading: boolean
   reloadTicks: number // ticks left of the reload
-  loadout: { primary: string; primary2: string | null; secondary: string } | null // slots 0, 1, 2 (BL-90)
+  loadout: { primary: string; primary2: string | null; secondary: string | null } | null // slots 0, 1, 2 (BL-90); an empty slot 3 is null (BL-192)
+  ownLoadout: Actor['loadout'] // the guns before the first take of this life, null without a take (BL-207)
   slot: 0 | 1 | 2 // the slot in hand
   mags: [number, number, number] // magazine of each stowed gun by slot; `mag` is the one in hand, so mags[slot] is not used
   reserve: [number, number, number] // rounds in reserve of each slot's gun; unlike `mags`, the entry of the slot in hand is used (BL-122)
@@ -158,7 +164,8 @@ export interface SimState {
   timeLeft: number // ticks
   player: Actor
   bots: Actor[]
-  projectiles: { id: number; kind: 'frag' | 'shell' | 'missile'; ownerId: number; pos: Vec3; vel: Vec3; fuseTicks: number }[]
+  projectiles: { id: number; kind: 'frag' | 'smoke' | 'shell' | 'missile'; ownerId: number; pos: Vec3; vel: Vec3; fuseTicks: number }[]
+  clouds: { id: number; pos: Vec3; ticksLeft: number }[] // open smoke clouds (BL-201)
   drones: { id: number; ownerId: number; pos: Vec3; endTick: number }[]
   echoUntilTick: { A: number; B: number }
   points: { id: 'A' | 'B' | 'C'; owner: Team | null; capturingTeam: Team | null; progress: number; contested: boolean }[]
@@ -166,11 +173,16 @@ export interface SimState {
   nextId: number
   pickups: { id: number; pos: Vec3; dropTick: number }[] // ammo crates in drop order (BL-132)
   nextPickupId: number // its own counter, so a drop moves no projectile or drone id
+  guns: { id: number; weapon: string; mag: number; reserve: number; pos: Vec3; dropTick: number }[] // dropped guns in drop order (BL-207)
+  nextGunId: number // its own counter, as `nextPickupId`
   bodyguard: { primary: string; secondary: string } | null // the picks for actor 2, whom `spawnBots` tags; null: no bodyguard (BL-91); always `bodyguards[0] ?? null`
   bodyguards: { primary: string; secondary: string }[] | null // the picks of the slot bots in slot order (actors 2 to 1 + n); null: no bodyguards (BL-145)
+  respawnLoadout: { primary: string; primary2: string | null; secondary: string | null } | null // the player's loadout at every respawn; null: his own (BL-192, C7)
   animals: Animal[] // the map's `animals` then its `roamers`, in that order; [] on a map without (BL-140, BL-147)
   nextAnimalId: number // its own counter: 1 at `createState`, 1 + the animals after it (BL-140)
   animalRng: number // the animals' own random stream, `(seed ^ BRINDLE.rngSalt) >>> 0`; 0 on a map without animals
+  /** Only on a `rounds` map (BL-214 to BL-216); `timeLeft` is then the time of the round. `freeze` and `over` are ticks left, 0 = not running. */
+  round?: { n: number; freeze: number; over: number; wins: { A: number; B: number }; money: number; losses: number }
 }
 
 export const PLAYER_ID = 1
@@ -178,7 +190,7 @@ export const PLAYER_ID = 1
 /** BL-94: players per team on a map: the smaller of `MATCH.maxTeamSize` and the spawns of either team (Saltworks 6, Longshore 8). */
 export const teamSize = (map: MapData): number =>
   Math.min(MATCH.maxTeamSize, map.spawns.filter((s) => s.team === 'A').length, map.spawns.filter((s) => s.team === 'B').length)
-/** BL-142: the bodyguards of a match on this map, 1 or 5; absent in the map data means 1. */
+/** BL-142: the bodyguards of a match on this map, 0, 1 or 5; absent in the map data means 1. */
 export const bodyguardsOf = (map: MapData): number => map.bodyguards ?? 1
 /** BL-142, BL-146: the bodyguards that are ADDED to team A, 5 on Ridgeline; a one-guard map adds none (its one bodyguard is one of the `teamSize - 1` bots). */
 export const addedGuards = (map: MapData): number => (bodyguardsOf(map) > 1 ? bodyguardsOf(map) : 0)
@@ -216,6 +228,8 @@ export function createActor(id: number, team: Team, pos: Vec3, yaw: number): Act
     grenades: 0,
     grenadeFuse: 0,
     grenadeHeld: false,
+    smokes: 0,
+    smokeHeld: false,
     kills: 0,
     deaths: 0,
     assists: 0,
@@ -231,6 +245,7 @@ export function createActor(id: number, team: Team, pos: Vec3, yaw: number): Act
     reloading: false,
     reloadTicks: 0,
     loadout: null,
+    ownLoadout: null,
     slot: 0,
     mags: [0, 0, 0],
     reserve: [0, 0, 0],
@@ -248,10 +263,16 @@ export function createActor(id: number, team: Team, pos: Vec3, yaw: number): Act
   }
 }
 
-/** Magazine size of `gun` for this actor: Extended mag (+50%, rounded down, C11) applies to the primary only. */
-export const magFor = (a: Actor, gun: string): number => {
+/** The actor's attachment as it applies to a slot: none on a taken gun whose id is not that slot's own (BL-207 rule 6). */
+export const attachmentAt = (a: Actor, slot: number): string | null => {
+  const own = a.ownLoadout
+  return !own || slotGun(a, slot) === [own.primary, own.primary2, own.secondary][slot] ? a.attachment : null
+}
+
+/** Magazine size of `gun` in `slot` for this actor: Extended mag (+50%, rounded down, C11) applies to the primary only. */
+export const magFor = (a: Actor, gun: string, slot: number = a.slot): number => {
   const mag = GUNS[gun]!.mag
-  return a.attachment === 'extmag' && a.loadout?.primary === gun ? Math.floor(mag * ATTACHMENTS.extmagMag) : mag
+  return attachmentAt(a, slot) === 'extmag' && (a.ownLoadout ?? a.loadout)?.primary === gun ? Math.floor(mag * ATTACHMENTS.extmagMag) : mag
 }
 
 /** The gun of a slot, or null when the slot is empty. */
@@ -263,12 +284,12 @@ export const fullReserve = (a: Actor): [number, number, number] =>
   [0, 1, 2].map((s) => (slotGun(a, s) ? GUNS[slotGun(a, s)!]!.reserve : 0)) as [number, number, number]
 
 /** Gives an actor its guns (BL-90), slot 1 in hand, every magazine and every reserve full. `primary2` is null for a bot. */
-export function equip(a: Actor, primary: string, secondary: string, primary2: string | null = null): void {
+export function equip(a: Actor, primary: string, secondary: string | null, primary2: string | null = null): void {
   a.loadout = { primary, primary2, secondary }
   a.slot = 0
   a.weapon = primary
   a.mag = magFor(a, primary)
-  a.mags = [0, primary2 ? magFor(a, primary2) : 0, magFor(a, secondary)]
+  a.mags = [0, primary2 ? magFor(a, primary2) : 0, secondary ? magFor(a, secondary) : 0]
   a.reserve = fullReserve(a)
 }
 
@@ -277,7 +298,9 @@ export interface StartOptions {
   difficulty: Difficulty
   seed: number
   /** The player's guns (BL-57, BL-90); Kestrel, Hornet and P-10 when absent, so a match is a function of (map, options, frames). */
-  loadout?: { primary: string; secondary: string; primary2?: string | null }
+  loadout?: { primary: string; secondary: string | null; primary2?: string | null }
+  /** The loadout the player (id 1) gets at every respawn (BL-192); null or absent: his own loadout, as always. */
+  respawnLoadout?: { primary: string; primary2: string | null; secondary: string | null } | null
   /** The guns of the player's bodyguard (BL-91); null or absent: no bodyguard, so every existing call is unaffected. */
   bodyguard?: { primary: string; secondary: string } | null
   /** The picks of every bodyguard in slot order (BL-145); wins over `bodyguard`, which applies to all slots; null: none; a short array is filled with Kestrel and P-10. */
@@ -296,8 +319,10 @@ export function createState(map: MapData, opts: StartOptions, phase: Phase = 'li
   const player = createActor(PLAYER_ID, 'A', spawn.pos, spawn.yaw)
   const primary = opts.loadout?.primary ?? 'kestrel'
   const primary2 = opts.loadout?.primary2 !== undefined ? opts.loadout.primary2 : primary === 'hornet' ? 'kestrel' : 'hornet'
-  player.grenades = GRENADES.start // BL-55 rule 2: the player only, once a game
-  equip(player, primary, opts.loadout?.secondary ?? 'p10', primary2)
+  player.grenades = GRENADES.start // BL-55 rule 2: the player only, once a game (a round on a `rounds` map)
+  player.smokes = SMOKE.start // BL-201 rule 1
+  if (map.rounds) equip(player, 'p10', null) // BL-214 rule 5: a round match starts with the pistol only, whatever the picks
+  else equip(player, primary, opts.loadout?.secondary !== undefined ? opts.loadout.secondary : 'p10', primary2) // null stays an empty slot 3 (BL-192)
   return {
     tick: 0,
     phase,
@@ -307,10 +332,11 @@ export function createState(map: MapData, opts: StartOptions, phase: Phase = 'li
     mapId: map.id,
     rng: opts.seed >>> 0,
     score: { A: 0, B: 0 },
-    timeLeft: ticks(MATCH.duration),
+    timeLeft: ticks(map.rounds ? ROUNDS.time : MATCH.duration),
     player,
     bots: [],
     projectiles: [],
+    clouds: [],
     drones: [],
     echoUntilTick: { A: 0, B: 0 },
     points: [],
@@ -318,8 +344,12 @@ export function createState(map: MapData, opts: StartOptions, phase: Phase = 'li
     nextId: PLAYER_ID + 1,
     pickups: [],
     nextPickupId: 1,
+    guns: [],
+    nextGunId: 1,
     bodyguard: bodyguards?.[0] ?? null,
     bodyguards,
+    respawnLoadout: opts.respawnLoadout && !map.rounds ? { ...opts.respawnLoadout } : null,
+    ...(map.rounds ? { round: { n: 1, freeze: ticks(ROUNDS.freeze), over: 0, wins: { A: 0, B: 0 }, money: ROUNDS.start, losses: 0 } } : {}),
     ...createAnimals(map, opts.seed),
   }
 }
@@ -353,7 +383,7 @@ function createAnimals(map: MapData, seed: number): Pick<SimState, 'animals' | '
 /** BL-145 rule 4: the picks of the slots of this map; a pick the bot brain cannot use falls back (BL-91), a short array is filled with Kestrel and P-10, extra entries are ignored. */
 function guardPicks(map: MapData, opts: StartOptions): { primary: string; secondary: string }[] | null {
   const given = opts.bodyguards !== undefined ? opts.bodyguards : opts.bodyguard ? Array<{ primary: string; secondary: string }>(bodyguardsOf(map)).fill(opts.bodyguard) : null
-  if (!given) return null
+  if (!given || !bodyguardsOf(map)) return null // BL-210: a map with `bodyguards` 0 has none, whatever the picks
   return Array.from({ length: bodyguardsOf(map) }, (_, i) => {
     const pick = given[i]
     return { primary: pick && hitscan(pick.primary) ? pick.primary : 'kestrel', secondary: pick && hitscan(pick.secondary) ? pick.secondary : 'p10' }

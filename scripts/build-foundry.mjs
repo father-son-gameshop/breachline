@@ -30,6 +30,7 @@ const THR = 2.4 // a fill point with a reachable node closer than this gets none
 const LINK = 5.7 // longest edge (m) outside stairs
 const LX0 = 2 // the lattice origin, so that the node set is symmetric under the half turn
 const LZ0 = 2
+const CRATE_GAP = 2.4 // free plan-view lane (m) kept around every low crate (BL-185 rule 14); 1.0 left lanes two soldiers could not pass
 const ROOF = [6.8, 7.2] // the roof slab over the whole map: a lobbed grenade cannot fly over a wall into another room
 /** Extra tall blocks [x0, z0, x1, z1, class] found by the sightline check (repair.mjs); painted with their half turn after the furniture. */
 export const PATCHES = [[8,39,10.5,41.5,3],[124,59,126.5,61.5,3],[124,30,126.5,32.5,3],[13.5,68,16,70.5,3],[13.5,76,16,78.5,3],[124,17,126.5,19.5,3],[61.5,48.5,64,51,3],[76,48.5,78.5,51,3]]
@@ -304,7 +305,7 @@ function attempt(sub, seed, tryNo) {
     for (let t = 0; t < 400; t++) {
       const x = Math.round((x0 + rngC() * (x1 - x0 - 1.5)) * 2) / 2
       const z = Math.round((z0 + rngC() * (z1 - z0 - 1.5)) * 2) / 2
-      if (blocked(x, z, x + 1.5, z + 1.5, 1.0)) continue
+      if (blocked(x, z, x + 1.5, z + 1.5, CRATE_GAP)) continue
       R(x, z, x + 1.5, z + 1.5, 6)
       objects.push({ min: [x, z], max: [x + 1.5, z + 1.5] })
       return

@@ -28,6 +28,11 @@ export function createEffects(): Effects {
   const frags = new Map<number, THREE.Mesh>()
   const spare: THREE.Mesh[] = [] // frag meshes taken out of the scene, reused by the next throw
   const blasts: { mesh: THREE.Mesh; age: number; reach: number }[] = []
+  // BL-201 rule 3: the smoke canister, light with a dark band so it reads against ground and sky
+  const canGeo = new THREE.CylinderGeometry(0.18, 0.18, 0.5, 10)
+  const bandGeo = new THREE.CylinderGeometry(0.187, 0.187, 0.11, 10)
+  const canMat = new THREE.MeshLambertMaterial({ color: 0xd9ddd6 })
+  const cans = new Map<number, THREE.Mesh>()
   const up = new THREE.Vector3(0, 1, 0)
   const dir = new THREE.Vector3()
 
@@ -80,6 +85,27 @@ export function createEffects(): Effects {
         group.remove(m)
         frags.delete(id)
         spare.push(m)
+      }
+      const thrown = new Set<number>()
+      for (const p of state.projectiles) {
+        if (p.kind !== 'smoke') continue
+        thrown.add(p.id)
+        let can = cans.get(p.id)
+        if (!can) {
+          can = Object.assign(new THREE.Mesh(canGeo, canMat), { name: 'smoke-can' })
+          can.add(new THREE.Mesh(bandGeo, bodyMat))
+          cans.set(p.id, can)
+          group.add(can)
+        }
+        can.position.set(p.pos[0], p.pos[1], p.pos[2])
+        // tumbles in the air (by its position, so a pause freezes it), lies on its side at rest
+        const moving = p.vel[0] !== 0 || p.vel[1] !== 0 || p.vel[2] !== 0
+        can.rotation.set(moving ? (p.pos[0] + p.pos[1] + p.pos[2]) * 2 : Math.PI / 2, 0, 0)
+      }
+      for (const [id, can] of cans) {
+        if (thrown.has(id)) continue
+        group.remove(can)
+        cans.delete(id)
       }
       for (const ev of events) {
         if (ev.type !== 'explosion' || !ev.pos || FX.enabled) continue // with FX on the layered blast of fx.ts is drawn instead (BL-113)

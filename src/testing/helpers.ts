@@ -1,7 +1,7 @@
 // Shared helpers for tests only (never imported by game code).
 import type { MapData, Vec3 } from '../map/map'
 import { type BotBrains, createBotBrains, newBrain, spawnBots, thinkAll } from '../sim/bots'
-import { type Actor, type ButtonName, type Difficulty, type InputFrame, type SimEvent, type SimState, type Team, buttonMask, createActor, createState, emptyFrame, equip } from '../sim/state'
+import { type Actor, type ButtonName, type Difficulty, type InputFrame, type SimEvent, type SimState, type StartOptions, type Team, buttonMask, createActor, createState, emptyFrame, equip } from '../sim/state'
 import { step } from '../sim/step'
 import { BODY, BOT } from '../sim/tuning'
 
@@ -52,9 +52,9 @@ export interface Held {
  * A match with bots, stepped the way game.tickOnce does it: bot frames from `thinkAll`, the player's frame from `player(tick)`
  * (default: standing still, facing where it spawned). Records every frame set so a run can be replayed (BL-R7).
  */
-export function botWorld(map: MapData, opts: { seed?: number; difficulty?: Difficulty; bots?: boolean; player?: (tick: number) => InputFrame; bodyguard?: { primary: string; secondary: string } | null; bodyguards?: { primary: string; secondary: string }[] | null } = {}) {
+export function botWorld(map: MapData, opts: { seed?: number; difficulty?: Difficulty; bots?: boolean; player?: (tick: number) => InputFrame; bodyguard?: { primary: string; secondary: string } | null; bodyguards?: { primary: string; secondary: string }[] | null; loadout?: StartOptions['loadout']; respawnLoadout?: StartOptions['respawnLoadout'] } = {}) {
   const seed = opts.seed ?? 1
-  const state = createState(map, { mode: 'tdm', difficulty: opts.difficulty ?? 'regular', seed, bodyguard: opts.bodyguard, bodyguards: opts.bodyguards })
+  const state = createState(map, { mode: 'tdm', difficulty: opts.difficulty ?? 'regular', seed, bodyguard: opts.bodyguard, bodyguards: opts.bodyguards, loadout: opts.loadout, respawnLoadout: opts.respawnLoadout })
   const brains = createBotBrains(seed)
   if (opts.bots !== false) spawnBots(state, brains, map)
   const idle = emptyFrame(state.player.id, state.player.yaw)

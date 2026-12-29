@@ -215,7 +215,7 @@ export async function loadWorldTextures(opts: LoadOptions = {}): Promise<WorldTe
  * The seven detail maps of the figure shader: the normal maps of camo and fabric, web, leather, poly and the shared metal plate (the names of the
  * prototype), and the two of the AK-47's wood (BL-124): `wood` is the normal map and `woodDiff` the diffuse map (the only sRGB one).
  */
-export type FigureDetail = { fab: THREE.Texture; web: THREE.Texture; lea: THREE.Texture; poly: THREE.Texture; met: THREE.Texture; wood?: THREE.Texture; woodDiff?: THREE.Texture }
+export type FigureDetail = { fab: THREE.Texture; web: THREE.Texture; lea: THREE.Texture; poly: THREE.Texture; met: THREE.Texture; wood?: THREE.Texture; woodDiff?: THREE.Texture; gunD?: THREE.Texture; gunR?: THREE.Texture }
 /** Under `textures/`; `met` is BL-105's own file, so there is one copy on disk and one `Texture` in the table. */
 const FIGURE_FILES: Record<keyof FigureDetail, string> = {
   fab: 'figures/stretch_poplin/stretch_poplin_nor_gl_1k.jpg',
@@ -225,6 +225,9 @@ const FIGURE_FILES: Record<keyof FigureDetail, string> = {
   met: 'world/blue_metal_plate/blue_metal_plate_nor_gl_1k.jpg',
   wood: 'guns/black_walnut_veneer_01/black_walnut_veneer_01_nor_gl_1k.jpg',
   woodDiff: 'guns/black_walnut_veneer_01/black_walnut_veneer_01_diff_1k.jpg',
+  // BL-197: the gun metal's colour and roughness (the G channel), the world's own plate files; its normal map is `met`
+  gunD: 'world/blue_metal_plate/blue_metal_plate_diff_1k.jpg',
+  gunR: 'world/blue_metal_plate/blue_metal_plate_arm_1k.jpg',
 }
 /** The packs of the figure maps: the folder names of `FIGURE_FILES`. */
 export type FigurePack = 'stretch_poplin' | 'bi_stretch' | 'weathered_pvc_tank' | 'fabric_leather_02' | 'blue_metal_plate' | 'black_walnut_veneer_01'
@@ -254,16 +257,19 @@ export async function loadFigureDetail(opts: LoadOptions = {}): Promise<FigureDe
   const keys = Object.keys(FIGURE_FILES) as (keyof FigureDetail)[]
   const isWood = (k: keyof FigureDetail): boolean => k === 'wood' || k === 'woodDiff'
   const woodKeys = keys.filter(isWood)
-  const coreKeys = keys.filter((k) => !isWood(k))
+  const isGun = (k: keyof FigureDetail): boolean => k === 'gunD' || k === 'gunR'
+  const gunKeys = keys.filter(isGun)
+  const coreKeys = keys.filter((k) => !isWood(k) && !isGun(k))
   const load = (ks: (keyof FigureDetail)[], what: string, limitMs: number): Promise<THREE.Texture[] | null> =>
-    loadAll(ks.map((k) => ({ path: `textures/${FIGURE_FILES[k]}`, srgb: k === 'woodDiff' })), opts.loader ?? defaultLoader, limitMs, what)
+    loadAll(ks.map((k) => ({ path: `textures/${FIGURE_FILES[k]}`, srgb: k === 'woodDiff' || k === 'gunD' })), opts.loader ?? defaultLoader, limitMs, what)
   const coreMs = opts.timeoutMs ?? FIGURE_DETAIL.loadTimeoutMs
   // the wood pair is optional (BL-124, code review B3) and has its own short limit (review 2 R4): a slow or missing wood file costs only the AK-47's
   // wood, never the bumps of the figures, and never holds the start of the game longer than `woodTimeoutMs`
-  const [core, wood] = await Promise.all([load(coreKeys, 'figure detail textures', coreMs), load(woodKeys, 'wood textures', Math.min(coreMs, FIGURE_DETAIL.woodTimeoutMs))])
+  const optionalMs = Math.min(coreMs, FIGURE_DETAIL.woodTimeoutMs)
+  const [core, wood, gun] = await Promise.all([load(coreKeys, 'figure detail textures', coreMs), load(woodKeys, 'wood textures', optionalMs), load(gunKeys, 'gun metal textures', optionalMs)])
   if (!core) return null
   const zip = (ks: (keyof FigureDetail)[], ts: THREE.Texture[]): [string, THREE.Texture][] => ks.map((k, i) => [k, ts[i]!])
-  return Object.fromEntries([...zip(coreKeys, core), ...(wood ? zip(woodKeys, wood) : [])]) as FigureDetail
+  return Object.fromEntries([...zip(coreKeys, core), ...(wood ? zip(woodKeys, wood) : []), ...(gun ? zip(gunKeys, gun) : [])]) as FigureDetail
 }
 
 /** True only for a set with all 27 maps present as `Texture`s (BL-105 "Fallback": a missing texture gives today's look); the loader hands out only complete sets, so this guards a hand-made one. */
@@ -273,7 +279,7 @@ export const worldTexturesComplete = (t: WorldTextures | null | undefined): t is
 export const worldSky = (t: WorldTextures | null | undefined): THREE.Texture | null => (WORLD.enabled && worldTexturesComplete(t) && t.sky instanceof THREE.Texture ? t.sky : null)
 
 /** The textures a figure detail set holds, for `renderer.initTexture`. */
-export const figureDetailList = (d: FigureDetail): THREE.Texture[] => [d.fab, d.web, d.lea, d.poly, d.met, ...(d.wood && d.woodDiff ? [d.wood, d.woodDiff] : [])]
+export const figureDetailList = (d: FigureDetail): THREE.Texture[] => [d.fab, d.web, d.lea, d.poly, d.met, ...(d.wood && d.woodDiff ? [d.wood, d.woodDiff] : []), ...(d.gunD && d.gunR ? [d.gunD, d.gunR] : [])]
 
 /** Every texture a textured scene holds, for `renderer.initTexture`: the 27 files and the sky (the contact grid and the decal atlas, which the scene builds, are extra). */
 export const worldTextureList = (t: WorldTextures): THREE.Texture[] => [...WORLD_MATERIALS.flatMap((m) => [t[m].diff, t[m].nor, t[m].arm]), ...(t.sky ? [t.sky] : [])]

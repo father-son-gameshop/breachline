@@ -304,7 +304,8 @@ describe('the recipes of the reload sounds (BL-170, BL-171)', () => {
   })
 
   it('BL-168: a CUE_RECORDED row with a from above 0 has a fade of at least ATTACK + RECORDED_RAMP, so its attack ramp and its closing ramp do not overlap and its gain events stay in order', () => {
-    const midClip = Object.entries(CUE_RECORDED).filter(([, row]) => row.from > 0)
+    const rows = Object.entries(CUE_RECORDED).flatMap(([kind, byClass]) => Object.entries(byClass!).map(([cls, row]) => [`${cls} ${kind}`, 'stand' in row! ? row.stand : row!] as const))
+    const midClip = rows.filter(([, row]) => row.from > 0) // a new recording's from is read from its clip (audio.test.ts, the stroke rule)
     expect(midClip.length, 'the check bites: mag_in starts mid-clip').toBeGreaterThan(0)
     for (const [kind, row] of midClip) expect(row.fade, kind).toBeGreaterThanOrEqual(ATTACK + RECORDED_RAMP - 1e-9)
   })

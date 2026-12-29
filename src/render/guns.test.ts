@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import * as THREE from 'three'
 import { describe, expect, it } from 'vitest'
 import { saltworks } from '../map/saltworks'
@@ -240,6 +241,7 @@ describe('gun models v3 (BL-99)', () => {
     it('the heavypistol draws none of the parts too small for geometry: no part thinner than 0.0019 m (the 2.0 mm front sight and trigger blade meet it; no serration, notch, slot, screw or seam), measured by the bounding box of each part', () => {
       for (const level of ['near', 'far', 'fp'] as const) {
         for (const [i, { g }] of partsOf('heavypistol', level).entries()) {
+          if (g.userData.detail) continue // the first-person detail of BL-198 is small by design
           g.computeBoundingBox()
           const s = g.boundingBox!.getSize(new THREE.Vector3())
           expect(Math.min(s.x, s.y, s.z), `${level} part ${i} (${String(g.userData.tag)}) thinnest side`).toBeGreaterThanOrEqual(0.0019 - 1e-6)
@@ -398,6 +400,7 @@ describe('gun models v3 (BL-99)', () => {
     it('the boltsniper draws none of the parts too small for geometry: no part thinner than 0.0019 m (a float tolerance: the 2.0 mm trigger blade, brake bars and lens discs meet it; no screw but the four chassis discs, rail slot, rib, bolt serration, brake slit finer than the three bars, reticle or tick mark), measured by the bounding box of each part', () => {
       for (const level of ['near', 'far', 'fp'] as const) {
         for (const [i, { g }] of partsOf('boltsniper', level).entries()) {
+          if (g.userData.detail) continue // the first-person detail of BL-198 is small by design
           g.computeBoundingBox()
           const s = g.boundingBox!.getSize(new THREE.Vector3())
           expect(Math.min(s.x, s.y, s.z), `${level} part ${i} (${String(g.userData.tag)}) thinnest side`).toBeGreaterThanOrEqual(0.0019 - 1e-6)
@@ -613,6 +616,7 @@ describe('gun models v3 (BL-99)', () => {
   it('the stamped class draws none of the parts too small for geometry: no feature thinner than 0.002 m (no selector lever, sight post, rivet, rib or compensator slit); the test measures each part by its bounding box (BL-118)', () => {
     for (const level of ['near', 'far', 'fp'] as const) {
       for (const [i, { g }] of partsOf('stamped', level).entries()) {
+        if (g.userData.detail) continue // the first-person detail of BL-198 is small by design
         g.computeBoundingBox()
         const s = g.boundingBox!.getSize(new THREE.Vector3())
         expect(Math.min(s.x, s.y, s.z), `${level} part ${i} (${String(g.userData.tag)}) thinnest side`).toBeGreaterThanOrEqual(0.002 - 1e-6)
@@ -686,5 +690,36 @@ describe('gun models v3 (BL-99)', () => {
         for (let i = 0; i < bao.count; i++) if (bao.getX(i) !== 1) throw new Error(`${c} ${level} vertex ${i}: bao ${bao.getX(i)}`)
       }
     }
+  })
+})
+
+describe('near and far guns are not touched by the first-person detail (BL-198)', () => {
+  it('near and far guns are unchanged: the hash of positions, colours and kinds of each of the 11 classes at both levels equals the value taken before this work', () => {
+    const taken: Record<string, string> = {}
+    for (const cls of CLASSES) {
+      for (const level of ['near', 'far'] as const) {
+        const g = gunGeometry(cls, level)
+        const h = createHash('sha256')
+        for (const name of ['position', 'color', 'mk']) {
+          const a = g.getAttribute(name).array as Float32Array
+          h.update(new Uint8Array(a.buffer, a.byteOffset, a.byteLength))
+        }
+        taken[`${cls}/${level}`] = h.digest('hex').slice(0, 16)
+      }
+    }
+    // taken on commit 6c6db0a, before the first-person detail work
+    expect(taken).toEqual({
+      'boltsniper/far': '9080f1cc37d5901e', 'boltsniper/near': 'd5b4ebc24e096186',
+      'heavypistol/far': '31bafae6c5025608', 'heavypistol/near': '360247d42aedd55e',
+      'launcher/far': '714107af5e8c473c', 'launcher/near': 'f3d0873916d7d81e',
+      'lmg/far': '7e3d6a94f70b0934', 'lmg/near': '150bbecef39ae95b',
+      'marksman/far': 'a2daab433c3c7049', 'marksman/near': '1b74b928309f6a37',
+      'pistol/far': 'b57c07fdeaf3c51d', 'pistol/near': '6ea549b52a0dd660',
+      'rifle/far': '6a8d85ecd1554ea0', 'rifle/near': 'dc81292d5009cf15',
+      'shotgun/far': '47fc9054cdb281a7', 'shotgun/near': 'aa95e4545e0b82d5',
+      'smg/far': 'c98d4688f249531b', 'smg/near': 'bf05f233947ecbc8',
+      'sniper/far': '1ec5bdc79bb9b96a', 'sniper/near': '2f439102975bbacc',
+      'stamped/far': '7899088e12d22b44', 'stamped/near': 'a09f78750a354a90',
+    })
   })
 })

@@ -11,6 +11,7 @@ interface Page {
   evaluate<T = unknown>(f: string): Promise<T>
   setViewportSize(s: { width: number; height: number }): Promise<void>
   screenshot(o: { clip: { x: number; y: number; width: number; height: number }; type: 'png' }): Promise<Buffer>
+  keyboard: { press(key: string): Promise<void> }
 }
 interface Rect { left: number; top: number; right: number; bottom: number }
 
@@ -44,6 +45,7 @@ function serve(html: string, url: string): { body: string | Buffer; type: string
 /** The game's own HUD on a live match of map `?map=`; `window.update(events)` runs one HUD update, `window.state` is the sim state. */
 const HUD_PAGE = `<!doctype html><meta charset="utf-8"><body style="margin:0"><script type="module">
 import { createHud } from 'https://breach.local/src/ui/hud'
+import { createEconomy, memoryStorage } from 'https://breach.local/src/economy'
 import { validateMap } from 'https://breach.local/src/map/map'
 import { createBotBrains, spawnBots } from 'https://breach.local/src/sim/bots'
 import { createState } from 'https://breach.local/src/sim/state'
@@ -52,7 +54,9 @@ const map = validateMap(await (await fetch('https://breach.local/maps/' + id + '
 const state = createState(map, { mode: 'tdm', difficulty: 'regular', seed: 1 })
 spawnBots(state, createBotBrains(1), map)
 state.phase = 'live'
-const hud = createHud(document, map)
+const session = createEconomy(memoryStorage()) // the money readout and the popup (BL-194) are on in every HUD case
+session.money = 1650
+const hud = createHud(document, map, document.body, () => {}, { session })
 window.state = state
 window.hud = hud
 window.update = (events = []) => hud.update(state, events, 16)
@@ -62,16 +66,46 @@ window.update(Array.from({ length: 5 }, (_, i) => ({ type: 'kill', tick: i, acto
 window.ready = true
 </script>`
 
+/**
+ * The game's own screens on a map `?map=`: createUi with a game with an economy of $5,000 (BL-193), the end screen's buy panel in the HUD, and the same
+ * scoreboard-key line as main.ts. `window.toEnded()` puts the game in phase `ended` as step does (no onChange) and runs one HUD update.
+ */
+const BUY_PAGE = `<!doctype html><meta charset="utf-8"><body style="margin:0"><script type="module">
+import { createGame, leaveMatch } from 'https://breach.local/src/game'
+import { createEconomy, memoryStorage } from 'https://breach.local/src/economy'
+import { attachScoreboardKey } from 'https://breach.local/src/input'
+import { validateMap } from 'https://breach.local/src/map/map'
+import { createBuyPanel } from 'https://breach.local/src/ui/buy'
+import { createHud } from 'https://breach.local/src/ui/hud'
+import { createUi } from 'https://breach.local/src/ui/overlays'
+const id = new URLSearchParams(location.search).get('map')
+const map = validateMap(await (await fetch('https://breach.local/maps/' + id + '.json')).json())
+const game = createGame(map)
+game.economy = createEconomy(memoryStorage())
+game.economy.money = 5000
+const endPanel = createBuyPanel(document, game, 'endbuy')
+const hud = createHud(document, map, document.body, () => leaveMatch(game), { session: game.economy, endPanel })
+attachScoreboardKey(window, hud.setScoreboard, () => game.state.phase === 'live' || game.state.phase === 'paused')
+createUi(game, document, () => {}, '', () => 1)
+window.game = game
+window.hud = hud
+window.openBuy = () => document.querySelector('[data-test="start-overlay"]').click()
+window.toEnded = () => { game.state.phase = 'ended'; game.onChange(); hud.update(game.state, [], 16) }
+window.update = () => hud.update(game.state, [], 16)
+window.rect = (test) => { const r = document.querySelector('[data-test="' + test + '"]').getBoundingClientRect(); return { left: r.left, top: r.top, right: r.right, bottom: r.bottom } }
+window.ready = true
+</script>`
+
 const SIZES = [
   { width: 800, height: 600 },
   { width: 1280, height: 720 },
   { width: 3840, height: 992 },
   { width: 3840, height: 2160 },
 ]
-const MAP_IDS = ['saltworks', 'longshore', 'foundry']
+const MAP_IDS = ['saltworks', 'longshore', 'foundry', 'sandgate']
 
-/** Runs `check` on the live HUD for every map, every device pixel ratio and every window size. */
-async function eachCase(check: (page: Page, label: string, size: { width: number; height: number }) => Promise<void>, mapIds: string[] = MAP_IDS, sizes = SIZES): Promise<void> {
+/** Runs `check` on the live HUD (or, with `html` BUY_PAGE, the game's screens) for every map, every device pixel ratio and every window size. */
+async function eachCase(check: (page: Page, label: string, size: { width: number; height: number }) => Promise<void>, mapIds: string[] = MAP_IDS, sizes = SIZES, html: string = HUD_PAGE): Promise<void> {
   const { chromium } = createRequire(import.meta.url)('../../ai-agent/node_modules/playwright')
   const browser = await chromium.launch({ headless: true })
   try {
@@ -82,7 +116,7 @@ async function eachCase(check: (page: Page, label: string, size: { width: number
           const errors: string[] = []
           page.on('pageerror', (e: Error) => errors.push(e.message))
           await page.route('**/*', (route: Route) => {
-            const r = serve(HUD_PAGE, route.request().url())
+            const r = serve(html, route.request().url())
             return r ? route.fulfill({ status: 200, contentType: r.type, body: r.body }) : route.abort()
           })
           await page.goto(`https://breach.local/index.html?map=${map}`)
@@ -211,6 +245,26 @@ describe('the HUD in a headless browser (BL-77, BL-95, BL-96)', () => {
   }, 120000)
 })
 
+describe('the gun prompt in a headless browser (BL-208)', () => {
+  it('gun-prompt lies inside the window at the four sizes and meets no other HUD element', async () => {
+    await eachCase(async (page, label, size) => {
+      // the busiest HUD: the longest gun name, the countdown, the refill hint, the toast and the kill feed
+      await page.evaluate(`(() => {
+        const s = window.state
+        s.guns = [{ id: 1, weapon: 'deagle', mag: 7, reserve: 21, pos: [...s.player.pos], dropTick: 0 }]
+        s.player.grenadeFuse = 144; s.player.mag = 0; s.player.reserve[0] = 0; s.player.refill[0] = 840
+        window.update([{ type: 'pickup', tick: 1, actorId: s.player.id, pos: [0, 0, 0], gained: [500, 0, 0] }])
+      })()`)
+      const r = await page.evaluate<Rect>('window.rect("gun-prompt")')
+      expect(inside(r, size), label).toBe(true)
+      for (const other of ['crosshair-left', 'crosshair-right', 'crosshair-top', 'crosshair-bottom', 'fuse-count', 'health', 'armour', 'mapbox', 'radar', 'kill-feed', 'ammo', 'ammo-refill', 'ammo-toast', 'grenades', 'smokes', 'slot-1', 'slot-2', 'slot-3', 'sound-status', 'match-bar']) {
+        expect(intersect(r, await page.evaluate<Rect>(`window.rect("${other}")`)), `${label}: ${other}`).toBe(false)
+      }
+      await page.evaluate('window.state.guns = []; window.state.player.grenadeFuse = 0; window.state.player.mag = 30; window.state.player.reserve[0] = 90; window.state.player.refill[0] = 0; window.update()')
+    })
+  }, 240000)
+})
+
 describe('the grenade countdown in a headless browser (BL-183)', () => {
   it('the fuse number lies inside the window at 800x600, 1280x720, 3840x992 and 3840x2160, on the maps of MAP_IDS, at dpr 1 and 2, with grenadeFuse 144 and again with 59, and its rectangle meets none of the four crosshair ticks, grenades, ammo, slot-1 to slot-3 and the kill feed', async () => {
     await eachCase(async (page, label, size) => {
@@ -263,5 +317,114 @@ describe('the grenade countdown in a headless browser (BL-183)', () => {
       expect(red.text, label).toBe('1.0')
       await page.evaluate("document.body.style.background = ''; window.state.player.grenadeFuse = 0; window.update()")
     })
+  }, 240000)
+})
+
+describe('the money readout and the popup in a headless browser (BL-194)', () => {
+  it('the readout and the popup (shown by a forced kill event) lie inside the window at the four sizes, on the maps of MAP_IDS, at dpr 1 and 2, and intersect none of the elements of rule 4', async () => {
+    await eachCase(async (page, label, size) => {
+      await page.evaluate(`(() => {
+        const s = window.state
+        s.player.grenadeFuse = 144; s.player.mag = 0; s.player.reserve[0] = 0; s.player.refill[0] = 840
+        const enemy = s.bots.find((b) => b.team !== s.player.team)
+        window.update([{ type: 'kill', tick: 99, actorId: s.player.id, targetId: enemy.id, weapon: 'kestrel', zone: 'body' }])
+        document.querySelector('[data-test="ammo-toast"]').style.display = 'block'
+      })()`)
+      expect(await page.evaluate<string>('document.querySelector(\'[data-test="money-popup"]\').textContent'), label).toMatch(/^\+\$[\d,]+00$/) // +$300, or more when the kills of the earlier sizes are still showing (the popup adds up)
+      const readout = await page.evaluate<Rect>('window.rect("money")')
+      const popup = await page.evaluate<Rect>('window.rect("money-popup")')
+      expect(inside(readout, size), `${label}: money`).toBe(true)
+      expect(inside(popup, size), `${label}: popup`).toBe(true)
+      for (const other of ['health', 'armour', 'mapbox', 'radar', 'kill-feed', 'ammo', 'grenades', 'slot-1', 'slot-2', 'slot-3', 'ammo-toast', 'fuse-count', 'crosshair-left', 'crosshair-right', 'crosshair-top', 'crosshair-bottom']) {
+        const r = await page.evaluate<Rect>(`window.rect("${other}")`)
+        expect(intersect(readout, r), `${label}: money meets ${other}`).toBe(false)
+        expect(intersect(popup, r), `${label}: popup meets ${other}`).toBe(false)
+      }
+      await page.evaluate('window.state.player.grenadeFuse = 0; window.state.player.mag = 30; window.state.player.reserve[0] = 90; window.state.player.refill[0] = 0; window.update()')
+    })
+  }, 240000)
+})
+
+describe('the buy screen in a headless browser (BL-193)', () => {
+  /** Every row's clip checks: nothing wider or taller than its box, both lines inside the row rectangle. */
+  const CLIPS = `(prefix) => [...document.querySelectorAll('button[data-test^="' + prefix + '-"][data-slot]')].map((row) => {
+    const r = row.getBoundingClientRect()
+    const lines = [...row.children].map((l) => l.getBoundingClientRect())
+    const within = lines.every((l) => l.left >= r.left - 0.5 && l.right <= r.right + 0.5 && l.top >= r.top - 0.5 && l.bottom <= r.bottom + 0.5)
+    return { id: row.dataset.test, clipped: row.scrollWidth > row.clientWidth || row.scrollHeight > row.clientHeight, within, w: r.width, h: r.height, left: r.left, top: r.top, right: r.right, bottom: r.bottom, lineCount: lines.length }
+  })`
+
+  it('at 800x600, 1280x720, 3840x992, 3840x2160 and 1024x768 (dpr 1 and 2) the header, message, first and ninth row, Start and last row lie inside the window with no scroll for the player block, the columns do not intersect, no row is wider than its column and no line is clipped', async () => {
+    await eachCase(
+      async (page, label, size) => {
+        await page.evaluate('window.openBuy()')
+        for (const id of ['buy-money', 'buy-current', 'buy-message', 'buy-glock18', 'buy-deagle', 'buy-petrel', 'loadout-start']) expect(inside(await page.evaluate<Rect>(`window.rect("${id}")`), size), `${label}: ${id}`).toBe(true)
+        const rows = await page.evaluate<{ id: string; clipped: boolean; within: boolean; w: number; h: number; left: number; top: number; right: number; bottom: number; lineCount: number }[]>(`(${CLIPS})("buy")`)
+        expect(rows, label).toHaveLength(17)
+        for (const r of rows) {
+          expect(r.clipped, `${label}: ${r.id} clipped`).toBe(false)
+          expect(r.within, `${label}: ${r.id} line outside the row`).toBe(true)
+          expect([Math.round(r.h), r.lineCount], `${label}: ${r.id}`).toEqual([40, 2])
+          expect(r.w, `${label}: ${r.id} wider than its column`).toBeLessThanOrEqual(380.01)
+        }
+        const [left, right] = [rows.slice(0, 9), rows.slice(9)]
+        for (const a of left) for (const b of right) expect(intersect(a, b), `${label}: ${a.id} meets ${b.id}`).toBe(false)
+        expect(Math.max(...left.map((r) => r.right)), label).toBeLessThanOrEqual(Math.min(...right.map((r) => r.left)))
+        // the buy block needs no scroll: the screen starts at its top and Start ends within the window
+        expect(await page.evaluate<number>('document.querySelector(\'[data-test="screen-loadout"]\').scrollTop'), label).toBe(0)
+      },
+      ['ridgeline', 'longshore'],
+      [...SIZES, { width: 1024, height: 768 }],
+      BUY_PAGE,
+    )
+  }, 240000)
+
+  it('the end screen with the buy section at 800x600 and 1280x720: end-result, end-score, endbuy-money, the first and the ninth endbuy row and end-continue lie inside the window and do not intersect each other, and no endbuy row is clipped', async () => {
+    await eachCase(
+      async (page, label, size) => {
+        await page.evaluate('window.toEnded()')
+        const ids = ['end-result', 'end-score', 'endbuy-money', 'endbuy-glock18', 'endbuy-deagle', 'end-continue']
+        const rects = await Promise.all(ids.map((id) => page.evaluate<Rect>(`window.rect("${id}")`)))
+        rects.forEach((r, i) => expect(inside(r, size), `${label}: ${ids[i]}`).toBe(true))
+        for (let i = 0; i < rects.length; i++) for (let j = i + 1; j < rects.length; j++) expect(intersect(rects[i]!, rects[j]!), `${label}: ${ids[i]} meets ${ids[j]}`).toBe(false)
+        const rows = await page.evaluate<{ id: string; clipped: boolean; within: boolean; h: number }[]>(`(${CLIPS})("endbuy")`)
+        expect(rows, label).toHaveLength(17)
+        for (const r of rows) expect([r.clipped, r.within, Math.round(r.h)], `${label}: ${r.id}`).toEqual([false, true, 32])
+      },
+      ['ridgeline'],
+      SIZES.slice(0, 2),
+      BUY_PAGE,
+    )
+  }, 240000)
+
+  it('the keyboard on the real buy screen (real key presses): Tab moves the focus from Start to the next control and the scoreboard stays closed, Shift+Tab goes back, ArrowDown on a row focuses the next row, Enter on the Glock-18 row buys it ($3,350), Space on the owned row answers `You already own the Glock-18`', async () => {
+    const active = (page: Page): Promise<string> => page.evaluate<string>('document.activeElement.dataset.test ?? document.activeElement.tagName')
+    await eachCase(
+      async (page, label) => {
+        await page.evaluate('window.openBuy()')
+        expect(await active(page), label).toBe('loadout-start')
+        await page.keyboard.press('Tab')
+        const next = await active(page)
+        expect(next, `${label}: Tab leaves Start`).not.toBe('loadout-start')
+        expect(next, `${label}: Tab goes to the next control (the first bodyguard button)`).toMatch(/^loadout-guard-1-primary-/)
+        expect(await page.evaluate<string>('document.querySelector(\'[data-test="screen-scoreboard"]\').style.display'), `${label}: the scoreboard stays closed`).toBe('none')
+        await page.keyboard.press('Shift+Tab')
+        expect(await active(page), label).toBe('loadout-start')
+        await page.evaluate('document.querySelector(\'[data-test="buy-glock18"]\').focus()')
+        await page.keyboard.press('ArrowDown')
+        expect(await active(page), label).toBe('buy-breaker12')
+        await page.keyboard.press('ArrowUp')
+        expect(await active(page), label).toBe('buy-glock18')
+        await page.keyboard.press('Enter')
+        expect(await page.evaluate<string>('document.querySelector(\'[data-test="buy-money"]\').textContent'), label).toBe('$3,350')
+        expect(await active(page), `${label}: a buy click moves no focus`).toBe('buy-glock18')
+        await page.keyboard.press('Space')
+        expect(await page.evaluate<string>('document.querySelector(\'[data-test="buy-message"]\').textContent'), label).toBe('You already own the Glock-18')
+        expect(await page.evaluate<string>('window.game.state.phase'), `${label}: Enter on a row starts no match`).toBe('loadout')
+      },
+      ['ridgeline'],
+      SIZES.slice(1, 2),
+      BUY_PAGE,
+    )
   }, 240000)
 })

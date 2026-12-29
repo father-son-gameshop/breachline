@@ -13,7 +13,7 @@ import { boltFxActive, EJECT_PORT } from './boltcycle'
 import { GUN_LENGTH, GUN_TOKENS, type GunClass, gunClassOf, sightBoxOf, viewGunGeometry, VIEW_TOKENS } from './guns'
 import { approach, createFootfall, type Footfall, MOTION, smooth } from './motion'
 import { boltPose, type Mover, reloadPose, type ReloadPose, restPose, shellPose, smootherstep, supportMeshPosition } from './reload'
-import { detailUniform, figureMaterial } from './surface'
+import { detailUniform, figureMaterial, GUN_LOOK, gunUniform } from './surface'
 import type { FigureDetail } from './world'
 
 export { VIEW_TOKENS }
@@ -123,6 +123,8 @@ export function createViewGun(envMap: THREE.Texture | null = null, detail: Figur
   const shared = figureMaterial('A', envMap, detail) // white by default: a later skin tint sets this colour only
   const handsMat = figureMaterial('A', envMap, detail)
   for (const m of [shared, handsMat]) detailUniform(m).value = detail !== null ? 1 : 0 // the first-person view always draws the bumps when it has them (BL-107)
+  gunUniform(shared).value = 1 // the gun's own look (BL-196, BL-197): never the hands
+  shared.envMapIntensity = GUN_LOOK.envMapIntensity
   const mesh = (name: string, m: THREE.Material): THREE.Mesh => {
     const o = new THREE.Mesh(new THREE.BufferGeometry(), m)
     o.name = name
@@ -263,6 +265,7 @@ export function createViewGun(envMap: THREE.Texture | null = null, detail: Figur
         ;[kick.p, kick.pv] = spring(kick.p, kick.pv, w, dt)
       }
       for (const ev of events) {
+        if (ev.type === 'gun_pickup' && ev.actorId === p.id) cycle.gun = null // BL-208: a taken gun ends the old bolt cycle, also one of the same id
         if (ev.type === 'shot' && ev.actorId === p.id) {
           if (boltFxActive() && isBoltGun(ev.weapon ?? null)) [cycle.gun, cycle.tick0, cycle.prevS] = [ev.weapon!, ev.tick, -1] // a second shot replaces the record
           kick.x = Math.min(kick.x + row.back * rs, 2 * row.back * rs)

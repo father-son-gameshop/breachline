@@ -3,6 +3,7 @@ import { foundry } from '../map/foundry'
 import { longshore } from '../map/longshore'
 import { ridgeline } from '../map/ridgeline'
 import { saltworks } from '../map/saltworks'
+import { sandgate } from '../map/sandgate'
 import type { MapData, Vec3 } from '../map/map'
 import { guardSpot } from './bots'
 import { addBot, addEnemy, addGuard, arena, botWorld, mask, pitchAt, sim } from '../testing/helpers'
@@ -59,7 +60,7 @@ describe('respawn (BL-31, BL-43)', () => {
     const full = (a: Actor): void => {
       const l = a.loadout!
       const guns = [l.primary, l.primary2, l.secondary]
-      expect([a.mag, a.mags[1], a.mags[2]], `actor ${a.id} mags`).toEqual([GUNS[l.primary]!.mag, l.primary2 ? GUNS[l.primary2]!.mag : 0, GUNS[l.secondary]!.mag])
+      expect([a.mag, a.mags[1], a.mags[2]], `actor ${a.id} mags`).toEqual([GUNS[l.primary]!.mag, l.primary2 ? GUNS[l.primary2]!.mag : 0, l.secondary ? GUNS[l.secondary]!.mag : 0])
       expect(a.reserve, `actor ${a.id} reserve`).toEqual(guns.map((g) => (g ? GUNS[g]!.reserve : 0)))
     }
     const w = botWorld(saltworks, { seed: 2, bodyguard: { primary: 'longwatch', secondary: 'p10' } })
@@ -420,6 +421,42 @@ describe('spawn rule (BL-44)', () => {
   })
 })
 
+describe('elimination on Sandgate (BL-213)', () => {
+  const oneLife: MapData = { ...sandgate, rounds: false } // without `rounds` the match itself ends here (BL-214 moves this to the round)
+  const end = (dead: ('A' | 'B')[], timeLeft = 100, score = { A: 0, B: 0 }) => {
+    const w = botWorld(oneLife, { seed: 1 })
+    for (const a of allActors(w.state)) if (dead.includes(a.team)) kill(w, a)
+    w.state.timeLeft = timeLeft
+    w.state.score = score
+    const events: SimEvent[] = []
+    checkMatchEnd(w.state, events, oneLife)
+    return { w, winner: events.find((e) => e.type === 'match_end')?.winner }
+  }
+  it('a dead bot and a dead player are still dead after 600 ticks', () => {
+    const w = botWorld(oneLife, { bots: false })
+    const bot = addBot(w, 'B', [50, 0, 5], 0)
+    kill(w, w.state.player)
+    kill(w, bot)
+    w.tick(600)
+    expect([w.state.player.alive, bot.alive]).toEqual([false, false])
+  })
+  it('the match ends when a side is all dead, and the living side wins', () => {
+    expect(end([]).winner).toBeUndefined()
+    expect(end(['B']).winner).toBe('A')
+    expect(end(['A']).winner).toBe('B')
+    expect(end(['A', 'B']).winner).toBe('draw')
+  })
+  it('at time out the team with more living wins, whatever the kill score', () => {
+    const w = botWorld(oneLife, { seed: 1 })
+    kill(w, w.state.player)
+    w.state.score = { A: 9, B: 0 }
+    w.state.timeLeft = 0
+    const events: SimEvent[] = []
+    checkMatchEnd(w.state, events, oneLife)
+    expect(events[0]).toMatchObject({ type: 'match_end', winner: 'B' })
+  })
+})
+
 describe('input held while dead', () => {
   it('a dead player does not move or shoot', () => {
     const w = botWorld(arena(), { bots: false, player: (tick) => ({ id: 1, seq: tick, buttons: mask('fire'), moveX: 0, moveZ: 1, yaw: 0, pitch: 0 }) })
@@ -742,4 +779,53 @@ describe('respawn on floors (BL-91, BL-94)', () => {
     const killers = new Set(w.events.filter((e) => e.type === 'kill' && e.actorId !== undefined).map((e) => team(e.actorId!)))
     expect([...killers].sort()).toEqual(['A', 'B'])
   }, 60000)
+})
+
+describe('respawnLoadout (BL-192 rule 6)', () => {
+  const owned = { primary: 'ak47', primary2: null, secondary: 'deagle' }
+  const pistol = { primary: 'p10', primary2: null, secondary: null }
+  const dieAndReturn = (respawnLoadout: typeof pistol | undefined) => {
+    const w = botWorld(arena(), { bots: false, loadout: owned, respawnLoadout })
+    const guard = addGuard(w, [60, 0, 60]) // team A, guardOf 1, Kestrel and P-10
+    w.state.player.pos = [90, 0, 90]
+    w.tick(5)
+    kill(w, w.state.player)
+    kill(w, guard)
+    w.tick(ticks(MATCH.respawn) + 2)
+    return { w, guard }
+  }
+  it('the player gets the respawn loadout (pistol only: p10, mag 12, reserve [36, 0, 0], slot 0); the bodyguard on his own team keeps his own; without it the player respawns with his own guns', () => {
+    const { w, guard } = dieAndReturn(pistol)
+    const p = w.state.player
+    expect(p.alive).toBe(true)
+    expect(p.loadout).toEqual(pistol)
+    expect([p.weapon, p.mag, p.slot]).toEqual(['p10', 12, 0])
+    expect(p.reserve).toEqual([36, 0, 0])
+    expect(guard.alive).toBe(true)
+    expect(guard.loadout).toEqual({ primary: 'kestrel', primary2: null, secondary: 'p10' })
+    expect(dieAndReturn(undefined).w.state.player.loadout).toEqual(owned)
+  })
+})
+
+describe('a new life after a take (BL-207 rule 7)', () => {
+  it('after a take and a death the respawn gives the player and a bot their own guns, and ownLoadout is null; with respawnLoadout the player gets that', () => {
+    const pistol = { primary: 'p10', primary2: null, secondary: null }
+    for (const respawnLoadout of [undefined, pistol]) {
+      const w = botWorld(arena(), { bots: false, respawnLoadout })
+      const bot = addBot(w, 'B', [60, 0, 60], 0)
+      const own = { player: { ...w.state.player.loadout! }, bot: { ...bot.loadout! } }
+      for (const a of [w.state.player, bot]) w.state.guns.push({ id: w.state.nextGunId++, weapon: 'ak47', mag: 1, reserve: 2, pos: [...a.pos], dropTick: 0 })
+      const frame = (id: number) => ({ ...emptyFrame(id), buttons: mask('interact') })
+      step(w.state, { 1: frame(1), [bot.id]: frame(bot.id) }, w.map)
+      expect([w.state.player.weapon, bot.weapon, w.state.player.ownLoadout, bot.ownLoadout]).toEqual(['ak47', 'ak47', own.player, own.bot])
+      for (const a of [w.state.player, bot]) {
+        kill(w, a)
+        a.deathTick = w.state.tick - ticks(MATCH.respawn)
+        respawn(w.state, a, w.map, [])
+      }
+      expect([w.state.player.ownLoadout, bot.ownLoadout]).toEqual([null, null])
+      expect(w.state.player.loadout).toEqual(respawnLoadout ?? own.player)
+      expect([bot.loadout, bot.weapon]).toEqual([own.bot, 'kestrel'])
+    }
+  })
 })

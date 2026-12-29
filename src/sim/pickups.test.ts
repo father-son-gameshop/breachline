@@ -510,3 +510,16 @@ describe('the free refill of a dry gun (BL-133)', () => {
     expect(copy).toEqual(w.state)
   })
 })
+
+describe('a pistol-only loadout (BL-192 rule 6, BL-132)', () => {
+  it('a crate taken with a pistol-only loadout refills slot 0 only and gained is [n, 0, 0]', () => {
+    const w = world()
+    const p = w.state.player
+    equip(p, 'p10', null)
+    p.reserve = [10, 0, 0]
+    crate(w.state, [50, 0, 50])
+    w.tick(1)
+    expect(p.reserve).toEqual([510, 0, 0])
+    expect(pickupEvents(w)[0]!.gained).toEqual([500, 0, 0])
+  })
+})

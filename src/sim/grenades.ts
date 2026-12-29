@@ -4,7 +4,7 @@ import { blast } from './damage'
 import { eyeHeight } from './movement'
 import { raycastBoxes, rayBoxFace } from './raycast'
 import { type Actor, type InputFrame, type SimEvent, type SimState, PLAYER_ID, buttonMask } from './state'
-import { DT, FRAG, MISSILE, ticks } from './tuning'
+import { DT, FRAG, MISSILE, SMOKE, ticks } from './tuning'
 import { dirOf } from './weapons'
 
 type Frag = SimState['projectiles'][number]
@@ -44,9 +44,11 @@ function blastCentre(p: Vec3, map: MapData): Vec3 {
 /** A grenade at rest (zero velocity) stays while a solid box or the ground (not glass) is within 0.15 m below it; one dropped from a wall start falls. */
 const supported = (p: Vec3, map: MapData): boolean => contact(p, [0, -0.15, 0], map) !== null
 
+const atRest = (g: Frag, map: MapData): boolean => g.vel[0] === 0 && g.vel[1] === 0 && g.vel[2] === 0 && supported(g.pos, map)
+
 /** One flight tick of a grenade that has not exploded: gravity, then the move; a contact reflects the velocity with `FRAG.bounce` of the speed. */
 function fly(g: Frag, map: MapData): void {
-  if (g.vel[0] === 0 && g.vel[1] === 0 && g.vel[2] === 0 && supported(g.pos, map)) return
+  if (atRest(g, map)) return
   g.vel[1] -= FRAG.gravity * DT
   const seg: Vec3 = [g.vel[0] * DT, g.vel[1] * DT, g.vel[2] * DT]
   const c = contact(g.pos, seg, map)
@@ -60,16 +62,15 @@ function fly(g: Frag, map: MapData): void {
   if (c.normal[1] > 0.5 && Math.hypot(...g.vel) < FRAG.restSpeed) g.vel = [0, 0, 0]
 }
 
-/** Throws the armed grenade: from the eye, 0.5 m along the previous tick's aim; a solid wall (not glass) inside that 0.5 m puts it 0.1 m back from the face with no velocity. */
-function throwFrag(state: SimState, p: Actor, map: MapData): void {
+/** Throws a frag or a smoke: from the eye, 0.5 m along the previous tick's aim; a solid wall (not glass) inside that 0.5 m puts it 0.1 m back from the face with no velocity. */
+function launch(state: SimState, p: Actor, map: MapData, kind: 'frag' | 'smoke', speed: number, fuseTicks: number): void {
   const eye: Vec3 = [p.pos[0], p.pos[1] + eyeHeight(p.stance), p.pos[2]]
   const dir = dirOf(p.aimYaw, p.aimPitch)
   const seg: Vec3 = [dir[0] * MISSILE.muzzle, dir[1] * MISSILE.muzzle, dir[2] * MISSILE.muzzle]
   const c = contact(eye, seg, map)
   const pos = c ? add(add(eye, seg, c.t), c.normal, MISSILE.backOff) : add(eye, seg)
-  const vel: Vec3 = c ? [0, 0, 0] : [dir[0] * FRAG.throwSpeed + 0, dir[1] * FRAG.throwSpeed + 0, dir[2] * FRAG.throwSpeed + 0]
-  state.projectiles.push({ id: state.nextId++, kind: 'frag', ownerId: p.id, pos, vel, fuseTicks: p.grenadeFuse })
-  p.grenadeFuse = 0
+  const vel: Vec3 = c ? [0, 0, 0] : [dir[0] * speed + 0, dir[1] * speed + 0, dir[2] * speed + 0]
+  state.projectiles.push({ id: state.nextId++, kind, ownerId: p.id, pos, vel, fuseTicks })
 }
 
 /**
@@ -94,7 +95,9 @@ export function stepGrenades(state: SimState, frames: Record<number, InputFrame>
     if (!p.alive) p.grenadeFuse = 0
     else if (--p.grenadeFuse === 0) explode(state, p, [p.pos[0], p.pos[1] + eyeHeight(p.stance), p.pos[2]], actors, map, events)
   }
-  for (const g of state.projectiles) if (g.kind === 'frag') g.fuseTicks -= 1
+  for (const g of state.projectiles) if (g.kind === 'frag' || g.kind === 'smoke') g.fuseTicks -= 1
+  for (const c of state.clouds) c.ticksLeft -= 1
+  state.clouds = state.clouds.filter((c) => c.ticksLeft > 0)
 
   // A dead player with no frame given has only a stale `input`: not read (BL-55 rule 3).
   const frame = frames[PLAYER_ID] ?? (p.alive ? p.input : undefined)
@@ -106,12 +109,29 @@ export function stepGrenades(state: SimState, frames: Record<number, InputFrame>
           p.grenades -= 1
           p.grenadeFuse = ticks(FRAG.fuse)
         }
-      } else if (p.grenadeFuse > 0) throwFrag(state, p, map)
+      } else if (p.grenadeFuse > 0) {
+        launch(state, p, map, 'frag', FRAG.throwSpeed, p.grenadeFuse)
+        p.grenadeFuse = 0
+      }
     }
     p.grenadeHeld = g
+    const s = (frame.buttons & buttonMask('smoke')) !== 0
+    if (p.alive && s && !p.smokeHeld && p.smokes > 0) {
+      p.smokes -= 1
+      launch(state, p, map, 'smoke', SMOKE.throwSpeed, ticks(SMOKE.fuse))
+    }
+    p.smokeHeld = s
   }
 
   for (const f of [...state.projectiles]) {
+    if (f.kind === 'smoke') {
+      // BL-201 rule 4: never in the air — the fuse is over AND the canister has come to rest
+      if (f.fuseTicks <= 0 && atRest(f, map)) {
+        state.projectiles.splice(state.projectiles.indexOf(f), 1)
+        const c = blastCentre(f.pos, map)
+        state.clouds.push({ id: f.id, pos: [c[0], c[1] + SMOKE.lift, c[2]], ticksLeft: ticks(SMOKE.duration) })
+      } else fly(f, map)
+    }
     if (f.kind !== 'frag') continue
     const owner = actors.find((a) => a.id === f.ownerId)
     if (f.fuseTicks <= 0) {

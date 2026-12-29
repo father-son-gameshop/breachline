@@ -4,6 +4,7 @@ import * as THREE from 'three'
 import type { SimState } from '../sim/state'
 import { viewDistance } from './look'
 import { kbox, merge } from './geo'
+import { gunClassOf, gunGeometry } from './guns'
 import { figureMaterial, MK } from './surface'
 import { PICKUP_TOKENS } from './tokens'
 import type { FigureDetail } from './world'
@@ -69,6 +70,45 @@ export function createPickupViews(envMap: THREE.Texture | null = null, detail: F
         m.position.set(c.pos[0], c.pos[1] + bob, c.pos[2])
         m.visible = Math.hypot(c.pos[0] - state.player.pos[0], c.pos[1] - state.player.pos[1], c.pos[2] - state.player.pos[2]) <= far // beyond the fog far nothing is drawn (BL-137 rule 5)
       }
+      for (const [id, m] of meshes) {
+        if (live.has(id)) continue
+        group.remove(m)
+        meshes.delete(id)
+      }
+    },
+  }
+}
+
+/** The dropped guns (BL-208 rule 1): one mesh `gun-<id>` per gun in `state.guns`, the class's near third-person geometry lying on its side on the floor. */
+export function createGunViews(envMap: THREE.Texture | null = null, detail: FigureDetail | null = null): Omit<PickupViews, 'update'> & { update(state: SimState): void } {
+  const group = new THREE.Group()
+  group.name = 'droppedGuns'
+  const material = figureMaterial('A', envMap, detail)
+  const meshes = new Map<number, THREE.Mesh>() // a gun never moves or changes: a mesh is placed once
+  return {
+    group,
+    setEnvMap(map) {
+      material.envMap = map
+    },
+    update(state) {
+      const far = viewDistance(state.mapId)
+      for (const g of state.guns) {
+        let m = meshes.get(g.id)
+        if (!m || m.userData.gun !== g) {
+          if (m) group.remove(m) // a new match reuses ids
+          m = new THREE.Mesh(gunGeometry(gunClassOf(g.weapon), 'near'), material)
+          m.name = `gun-${g.id}`
+          m.userData.gun = g
+          m.rotation.z = Math.PI / 2 // on its side: the geometry's +x points up, so its lowest x is the lowest point
+          m.geometry.computeBoundingBox()
+          m.position.set(g.pos[0], g.pos[1] - m.geometry.boundingBox!.min.x, g.pos[2])
+          meshes.set(g.id, m)
+          group.add(m)
+        }
+        m.visible = Math.hypot(g.pos[0] - state.player.pos[0], g.pos[1] - state.player.pos[1], g.pos[2] - state.player.pos[2]) <= far // as a crate
+      }
+      if (meshes.size === state.guns.length) return
+      const live = new Set(state.guns.map((g) => g.id))
       for (const [id, m] of meshes) {
         if (live.has(id)) continue
         group.remove(m)

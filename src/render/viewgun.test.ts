@@ -6,10 +6,11 @@ import { NEUTRAL_TOKENS, TEAM_TOKENS } from './actors'
 import { triangles } from './geo'
 import { glove } from './hands'
 import { GUN_LENGTH, GUN_TOKENS, type GunClass, gunClassOf, gunGeometry, sightBoxOf, silhouette, viewGunGeometry } from './guns'
-import { supportRest } from './gunparts'
+import { GUN_DETAILS, partsOf, supportRest } from './gunparts'
 import { gunRow, rackWindows, RELOAD, restPose, reloadPose, SUPPORT_S0 } from './reload'
-import { CAMO_TOKENS, MK } from './surface'
+import { CAMO_TOKENS, GUN_LOOK, MK } from './surface'
 import { createViewGun, shellHead, VIEW_TOKENS } from './viewgun'
+import { slab } from './kit'
 import { DEFAULT_SETTINGS, verticalFov } from '../settings'
 import { stubDetail } from '../testing/scenes'
 
@@ -73,8 +74,8 @@ describe('first-person gun per class (BL-100)', () => {
     expect(view.object.children.map((o) => o.name).sort()).toEqual(['gun', 'hands', 'mag', 'part', 'support'])
   })
 
-  it("for each of the 11 classes the group's triangles total at most 9,000 and at most the baseline plus 130, gun 900 to 3,800, spare 100 to 1,400, hands plus support 2,000 to 3,000, no mesh empty; for the pistol and the heavypistol the gun and spare floors are read on gun + part + spare (1,022 and 1,152, pinned); the heavypistol's gun + part + spare is 1,152 (within 5), the boltsniper's gun 904 (within 10, at least 900) (BL-155)", () => {
-    const baseline: Record<GunClass, number> = { rifle: 7560, smg: 5274, shotgun: 4786, marksman: 5906, sniper: 5488, lmg: 5510, launcher: 4004, pistol: 3702, stamped: 4388, heavypistol: 3892, boltsniper: 4864 }
+  it("for each of the 11 classes the group's triangles are at least today's total plus 300 and at most plus 2,500, total at most 12,000, gun 900 to 6,000, spare 100 to 2,200, hands plus support 2,000 to 3,000, no mesh empty; for the pistol and the heavypistol the gun and spare floors are read on gun + part + spare (BL-155, BL-198)", () => {
+    const today: Record<GunClass, number> = { rifle: 7592, smg: 5338, shotgun: 4834, marksman: 6002, sniper: 5548, lmg: 5574, launcher: 4124, pistol: 3726, stamped: 4408, heavypistol: 3904, boltsniper: 4876 }
     const seen = new Set<GunClass>()
     for (const id of ALL_GUNS) {
       const cls = gunClassOf(id)
@@ -84,23 +85,19 @@ describe('first-person gun per class (BL-100)', () => {
       const slide = cls === 'pistol' || cls === 'heavypistol' // the slide mover took its triangles out of gun and spare: the floors are read on the three together
       const [gunF, spareF] = slide ? [gun + t(g.part) + spare, gun + t(g.part) + spare] : [gun, spare]
       expect(gunF, `${id} gun`).toBeGreaterThanOrEqual(900)
-      expect(gun, `${id} gun`).toBeLessThanOrEqual(3800)
+      expect(gun, `${id} gun`).toBeLessThanOrEqual(6000)
       expect(hands + support, `${id} hands plus support`).toBeGreaterThanOrEqual(2000)
       expect(hands + support, `${id} hands plus support`).toBeLessThanOrEqual(3000)
       expect(spareF, `${id} spare`).toBeGreaterThanOrEqual(100)
-      expect(spare, `${id} spare`).toBeLessThanOrEqual(1400)
+      expect(spare, `${id} spare`).toBeLessThanOrEqual(2200)
       for (const m of [g.hands, g.support, g.mag, g.part, g.part2, g.gun, g.spare]) if (m) expect(t(m), id).toBeGreaterThan(0)
       const total = gun + spare + hands + support + t(g.mag) + t(g.part) + t(g.part2)
-      expect(total, id).toBeLessThanOrEqual(9000)
-      expect(total, id).toBeLessThanOrEqual(baseline[cls] + 130)
+      expect(total, id).toBeLessThanOrEqual(12_000)
+      expect(total, id).toBeGreaterThanOrEqual(today[cls] + 300)
+      expect(total, id).toBeLessThanOrEqual(today[cls] + 2500)
       seen.add(cls)
     }
     expect([...seen].sort()).toEqual([...CLASSES].sort())
-    const sum = (c: GunClass): number => triangles(viewGunGeometry(c).gun) + triangles(viewGunGeometry(c).part!) + (viewGunGeometry(c).spare ? triangles(viewGunGeometry(c).spare!) : 0)
-    expect(Math.abs(sum('heavypistol') - 1152)).toBeLessThanOrEqual(5)
-    expect(Math.abs(triangles(viewGunGeometry('boltsniper').gun) - 904)).toBeLessThanOrEqual(10)
-    expect(triangles(viewGunGeometry('boltsniper').gun)).toBeGreaterThanOrEqual(900)
-    expect(sum('pistol')).toBe(1022)
     expect(viewGunGeometry('pistol').spare).toBeNull()
   })
 
@@ -151,70 +148,70 @@ describe('first-person gun per class (BL-100)', () => {
   })
 
   it('mover contents (BL-155): per class, each first-person mesh (gun, spare, mag, part, part2) holds exactly the pinned triangles inside the pinned bounding box (x0, y0, z0, x1, y1, z1), so a part of the gun that sits under a mover tag by mistake (the smg trigger guard, the AK-47 grip cap) fails', () => {
-    // triangles and box of the model frame, measured at the build of the fix (the totals per class equal the baseline of BL-155)
+    // triangles and box of the model frame, measured at the build of the first-person detail (BL-198; the box trigger left out in the review fix, -32 on the seven guard() classes)
     const MESHES: Record<GunClass, Record<string, [number, number[]]>> = {
   rifle: {
-    gun: [3212, [-0.0345, -0.158, -0.7, 0.0345, 0.0505, 0.0025]],
-    spare: [1288, [-0.0275, 0.0295, -0.634, 0.0345, 0.104, -0.19]],
-    mag: [252, [-0.014, -0.2195, -0.3952, 0.014, -0.0591, -0.32]],
-    part: [160, [-0.036, 0.0408, -0.2245, 0.036, 0.065, -0.1995]], // Amended 2026-12-20 (rack readability, 5b): the handle is a T-bar on the top, behind the optic (it was a side plate on the right: 128)
+    gun: [4064, [-0.0345, -0.158, -0.7, 0.0345, 0.0505, 0.0025]],
+    spare: [1492, [-0.0275, 0.0295, -0.634, 0.0345, 0.104, -0.19]],
+    mag: [540, [-0.0155, -0.2195, -0.3952, 0.0155, -0.0591, -0.32]],
+    part: [160, [-0.036, 0.0408, -0.2245, 0.036, 0.065, -0.1995]],
   },
   smg: {
-    gun: [1506, [-0.0265, -0.109, -0.45, 0.03, 0.036, 0]],
-    spare: [704, [-0.0178, 0.034, -0.285, 0.0178, 0.079, -0.035]],
-    mag: [288, [-0.0148, -0.1733, -0.1827, 0.0148, -0.0298, -0.135]],
-    part: [160, [-0.0335, 0.0465, -0.1465, 0.0335, 0.0645, -0.1235]], // T-bar behind the optic (it was 96)
+    gun: [3226, [-0.0265, -0.109, -0.45, 0.03, 0.036, 0.0025]],
+    spare: [844, [-0.0178, 0.034, -0.285, 0.0178, 0.079, -0.035]],
+    mag: [768, [-0.0151, -0.1733, -0.1827, 0.0151, -0.0298, -0.135]],
+    part: [160, [-0.0335, 0.0465, -0.1465, 0.0335, 0.0645, -0.1235]],
   },
   shotgun: {
-    gun: [1790, [-0.0268, -0.085, -0.72, 0.031, 0.046, 0]],
-    spare: [316, [-0.01, 0.029, -0.712, 0.01, 0.05, -0.24]],
+    gun: [2966, [-0.0268, -0.0858, -0.72, 0.031, 0.046, 0.0025]],
+    spare: [608, [-0.01, 0.029, -0.712, 0.01, 0.05, -0.2379]],
     mag: [48, [-0.0095, -0.0095, -0.025, 0.0095, 0.0095, 0.025]],
   },
   marksman: {
-    gun: [1846, [-0.0448, -0.1159, -0.72, 0.0448, 0.062, 0]],
-    spare: [1116, [-0.0247, 0.0336, -0.57, 0.042, 0.1005, -0.138]],
-    mag: [252, [-0.0148, -0.1578, -0.3349, 0.0148, -0.0371, -0.2702]],
-    part: [108, [-0.0335, 0.058, -0.0865, 0.0335, 0.0726, -0.0635]], // T-bar behind the scope, on the cheek rest (it was 12)
+    gun: [2866, [-0.0448, -0.1159, -0.72, 0.0448, 0.062, 0.0025]],
+    spare: [1748, [-0.0247, 0.0336, -0.57, 0.042, 0.1005, -0.138]],
+    mag: [444, [-0.0148, -0.1578, -0.3349, 0.0148, -0.0371, -0.2702]],
+    part: [108, [-0.0335, 0.058, -0.0865, 0.0335, 0.0726, -0.0635]],
   },
   sniper: {
-    gun: [1464, [-0.022, -0.12, -0.72, 0.022, 0.064, 0]],
-    spare: [1140, [-0.039, 0.0316, -0.361, 0.0515, 0.122, -0.098]],
+    gun: [2824, [-0.0229, -0.12, -0.72, 0.0223, 0.064, 0.0025]],
+    spare: [1980, [-0.039, 0.0316, -0.361, 0.0515, 0.122, -0.098]],
     mag: [60, [-0.006, -0.021, -0.0384, 0.006, 0.021, 0.0384]],
     part: [204, [0.0158, -0.0015, -0.259, 0.0835, 0.0175, -0.241]],
   },
   lmg: {
-    gun: [2006, [-0.056, -0.1259, -0.72, 0.056, 0.052, 0]],
-    spare: [132, [-0.014, 0.04, -0.63, 0.014, 0.1, -0.4]],
-    mag: [432, [-0.052, -0.147, -0.345, 0.0585, -0.04, -0.255]],
-    part: [164, [-0.026, 0.04, -0.33, 0.026, 0.058, -0.2]],
-    part2: [160, [-0.0365, 0.04, -0.1535, 0.0365, 0.067, -0.1305]], // T-bar behind the cover (it was 96)
+    gun: [3538, [-0.056, -0.1259, -0.72, 0.056, 0.052, 0.0025]],
+    spare: [272, [-0.014, 0.04, -0.63, 0.014, 0.1, -0.4]],
+    mag: [624, [-0.056, -0.147, -0.345, 0.0585, -0.04, -0.255]],
+    part: [300, [-0.0286, 0.04, -0.33, 0.026, 0.058, -0.2]],
+    part2: [160, [-0.0365, 0.04, -0.1535, 0.0365, 0.067, -0.1305]],
   },
   launcher: {
-    gun: [1216, [-0.082, -0.1657, -0.7, 0.082, 0.082, 0]],
-    spare: [108, [-0.012, 0.0585, -0.59, 0.012, 0.1085, -0.2]],
+    gun: [3412, [-0.082, -0.1657, -0.7, 0.082, 0.082, 0.0024]],
+    spare: [388, [-0.012, 0.0585, -0.59, 0.012, 0.1085, -0.2]],
     mag: [120, [-0.085, -0.085, -0.14, 0.085, 0.085, 0]],
   },
   pistol: {
-    gun: [670, [-0.0175, -0.135, -0.18, 0.0175, 0.026, -0.01]],
+    gun: [1070, [-0.0175, -0.135, -0.18, 0.0175, 0.026, -0.01]],
     mag: [24, [-0.012, -0.125, -0.056, 0.012, -0.034, -0.026]],
-    part: [352, [-0.0158, -0.012, -0.16, 0.0158, 0.0415, 0]],
+    part: [472, [-0.0158, -0.012, -0.16, 0.0158, 0.0415, 0]],
   },
   stamped: {
-    gun: [1412, [-0.0185, -0.1042, -0.7, 0.0185, 0.0326, 0]],
-    spare: [108, [-0.007, -0.0072, -0.6801, 0.007, 0.0414, -0.3643]],
-    mag: [136, [-0.0145, -0.1511, -0.4152, 0.0145, -0.0159, -0.3102]],
-    part: [72, [-0.045, 0.0294, -0.2885, 0.045, 0.0334, -0.2465]], // a flat plate on the dust cover (it was 52)
+    gun: [2656, [-0.0223, -0.1042, -0.7, 0.0203, 0.0326, 0.0025]],
+    spare: [272, [-0.0099, -0.0072, -0.6801, 0.0099, 0.0414, -0.3643]],
+    mag: [1000, [-0.0145, -0.1511, -0.4152, 0.0145, -0.0159, -0.3102]],
+    part: [72, [-0.045, 0.0294, -0.2885, 0.045, 0.0334, -0.2465]],
   },
   heavypistol: {
-    gun: [768, [-0.0176, -0.105, -0.26, 0.0175, 0.0124, 0]],
+    gun: [1136, [-0.0176, -0.105, -0.26, 0.0175, 0.0124, 0]],
     spare: [96, [-0.008, 0.009, -0.248, 0.008, 0.0132, -0.1112]],
     mag: [72, [-0.013, -0.1313, -0.0867, 0.013, -0.0528, -0.0065]],
-    part: [288, [-0.0152, -0.0143, -0.1113, 0.0152, 0.0169, -0.0303]],
+    part: [516, [-0.0158, -0.0143, -0.1113, 0.0158, 0.0169, -0.0303]],
   },
   boltsniper: {
-    gun: [904, [-0.0207, -0.0999, -0.72, 0.0207, 0.0105, -0.0003]],
-    spare: [944, [-0.0215, 0.001, -0.4665, 0.0215, 0.0765, -0.1812]],
-    mag: [84, [-0.0135, -0.0743, -0.3208, 0.0135, -0.0013, -0.2552]],
+    gun: [2244, [-0.0216, -0.0999, -0.72, 0.0216, 0.0105, 0.0025]],
+    spare: [1088, [-0.0215, 0.001, -0.4665, 0.0215, 0.0765, -0.1812]],
+    mag: [372, [-0.0136, -0.0743, -0.3208, 0.0136, -0.0013, -0.2552]],
     part: [264, [0.0127, -0.0193, -0.2279, 0.0693, 0.0065, -0.1907]],
   },
     }
@@ -229,6 +226,17 @@ describe('first-person gun per class (BL-100)', () => {
         const b = bbox(geo)
         ;[b.min.x, b.min.y, b.min.z, b.max.x, b.max.y, b.max.z].forEach((v, i) => expect(v, `${cls} ${name} box ${i}`).toBeCloseTo(box[i]!, 4))
       }
+    }
+  })
+
+  it('a first-person gun has one trigger: the box trigger of the near and far gun is left out where the curved one is drawn (BL-198)', () => {
+    // guard(): z of its two roots and y of its top and bottom, per class that calls it
+    const GUARD: [GunClass, number, number, number][] = [['rifle', -0.236, -0.056, -0.102], ['smg', -0.108, -0.03, -0.068], ['shotgun', -0.2, -0.04, -0.085], ['marksman', -0.215, -0.04, -0.082], ['sniper', -0.235, -0.032, -0.07], ['lmg', -0.2, -0.04, -0.075], ['pistol', -0.07, -0.02, -0.049]]
+    for (const [cls, a, ytop, ybot] of GUARD) {
+      // the vertices of that box trigger, built with guard()'s own numbers, must not all be in the gun mesh
+      const box = sample(slab([-0.003, 0.003, ybot + 0.012, ytop, a - 0.028, a - 0.036], 0.001, 0, 0, 1))
+      const gun = sample(viewGunGeometry(cls).gun)
+      expect(box.filter((v) => gun.some((g) => g.distanceTo(v) < 1e-6)).length, cls).toBe(0)
     }
   })
 
@@ -492,13 +500,15 @@ describe('first-person gun per class (BL-100)', () => {
         // The first-person shotgun's side-saddle shells (z -0.10 to -0.153, half of them in the zone, and the widest |x| 0.025 is theirs) are allowed as metal-kind brass,
         // like the sling stud (owner decision 2026-12-09, picture gate; BL-100).
         const brass = new Set(tokenIndices(g, GUN_TOKENS.brass))
+        // BL-196: the shotgun's and the Longwatch's stocks are oiled wood in first person
+        const wood = new Set(cls === 'shotgun' || cls === 'sniper' ? tokenIndices(g, GUN_TOKENS.wood) : [])
         const mk = g.getAttribute('mk')
         let inZone = 0
         for (let i = 0; i < p.count; i++) {
           if (p.getZ(i) < end) continue
           inZone++
           expect(tube.has(i), `${cls} stock vertex ${i} is not the tan tube token`).toBe(false)
-          expect(soft.has(i) || ((body.has(i) || (cls === 'shotgun' && brass.has(i))) && mk.getX(i) === MK.metal), `${cls} stock vertex ${i} is polymer, fabric, a metal stud or a brass shell`).toBe(true)
+          expect(soft.has(i) || (wood.has(i) && mk.getX(i) === MK.wood) || ((body.has(i) || (cls === 'shotgun' && brass.has(i))) && mk.getX(i) === MK.metal), `${cls} stock vertex ${i} is polymer, fabric, a metal stud or a brass shell`).toBe(true)
           expect(Math.abs(p.getX(i)), `${cls} stock vertex ${i} width`).toBeLessThanOrEqual(0.026)
         }
         expect(inZone, `${cls} stock zone`).toBeGreaterThan(100)
@@ -1634,6 +1644,27 @@ describe('the shot cycle of the Longwatch and the AWP in the view gun (BL-162)',
   const v3 = (o: THREE.Object3D): number[] => o.position.toArray()
   const restHands = (f: Fresh): number[] => v3(mesh(f.view, 'hands'))
 
+  it('after a take the first-person gun is the taken gun', () => {
+    const f = fresh()
+    equip(f.state.player, 'awp', 'p10') // as the sim leaves it after a take: the new gun in hand, the switch lock running out
+    for (let k = 1; k <= 30; k++) frame(f, 100 + k, 1 / 60, k === 1 ? [{ type: 'gun_pickup', tick: 101, actorId: 1, weapon: 'awp', pos: [0, 0, 0] }] : [])
+    const want = fresh('awp')
+    expect(f.view.muzzleCamera(new THREE.Vector3()).z).toBeCloseTo(want.view.muzzleCamera(new THREE.Vector3()).z, 3)
+    expect(mesh(f.view, 'part').geometry).toBe(mesh(want.view, 'part').geometry)
+  })
+
+  it('a take of a bolt gun of the same id mid-bolt ends the old bolt pose', () => {
+    const f = fresh('awp')
+    play(f, 22, 'awp')
+    const rest = fresh('awp')
+    expect(restHands(f)).not.toEqual(restHands(rest))
+    f.state.player.lastShotWeapon = null
+    frame(f, 123, 1 / 60, [{ type: 'gun_pickup', tick: 123, actorId: 1, weapon: 'awp', pos: [0, 0, 0] }])
+    expect(restHands(f)).toEqual(restHands(rest))
+    frame(f, 124)
+    expect(restHands(f)).toEqual(restHands(rest))
+  })
+
   it("a shot event of the player's Longwatch starts the cycle: at s = 22 the group draws the rest pose plus the cycle pose, at s = 44 the rest pose within 1e-9 and at once (a frame at s = 44 with dt 0.1 shows the rest pose, not a fading one); a shot of another gun or another actor starts none; with MOTION.enabled false or BOLT_FX.enabled false the pose is the rest pose", () => {
     const f = fresh()
     play(f, 22)
@@ -1880,5 +1911,57 @@ describe('the shot cycle of the Longwatch and the AWP in the view gun (BL-162)',
     expect(meshes.length).toBeGreaterThanOrEqual(5)
     expect(meshes.length).toBeLessThanOrEqual(7)
     expect(meshes.map((m) => m.name).sort()).toEqual(['gun', 'hands', 'mag', 'part', 'spare', 'support'])
+  })
+})
+
+describe('first-person gun detail, wood and metal (BL-196 to BL-198)', () => {
+  it('for each of the 11 classes every name of GUN_DETAILS is on at least one first-person part and on no near or far part', () => {
+    for (const cls of CLASSES) {
+      const names = (level: 'fp' | 'near' | 'far'): Set<string> => new Set(partsOf(cls, level).map(({ g }) => g.userData.detail as string | undefined).filter((n): n is string => !!n))
+      expect([...names('fp')].sort(), cls).toEqual([...GUN_DETAILS[cls]].sort())
+      expect([...names('near'), ...names('far')], cls).toEqual([])
+    }
+  })
+
+  it('the butt end of every class with a stock has metal vertices and at least 4 distinct rib heights within 2.5 mm of z 0', () => {
+    for (const cls of ['rifle', 'stamped', 'marksman', 'sniper', 'boltsniper', 'smg', 'shotgun', 'lmg'] as GunClass[]) {
+      const parts = partsOf(cls, 'fp').filter(({ g }) => g.userData.detail === 'butt').map(({ g }) => g)
+      expect(parts.some((g) => g.getAttribute('mk').getX(0) === MK.metal), `${cls} metal`).toBe(true)
+      const heights = new Set<number>()
+      for (const g of parts) {
+        const b = bbox(g)
+        expect(b.max.z, `${cls} stands out`).toBeLessThanOrEqual(0.0025 + 1e-6)
+        expect(Math.max(-b.min.x, b.max.x), `${cls} width`).toBeLessThanOrEqual(0.026)
+        const size = b.getSize(new THREE.Vector3())
+        if (size.y < 0.005 && size.x > 0.01 && b.max.z > 0) heights.add(Math.round(((b.min.y + b.max.y) / 2) * 1000))
+      }
+      expect(heights.size, `${cls} rib heights`).toBeGreaterThanOrEqual(4)
+    }
+  })
+
+  it("in first person the shotgun's stock, wrist, forend and bands and the Longwatch's stock are GUN_TOKENS.wood of kind wood, every wood vertex has that token, and no other vertex of the two classes is kind wood (BL-196)", () => {
+    const token = new THREE.Color(GUN_TOKENS.wood)
+    for (const [cls, tags, count] of [['shotgun', ['stock', 'wrist', 'forend'], 14], ['sniper', ['stock'], 1]] as const) {
+      const woodParts = partsOf(cls, 'fp').filter(({ g }) => g.getAttribute('mk').getX(0) === MK.wood)
+      // the Longwatch: the stock loft alone; the shotgun: the stock loft, 5 bands, the wrist and the forend loft with its 6 ribs
+      expect(woodParts.length, cls).toBe(count)
+      for (const { g } of woodParts) {
+        expect(tags, `${cls} wood part tag`).toContain(g.userData.tag)
+        const c = g.getAttribute('color')
+        const mk = g.getAttribute('mk')
+        for (let i = 0; i < c.count; i++) {
+          expect(mk.getX(i), cls).toBe(MK.wood)
+          expect([c.getX(i) - token.r, c.getY(i) - token.g, c.getZ(i) - token.b].every((d) => Math.abs(d) < 1e-4), `${cls} wood colour`).toBe(true)
+        }
+      }
+    }
+  })
+
+  it('uGun is 1 and envMapIntensity 1.2 on the gun meshes\' material only; the hands material has 0 and 0.45', () => {
+    const { view } = viewWith('kestrel')
+    const gun = mesh(view, 'gun').material as THREE.MeshStandardMaterial
+    const hands = mesh(view, 'hands').material as THREE.MeshStandardMaterial
+    expect([gun.userData.uGun.value, gun.envMapIntensity]).toEqual([1, GUN_LOOK.envMapIntensity])
+    expect([hands.userData.uGun.value, hands.envMapIntensity]).toEqual([0, 0.45])
   })
 })

@@ -1,9 +1,11 @@
 // Pure read-only helpers for render, ui and audio (C2).
+import { eyeHeight } from './movement'
+import { smokeBlocks } from './smoke'
 import type { MapData } from '../map/map'
-import type { SimState, Team } from './state'
+import type { Actor, SimState, Team } from './state'
 import { allActors } from './state'
 export { magFor } from './state' // the effective magazine size is a pure read; render and audio may read it only through here (architecture.test.ts)
-import { ADS_ZOOM, BOT, DEATH, FEEDBACK, RADAR, SCOPE_GUNS, TICK_RATE, WORLD, guardReach, ticks } from './tuning'
+import { ADS_ZOOM, BOT, DEATH, FEEDBACK, GUN_DROPS, PISTOLS, PRICES, RADAR, ROUNDS, SCOPE_GUNS, TICK_RATE, WORLD, guardReach, ticks } from './tuning'
 import { spreadRad, zoomOf } from './weapons'
 
 /** Floor number (1 = ground) of a height y; the slab offset is a tolerance so a body just under a floor's top counts as that floor (BL-95). */
@@ -175,7 +177,8 @@ function wallBoxes(map: MapData): [number, number, number, number][] {
     for (const b of map.boxes) {
       const [x0, y0, z0] = b.min
       const [x1, y1, z1] = b.max
-      if (y1 < RADAR.wallTop || y1 - y0 < RADAR.wallThick || b.material === 'glass') continue
+      if (y1 < (map.floorTop ?? 0) + RADAR.wallTop || y1 - y0 < RADAR.wallThick || b.material === 'glass') continue
+      if (map.floorTop !== undefined && y0 > map.floorTop) continue // a roof or a header over a way through (BL-209 rule 9)
       if (flights.some((f) => x0 >= f.x0 && x1 <= f.x1 && z0 >= f.z0 && z1 <= f.z1)) continue
       list.push([x0, z0, x1, z1])
     }
@@ -218,4 +221,64 @@ export function radarModel(state: SimState, map: MapData, viewerId: number): Rad
     })
   }
   return { radius, blips, walls }
+}
+
+/** BL-201 rule 7: the living player's eye is inside a smoke cloud. */
+export function inSmoke(state: SimState): boolean {
+  const p = state.player
+  const eye: [number, number, number] = [p.pos[0], p.pos[1] + eyeHeight(p.stance), p.pos[2]]
+  return p.alive && smokeBlocks(state.clouds, eye, eye)
+}
+
+/**
+ * BL-207 rule 4: the dropped gun E would take in the step of `tick` (default: the next one), or null: a living actor, phase live, switch lock 0,
+ * the nearest gun at most `GUN_DROPS.radius` away (3D), a tie to the lowest id (`guns` is in id order). A gun is not taken in its drop tick.
+ */
+export function gunInReach(state: SimState, a: Actor, tick: number = state.tick + 1): SimState['guns'][number] | null {
+  if (!a.alive || state.phase !== 'live' || a.switchLock > 0) return null
+  let best: SimState['guns'][number] | null = null
+  let bestD: number = GUN_DROPS.radius + 1e-9
+  for (const g of state.guns) {
+    const d = Math.hypot(a.pos[0] - g.pos[0], a.pos[1] - g.pos[1], a.pos[2] - g.pos[2])
+    if (g.dropTick < tick && tick - g.dropTick < GUN_DROPS.lifeTicks && (best ? d < bestD : d <= bestD)) [best, bestD] = [g, d]
+  }
+  return best
+}
+
+/** BL-215 rule 2: buying is open in the freeze and the first 15 s of the round, to a living player within 8 m (flat) of a pad of his team. */
+export function buyOpen(state: SimState, map: MapData): boolean {
+  const r = state.round
+  const p = state.player
+  if (!r || state.phase !== 'live' || !p.alive || r.over > 0) return false
+  if (r.freeze === 0 && ticks(ROUNDS.time) - state.timeLeft >= ticks(ROUNDS.buy)) return false
+  return map.spawns.some((s) => s.team === p.team && Math.hypot(s.pos[0] - p.pos[0], s.pos[2] - p.pos[2]) <= ROUNDS.buyRange)
+}
+
+/** The match money and the bought guns the player holds, in the shape of the economy session (BL-216); `side` is null with only the P-10. */
+export function roundWallet(state: SimState): { money: number; main: string | null; side: string | null } {
+  const l = state.player.loadout
+  const guns = l ? [l.primary, l.primary2, l.secondary].filter((g): g is string => g !== null) : []
+  return { money: state.round?.money ?? 0, main: guns.find((g) => !PISTOLS.includes(g)) ?? null, side: guns.find((g) => g !== 'p10' && PISTOLS.includes(g)) ?? null }
+}
+
+export type RoundBuy = { ok: true } | { ok: false; reason: 'not_for_sale' | 'not_in_window' | 'owned' | 'not_enough_money' }
+
+export function buyCheck(state: SimState, map: MapData, id: string): RoundBuy {
+  if (id === 'p10' || !Object.hasOwn(PRICES, id)) return { ok: false, reason: 'not_for_sale' }
+  if (!buyOpen(state, map)) return { ok: false, reason: 'not_in_window' }
+  const l = state.player.loadout
+  if (l && [l.primary, l.primary2, l.secondary].includes(id)) return { ok: false, reason: 'owned' }
+  return state.round!.money < PRICES[id]! ? { ok: false, reason: 'not_enough_money' } : { ok: true }
+}
+
+/**
+ * BL-217: the teammate the camera of a dead player follows on an `elimination` map: `current` while he lives, the next living one (by id, wrapping)
+ * on a click or when he dies. With none alive it stays `current`. null: the camera is the player's.
+ */
+export function watchTarget(state: SimState, map: MapData, current: number | null, next: boolean): number | null {
+  if (!map.elimination || state.player.alive) return null
+  const ids = state.bots.filter((b) => b.alive && b.team === state.player.team).map((b) => b.id)
+  if (ids.length === 0) return current
+  if (current !== null && ids.includes(current) && !next) return current
+  return ids.find((id) => id > (current ?? 0)) ?? ids[0]!
 }

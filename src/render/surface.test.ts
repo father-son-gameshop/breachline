@@ -9,6 +9,7 @@ import { crateGeometry } from './pickups'
 import * as surface from './surface'
 import { CAMO_TOKENS, figureMaterial, MK, MK_LOOK, WEBBING_PERIOD } from './surface'
 import { stubDetail } from '../testing/scenes'
+import { GUN_TOKENS, HANDLE_STEEL } from './tokens'
 import { FIGURE_DETAIL } from './world'
 
 const squash = (s: string): string => s.replace(/\s+/g, '')
@@ -82,8 +83,8 @@ describe('figure surface (BL-104)', () => {
       expect(text).not.toContain('modelMatrix')
       expect(text.toLowerCase()).not.toMatch(/utime|time/)
     }
-    // BL-107 adds the five detail samplers and uDetail, BL-124 the two wood samplers; there is still no time uniform
-    expect(Object.keys(patched(figureMaterial('A', null)).after.uniforms).sort()).toEqual(['camo0', 'camo1', 'camo2', 'camo3', 'tFab', 'tLea', 'tMet', 'tPoly', 'tWeb', 'tWood', 'tWoodD', 'uDetail'])
+    // BL-107 adds the five detail samplers and uDetail, BL-124 the two wood samplers; BL-197 the two gun metal samplers, uGun and the worn colour; there is still no time uniform
+    expect(Object.keys(patched(figureMaterial('A', null)).after.uniforms).sort()).toEqual(['camo0', 'camo1', 'camo2', 'camo3', 'gunWorn', 'tFab', 'tGunD', 'tGunR', 'tLea', 'tMet', 'tPoly', 'tWeb', 'tWood', 'tWoodD', 'uDetail', 'uGun'])
   })
 
   it('CAMO_TOKENS has four tones per team as listed in BL-98, the two palettes differ, and every tone is at least 20 CIE76 from both team tokens', () => {
@@ -130,7 +131,8 @@ describe('figure surface (BL-104)', () => {
     // the weighted sum of the three projections, divided by the weights used, divided by the mean: texel == mean gives exactly 1.0
     expect(frag).toContain('returnc/ws/max(textureLod(tWoodD,vec2(0.5),10.0).rgb,vec3(0.02));')
     expect(frag).toContain('if(k<8.5||k>9.5)returnvec3(1.0);')
-    expect(frag).toContain('if(uDetail>0.0)diffuseColor.rgb*=blWoodAlbedo(blK);')
+    expect(frag).toContain('if(uDetail>0.0){vec3wa=blWoodAlbedo(blK);')
+    expect(frag).toContain('diffuseColor.rgb*=wa;}')
     // 10 = log2(1024): the 1 x 1 mip of the scan; the size 1024 is pinned in textures.test.ts
   })
 
@@ -150,7 +152,8 @@ describe('figure surface (BL-104)', () => {
     expect(FIGURE_DETAIL.woodAxes).toEqual({ x: 'zy', y: 'zx', z: 'xy' })
     const frag = squash(patched(figureMaterial('A', null)).after.fragmentShader)
     expect(frag).toContain('textureGrad(tWoodD,q.zx,qx.zx,qy.zx)')
-    expect(frag).toContain('(wd?q.zx:q.xz)')
+    expect(frag).toContain('boolga=wd||gm;')
+    expect(frag).toContain('(ga?q.zx:q.xz)')
     // the amplitude chain takes each strength from the table: poly, then wood (wd), then the others
     const g = (n: number): string => (Number.isInteger(n) ? n.toFixed(1) : String(n))
     const S = FIGURE_DETAIL.strength
@@ -192,6 +195,40 @@ describe('figure surface (BL-104)', () => {
     expect(FIGURE_DETAIL.packOfKind.wood).toBe('black_walnut_veneer_01')
     expect(run(surface.detailKindGlsl({ ...FIGURE_DETAIL.packOfKind, wood: null }), MK.wood)).toEqual({ sampler: 'none', scale: 0 })
     expect(squash(patched(figureMaterial('A', null)).after.fragmentShader).includes(squash(glsl)), 'the material uses it').toBe(true)
+  })
+
+  it('GUN_LOOK holds the gun numbers, the patched shader has uGun, tGunD and tGunR, uGun is 0 on a new figureMaterial, and every gun rule is behind uGun (BL-196, BL-197)', () => {
+    expect(surface.GUN_LOOK).toEqual({
+      perMetre: 2.5, strip: { from: 0.32, width: 0.44 }, colour: 1, contrast: 1.8, neutral: 0.6, lift: 1.6, polyLift: 1.55,
+      roughness: 0.38, roughMin: 0.22, roughMax: 0.7, metalness: 0.7, envMapIntensity: 1.2, glint: 0.25, glintPower: 24,
+      wornColour: 0x8a8a86, wornMix: 0.6, wornRoughness: 0.3, keepColour: 0.75,
+      wood: { grain: 1.8, darken: 0.8, figure: 0.9, glint: 0.07, roughness: 0.3, wornColour: 1.6, wornRoughness: 0.7 },
+    })
+    const m = figureMaterial('A', null)
+    expect(m.userData.uGun.value).toBe(0)
+    const { after } = patched(m)
+    expect(after.uniforms.uGun).toBe(m.userData.uGun)
+    const frag = squash(after.fragmentShader)
+    // every switch of the gun look reads uGun: the flag of the metal, the colour and worn block, the wood finish, the polymer lift and the bump
+    for (const rule of ['boolblGm=uGun>0.0&&blIsMetal(blK);', 'if(uGun>0.0){blGunS=blGunMaps();', 'if(uGun>0.0&&blK>8.5&&blK<9.5)wa=', 'elseif(uGun>0.0&&blK>2.5&&blK<3.5)diffuseColor.rgb*=1.55*(1.0+0.6*blWorn);', 'elseif(uGun>0.0&&blK>8.5)roughnessFactor=', 'if(blGm||uGun>0.0&&blK>8.5){', 'boolgm=uGun>0.0&&blIsMetal(k);']) expect(frag, rule).toContain(rule)
+    // a set without the gun pair binds the flat stand-ins: the gun keeps lift, shine and wear
+    const d = stubDetail()
+    const u = patched(figureMaterial('A', null, { fab: d.fab, web: d.web, lea: d.lea, poly: d.poly, met: d.met })).after.uniforms
+    for (const name of ['tGunD', 'tGunR']) expect((u[name]!.value as unknown as THREE.DataTexture).image.width, name).toBe(1)
+  })
+
+  it('brass keeps its colour on the first-person gun: a token more saturated than GUN_LOOK.keepColour gets no neutral, no worn grey and no grey edge, and only brass of the metal tokens is that saturated (BL-197)', () => {
+    const frag = squash(patched(figureMaterial('A', null)).after.fragmentShader)
+    for (const rule of ['boolblKeep=blGm&&blSat(diffuseColor.rgb)>0.75;', 'blLum(diffuseColor.rgb)),blKeep?0.0:0.6);', 'gunWorn,blKeep?0.0:0.6*blWorn);', 'if(!blKeep&&(blK>3.5']) expect(frag, rule).toContain(rule)
+    const sat = (hex: number): number => {
+      const c = new THREE.Color(hex) // linear, as the vertex colours are
+      return (Math.max(c.r, c.g, c.b) - Math.min(c.r, c.g, c.b)) / Math.max(c.r, c.g, c.b)
+    }
+    for (const [name, hex] of Object.entries({ ...GUN_TOKENS, handle: HANDLE_STEEL })) if (name !== 'wood') expect(sat(hex) > surface.GUN_LOOK.keepColour, name).toBe(name === 'brass')
+  })
+
+  it("the gun metal's mip level is the geometric mean of the two derivatives, not the smaller one, which shimmered at a slant (BL-197)", () => {
+    expect(squash(patched(figureMaterial('A', null)).after.fragmentShader)).toContain('floatlod=0.5*log2(max(sqrt(dot(ux,ux)*dot(uy,uy))*')
   })
 
   it('the patched fragment source carries the numbers of MK_LOOK and the periods: in the lines the patch adds to the standard fragment source of three.js (not the stock chunks, which hold 0.6274, 0.0880, 0.429043 and 0.5538 themselves), compared with whitespace removed, it contains the literals 0.92, 0.62, 0.42, 0.55, 0.08 and 0.78 (the roughness and metalness numbers of MK_LOOK) and the period 0.038 (the shader writes the second with its trailing zero), and no rail tooth period', () => {

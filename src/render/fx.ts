@@ -459,10 +459,11 @@ export function createFx(deps: FxDeps): Fx {
           burst('spark', ev.pos, Math.round(rr(seed, FX.blast.sparks)), 9, 7, 0.9, 0.07, seed)
         }
       }
-      // missile smoke trail (B3): FX.blast.trail points per second per missile, whatever the frame rate (a render-local time accumulator per projectile id), each living 1 s
+      // missile smoke trail (B3), also behind a thrown smoke canister (BL-201 rule 3): FX.blast.trail points per second per missile, whatever the frame rate (a render-local time accumulator per projectile id), each living 1 s
       const live = new Set<number>()
       for (const pr of state.projectiles) {
-        if (pr.kind !== 'missile') continue
+        if (pr.kind !== 'missile' && pr.kind !== 'smoke') continue
+        if (pr.kind === 'smoke' && pr.vel[0] === 0 && pr.vel[1] === 0 && pr.vel[2] === 0) continue
         live.add(pr.id)
         const acc = trailAcc.get(pr.id) ?? 1 / FX.blast.trail // the first frame of a missile gives its first point
         const n = Math.floor(acc * FX.blast.trail + 1e-9)

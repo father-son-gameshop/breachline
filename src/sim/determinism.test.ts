@@ -11,13 +11,15 @@ import { step } from './step'
  * 1800 ticks of a scripted match with shooting: sprint, jump, crouch, fire bursts, ADS, reloads and three weapon switches (slot 1 to 2 to 3 to 1, so `slot` and `mags` are replayed),
  * against three test enemies in front of the spawn. The same seed and the same InputFrames must give the same state and events.
  */
-function run(seed: number, primary = 'kestrel'): { state: SimState; events: SimEvent[]; pickupsByTick: SimState['pickups'][] } {
+function run(seed: number, primary = 'kestrel', armed = false): { state: SimState; events: SimEvent[]; pickupsByTick: SimState['pickups'][]; gunsByTick: SimState['guns'][] } {
   const s = createState(saltworks, { mode: 'tdm', difficulty: 'regular', seed })
   equip(s.player, primary, 'p10', 'hornet')
   const spawn = s.player.pos
   for (let i = 0; i < 3; i++) s.bots.push(createActor(2 + i, 'B', [spawn[0] + (i - 1) * 0.8, spawn[1], spawn[2] - 9], 0))
+  if (armed) for (const b of s.bots) equip(b, 'kestrel', 'p10') // a gun to drop (BL-207)
   const events: SimEvent[] = []
   const pickupsByTick: SimState['pickups'][] = []
+  const gunsByTick: SimState['guns'][] = []
   for (let t = 0; t < 1800; t++) {
     let buttons = t === 3 ? buttonMask('sprintToggle') : t % 211 === 0 ? buttonMask('jump') : t % 300 === 150 ? buttonMask('crouch') : 0
     if (t % 120 < 50) buttons |= buttonMask('fire')
@@ -29,8 +31,9 @@ function run(seed: number, primary = 'kestrel'): { state: SimState; events: SimE
     const moving = t < 20 || t % 500 > 450
     events.push(...step(s, { 1: { id: 1, seq: t, buttons, moveX: moving ? Math.sin(t / 50) : 0, moveZ: moving ? 1 : 0, yaw: 0.15 * Math.sin(t / 90), pitch: -0.05 } }, saltworks))
     pickupsByTick.push(structuredClone(s.pickups))
+    gunsByTick.push(structuredClone(s.guns))
   }
-  return { state: s, events, pickupsByTick }
+  return { state: s, events, pickupsByTick, gunsByTick }
 }
 
 afterEach(() => vi.useRealTimers())
@@ -59,6 +62,11 @@ describe('determinism (BL-R2, BL-R3)', () => {
     const a = run(7)
     expect(run(7).pickupsByTick).toEqual(a.pickupsByTick)
     expect(a.pickupsByTick.some((p) => p.length > 0)).toBe(true)
+  })
+  it('two matches with the same seed and inputs have equal guns arrays at every tick over 1,800 ticks', () => {
+    const a = run(7, 'kestrel', true)
+    expect(run(7, 'kestrel', true).gunsByTick).toEqual(a.gunsByTick)
+    expect(a.gunsByTick.some((g) => g.length > 0)).toBe(true) // the script really drops guns
   })
   it('a different seed gives a different state', () => {
     expect(run(7).state).not.toEqual(run(8).state)

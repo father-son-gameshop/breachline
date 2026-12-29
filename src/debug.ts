@@ -21,6 +21,8 @@ export interface DebugApi {
   resume(): void
   /** STUB until M4 (BL-65, BL-66): will write a fully unlocked save. */
   unlockAll(): void
+  /** `{ money, main, side }` of the economy session, or null when the economy is off (C7, BL-195). */
+  economy(): { money: number; main: string | null; side: string | null } | null
   /** STUB until M4 (BL-58): will put a streak reward in the player's rewards. */
   grantReward(id: string): void
 }
@@ -42,6 +44,7 @@ export function createDebugApi(game: Game): DebugApi {
     start: (opts) => startMatch(game, opts),
     pause: () => pauseGame(game),
     resume: () => resumeGame(game),
+    economy: () => (game.economy ? { money: game.economy.money, main: game.economy.main, side: game.economy.side } : null),
     unlockAll: () => {},
     grantReward: () => {},
   }

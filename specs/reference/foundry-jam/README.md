@@ -1,0 +1,1 @@
+Scratch jam harness (`jam.test.ts`) and the verbatim `decide` copy (`decide-copy.ts`) that BL-185 rule 14.3 builds `src/map/jam.test.ts` from; the build drops the absolute paths, the `clearlib` lane statistics and the `JAM_OUT` file, and removes unused locals so `npx tsc` passes.

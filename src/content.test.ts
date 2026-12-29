@@ -4,12 +4,17 @@ import path from 'node:path'
 import { GUN_NAMES } from './sim/tuning'
 import { filesUnder, isTest, read, rel, root } from './testing/files'
 
-// C13: whole words, case-insensitive. "Rust" is on the list, so the Ashfall orange is called "orange" in code.
+// C13: whole words, case-insensitive, except the entries of CASE_SENSITIVE, which match as written or in all capitals ("Price" and "PRICE" are the character name; the ordinary word "price" is allowed, BL-191). "Rust" is on the list, so the Ashfall orange is called "orange" in code.
 const BANNED = [
   'Call of Duty', 'Modern Warfare', 'Black Ops', 'Warzone', 'Infinity Ward', 'Treyarch', 'Activision', 'UAV', 'Care Package',
   'Chopper Gunner', 'Juggernaut', 'Nuke', 'Nuketown', 'Shipment', 'Shoot House', 'Killhouse', 'Rust', 'Gunfight', 'Pick 10',
   'Ghost', 'Soap', 'Price', 'Gaz', 'Makarov',
 ]
+const CASE_SENSITIVE = ['Price']
+const bannedPattern = (word: string): RegExp => {
+  const w = word.replace(/ /g, '\\s+')
+  return CASE_SENSITIVE.includes(word) ? new RegExp(`\\b(?:${w}|${w.toUpperCase()})\\b`) : new RegExp(`\\b${w}\\b`, 'i')
+}
 
 /** The extensions of image, texture and font files: a texture or font in any of these formats counts as an image file (BL-105). */
 const IMAGE_EXT = 'png|jpe?g|webp|avif|bmp|tga|tiff?|dds|ktx2?|basis|hdr|exr|svg|gif|ico|woff2?|ttf|otf|eot'
@@ -44,10 +49,19 @@ describe('original content (BL-13)', () => {
     const hits: string[] = []
     for (const f of files) {
       const text = read(f)
-      for (const word of BANNED) if (new RegExp(`\\b${word.replace(/ /g, '\\s+')}\\b`, 'i').test(text)) hits.push(`${rel(f)}: ${word}`)
+      for (const word of BANNED) if (bannedPattern(word).test(text)) hits.push(`${rel(f)}: ${word}`)
     }
     expect(hits).toEqual([])
     expect(files.length).toBeGreaterThan(10)
+  })
+  it('the banned pattern: "Price" hits only capitalised (Captain Price), the word price does not; every other entry stays case-insensitive (Rust and rust both hit)', () => {
+    expect(bannedPattern('Price').test('Captain Price')).toBe(true)
+    expect(bannedPattern('Price').test('the price of a gun')).toBe(false)
+    expect(bannedPattern('Price').test('prices')).toBe(false)
+    expect(bannedPattern('Price').test('CAPTAIN PRICE')).toBe(true)
+    expect(bannedPattern('Price').test('PRICES')).toBe(false)
+    expect(bannedPattern('Rust').test('Rust')).toBe(true)
+    expect(bannedPattern('Rust').test('rust')).toBe(true)
   })
   it('the strings Counter-Strike and Counter Strike appear nowhere in src/, maps/, index.html or public/ (the reference game is named in the specs only, BL-158, BL-165)', () => {
     const name = new RegExp('counter' + '[\\s\\u00a0_\\-\\u2010-\\u2015]*' + 'strike', 'i') // the two spellings, any dash (a Unicode hyphen too), no space or several; built in pieces so this test file is not a hit (the scan skips test files)
@@ -138,7 +152,7 @@ describe('original content (BL-13)', () => {
       expect(cells[3], name).toMatch(/^(bigsoundbank\.com|kenney\.nl)$/)
       expect(cells[4], name).toBe('CC0')
       expect(credits, name).not.toMatch(/https?:\/\//) // a BigSoundBank page address carries a real gun maker's name
-      for (const word of BANNED) expect(new RegExp(`\\b${word.replace(/ /g, '\\s+')}\\b`, 'i').test(path.basename(f)), `${name} / ${word}`).toBe(false)
+      for (const word of BANNED) expect(bannedPattern(word).test(path.basename(f)), `${name} / ${word}`).toBe(false)
       expect(path.basename(f), name).not.toMatch(/(ak47|ak-47|ar15|ar-15|glock|colt|beretta|remington|winchester|kalashnikov|m4a1|m16|uzi|mp5|desert.?eagle|barrett)/i)
     }
     const nonTest = filesUnder('src', /\.ts$/).filter((f) => !isTest(f))
@@ -163,12 +177,12 @@ describe('original content (BL-13)', () => {
   it('no banned name (C13) in the new gun names: Harrier, Gannet, Wren, Petrel, Hailstone and AK-47', () => {
     const names = ['harrier', 'gannet', 'wren', 'petrel', 'hailstone', 'ak47'].map((id) => GUN_NAMES[id])
     expect(names).toEqual(['Harrier', 'Gannet', 'Wren', 'Petrel', 'Hailstone', 'AK-47'])
-    for (const name of Object.values(GUN_NAMES)) for (const word of BANNED) expect(new RegExp(`\\b${word.replace(/ /g, '\\s+')}\\b`, 'i').test(name), `${name} / ${word}`).toBe(false)
+    for (const name of Object.values(GUN_NAMES)) for (const word of BANNED) expect(bannedPattern(word).test(name), `${name} / ${word}`).toBe(false)
   })
   it('no banned name (C13) in the real gun names: AK-47, Glock-18, Desert Eagle, AWP, AUG, P90, XM1014 and M249 (BL-129)', () => {
     const names = ['ak47', 'glock18', 'deagle', 'awp', 'aug', 'p90', 'xm1014', 'm249'].map((id) => GUN_NAMES[id])
     expect(names).toEqual(['AK-47', 'Glock-18', 'Desert Eagle', 'AWP', 'AUG', 'P90', 'XM1014', 'M249'])
-    for (const name of names) for (const word of BANNED) expect(new RegExp(`\\b${word.replace(/ /g, '\\s+')}\\b`, 'i').test(name!), `${name} / ${word}`).toBe(false)
+    for (const name of names) for (const word of BANNED) expect(bannedPattern(word).test(name!), `${name} / ${word}`).toBe(false)
     expect(Object.keys(GUN_NAMES)).toHaveLength(18)
   })
   it('the ammo crate adds no image, audio or font file: it is drawn in code from boxes, its sound is mag_in, and the pickup code in src/sim uses no Math.random and no Date.now (BL-13, BL-112, BL-132)', () => {
@@ -185,7 +199,7 @@ describe('original content (BL-13)', () => {
   it('no banned name (C13) in maps/ridgeline.json or its generator (BL-138)', () => {
     for (const f of ['maps/ridgeline.json', 'scripts/build-ridgeline.mjs']) {
       const text = read(path.join(root, f))
-      for (const word of BANNED) expect(new RegExp(`\\b${word.replace(/ /g, '\\s+')}\\b`, 'i').test(text), `${f} / ${word}`).toBe(false)
+      for (const word of BANNED) expect(bannedPattern(word).test(text), `${f} / ${word}`).toBe(false)
     }
   })
   it('scripts/build-foundry.mjs uses no Math.random, no Date.now, no process.env and no file or network read (BL-185)', () => {
@@ -195,7 +209,17 @@ describe('original content (BL-13)', () => {
   it('no banned name (C13) in maps/foundry.json or its generator (BL-185)', () => {
     for (const f of ['maps/foundry.json', 'scripts/build-foundry.mjs']) {
       const text = read(path.join(root, f))
-      for (const word of BANNED) expect(new RegExp(`\\b${word.replace(/ /g, '\\s+')}\\b`, 'i').test(text), `${f} / ${word}`).toBe(false)
+      for (const word of BANNED) expect(bannedPattern(word).test(text), `${f} / ${word}`).toBe(false)
+    }
+  })
+  it('scripts/build-sandgate.mjs uses no random source, no clock and no file or network read (BL-209)', () => {
+    const text = read(path.join(root, 'scripts/build-sandgate.mjs'))
+    for (const word of ['Math' + '.random', 'Date' + '.now', 'process' + '.env', 'readFile', 'fetch(', 'http://', 'https://', 'XMLHttpRequest']) expect(text.includes(word), word).toBe(false)
+  })
+  it('no banned name (C13) in maps/sandgate.json or its generator (BL-209)', () => {
+    for (const f of ['maps/sandgate.json', 'scripts/build-sandgate.mjs']) {
+      const text = read(path.join(root, f))
+      for (const word of BANNED) expect(bannedPattern(word).test(text), `${f} / ${word}`).toBe(false)
     }
   })
   it('no non-test source file under src/ or maps/ contains the old name of the AK-47 (BL-118: the rename is complete)', () => {

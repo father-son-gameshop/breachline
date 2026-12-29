@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { beforeEach, describe, expect, it, type Mock, vi } from 'vitest'
 import { actInput, createGame, leaveMatch, parseStartParams, runFrame, startMatch, stepTicks, takeEvents, type Game } from '../game'
+import { createEconomy, memoryStorage } from '../economy'
 import { createHud } from './hud'
 import { MAPS, parseMapParam } from '../map'
 import { longshore } from '../map/longshore'
@@ -316,8 +317,18 @@ describe('parseStartParams', () => {
     expect(game.state.phase).toBe('live')
     expect(game.state.mapId).toBe('saltworks')
   })
-  it('with no map parameter the production start path starts a Ridgeline match: mapId ridgeline, 5 bodyguards (guardSlot 1 to 5), 5 animals and 45 actors (BL-97)', () => {
+  it('with no map parameter the production start path starts a Sandgate match: mapId sandgate, no bodyguard, no animals and 10 actors (BL-212)', () => {
     const search = '?seed=1'
+    game = createGame(MAPS[parseMapParam(search)])
+    make(search)
+    expect(game.state.phase).toBe('live')
+    expect(game.state.mapId).toBe('sandgate')
+    expect(game.state.bodyguards).toBeNull()
+    expect(game.state.animals).toHaveLength(0)
+    expect(1 + game.state.bots.length).toBe(10)
+  })
+  it('?map=ridgeline starts a Ridgeline match: 5 bodyguards (guardSlot 1 to 5), 5 animals and 45 actors (BL-97)', () => {
+    const search = '?map=ridgeline&seed=1'
     game = createGame(MAPS[parseMapParam(search)])
     make(search)
     expect(game.state.phase).toBe('live')
@@ -349,8 +360,8 @@ describe('parseStartParams', () => {
     expect(game.state.animals).toHaveLength(0)
     expect(1 + game.state.bots.length).toBe(16)
   })
-  it('with no map parameter the loadout screen shows the five bodyguard blocks, with ?map=longshore the single row (BL-97, BL-145)', () => {
-    for (const [search, five] of [['', true], ['?map=longshore', false]] as const) {
+  it('with no map parameter the loadout screen shows no bodyguard row, with ?map=ridgeline the five blocks (BL-145, BL-212)', () => {
+    for (const [search, five] of [['', false], ['?map=ridgeline', true]] as const) {
       document.body.innerHTML = ''
       game = createGame(MAPS[parseMapParam(search)])
       createUi(game, document, requestLock, search, () => 4242)
@@ -358,8 +369,8 @@ describe('parseStartParams', () => {
       const has = (prefix: string) => document.querySelector(`[data-test^="${prefix}"]`) !== null
       const rows = [1, 2, 3, 4, 5].flatMap((n) => [`loadout-guard-${n}-primary-`, `loadout-guard-${n}-secondary-`])
       expect(rows.filter(has), search).toHaveLength(five ? 10 : 0)
-      expect(has('loadout-guard-primary-'), search).toBe(!five)
-      expect(has('loadout-guard-secondary-'), search).toBe(!five)
+      expect(has('loadout-guard-primary-'), search).toBe(false)
+      expect(has('loadout-guard-secondary-'), search).toBe(false)
     }
   })
 })
@@ -480,5 +491,61 @@ describe('the loadout screen and the start options of five bodyguards (BL-145)',
     expect(game.state.bodyguards![1]).toEqual({ primary: 'kestrel', secondary: 'p10' })
     startMatch(game, { ...base, bodyguard: { primary: 'aug', secondary: 'p10' }, bodyguards: null })
     expect(game.state.bodyguards).toBeNull()
+  })
+})
+
+describe('the buy screen in createUi (BL-193 rules 6 and 10)', () => {
+  const withEconomy = (money = 0): void => {
+    document.body.innerHTML = ''
+    game = createGame(saltworks)
+    game.economy = createEconomy(memoryStorage())
+    game.economy.money = money
+  }
+
+  it('the first focus: after openLoadout Start is the active element; a row focused by the test stays focused through a second onChange in the same phase; leaving the phase and opening the loadout again focuses Start again', () => {
+    withEconomy(5000)
+    const ui = make()
+    ui.startOverlay.click()
+    expect(document.activeElement).toBe(q('loadout-start'))
+    q('buy-glock18').focus()
+    game.onChange!() // a bodyguard pick or a buy click refreshes the screen too
+    q('loadout-guard-primary-ak47').click()
+    expect(document.activeElement).toBe(q('buy-glock18'))
+    q('buy-glock18').click()
+    expect(document.activeElement).toBe(q('buy-glock18'))
+    game.state.phase = 'menu'
+    game.onChange!()
+    ui.startOverlay.click()
+    expect(document.activeElement).toBe(q('loadout-start'))
+    expect(q('buy-message').textContent).toBe('') // the Glock-18 is owned: no first-time line
+  })
+
+  it('the first-time line is written on the edge into the loadout screen and not by a click', () => {
+    withEconomy()
+    const ui = make()
+    ui.startOverlay.click()
+    expect(q('buy-message').textContent).toBe('You have the P-10. Earn $300 for each enemy you kill, then buy a gun here.')
+    q('buy-kestrel').click()
+    expect(q('buy-message').textContent).toBe('Not enough money: Kestrel costs $4,100, you have $0')
+    game.onChange!()
+    expect(q('buy-message').textContent).toBe('Not enough money: Kestrel costs $4,100, you have $0')
+  })
+
+  it('the address ?mode=tdm&seed=1 starts at once with the pistol (no free Kestrel) and the pistol-only respawn loadout', () => {
+    withEconomy()
+    make('?mode=tdm&seed=1')
+    expect(game.state.phase).toBe('live')
+    expect(game.state.player.loadout).toEqual({ primary: 'p10', primary2: null, secondary: null })
+    expect(game.state.respawnLoadout).toEqual({ primary: 'p10', primary2: null, secondary: null })
+  })
+
+  it('createUi reads game.economy once, at build time: an economy set afterwards does not make a buy screen', () => {
+    document.body.innerHTML = ''
+    game = createGame(saltworks)
+    const ui = make()
+    game.economy = createEconomy(memoryStorage())
+    ui.startOverlay.click()
+    expect(document.querySelector('[data-test="buy-money"]')).toBeNull()
+    expect(q('loadout-primary-kestrel')).not.toBeNull()
   })
 })

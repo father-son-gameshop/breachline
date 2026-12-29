@@ -1777,3 +1777,20 @@ describe('the merged figure (BL-137)', () => {
     expect(((root(bot.id).getObjectByName('figureBody') as THREE.Mesh).material as THREE.MeshStandardMaterial).userData.uDetail.value).toBe(0)
   })
 })
+
+describe('figures and dropped guns (BL-208 rule 2)', () => {
+  it('a living figure shows the gun it holds after a take; a dead figure draws no gun', () => {
+    const { state, views, part, bot } = setup()
+    bot.weapon = 'awp'
+    views.update(state)
+    expect(part(bot.id, 'gun').geometry).toBe(gunGeometry('boltsniper', 'near'))
+    expect(part(bot.id, 'gun').visible).toBe(true)
+    bot.alive = false
+    bot.deathTick = state.tick
+    views.update(state)
+    expect(part(bot.id, 'gun').visible).toBe(false)
+    bot.alive = true
+    views.update(state)
+    expect(part(bot.id, 'gun').visible).toBe(true)
+  })
+})

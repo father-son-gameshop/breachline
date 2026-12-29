@@ -203,7 +203,7 @@ An unsuppressed shot shows the shooter on the enemy minimap as a red dot for 2 s
 
 ### BL-57 Loadout
 P1 · Proposed; 2026-12-19 five-bodyguards amendment Proposed · DESIGN.md §4, §11
-Amended 2026-12-19 (owner, "I get to choose all of their weapons", BL-145): on a map whose `bodyguards` is 5 (Ridgeline) the bodyguard block of the loadout screen is a block "Bodyguards" with a primary row and a secondary row for each of the five (`loadout-guard-<n>-primary-<gunId>`, `loadout-guard-<n>-secondary-<gunId>`); on the old maps the single block of BL-91 stays. The player's own three rows are unchanged. Amended 2026-12-25 (the economy, BL-190 to BL-193, Proposed): with the economy on the player's rows `loadout-primary-<gunId>`, `loadout-primary2-<gunId>` and `loadout-secondary-<gunId>` are replaced by the buy screen (BL-193; the bodyguard blocks, free, and `loadout-start` stay); the rows exist only with `?economy=off`.
+Amended 2026-12-19 (owner, "I get to choose all of their weapons", BL-145): on a map whose `bodyguards` is 5 (Ridgeline) the bodyguard block of the loadout screen is a block "Bodyguards" with a primary row and a secondary row for each of the five (`loadout-guard-<n>-primary-<gunId>`, `loadout-guard-<n>-secondary-<gunId>`); on the old maps the single block of BL-91 stays. The player's own three rows are unchanged. Amended 2026-12-25 (the economy, BL-190 to BL-193, Building): with the economy on the player's rows `loadout-primary-<gunId>`, `loadout-primary2-<gunId>` and `loadout-secondary-<gunId>` are replaced by the buy screen (BL-193; the bodyguard blocks, free, and `loadout-start` stay); the rows exist only with `?economy=off`.
 Note (gameplay pass): the attachment and skin rows and the unlock filtering are not built in `feature/gameplay-pass` (there is no progression module); only the first main gun, second main gun (BL-90) and secondary pick and the start-kit guns are. Every primary is selectable from the first match until progression is built (BL-90; the Hornet, Breaker-12 and Longwatch levels in C10 are open: owner decision when progression is built).
 The player MUST choose a first main gun, a second main gun (BL-90), a secondary, one attachment for the primary gun (the pick includes "none") and a skin before a match, only from unlocked items (BL-56). The start loadout MUST be the Kestrel, the Hornet (second main gun, BL-90) and the P-10 (the Red dot part is not built in this branch). The default skin id is `none` (selector `loadout-skin-none`); skins unlock per BL-65 and C10. M4 has a minimal loadout screen for this; this branch builds only its first part, the main-gun, second-main-gun and secondary pick and `loadout-start` (BL-82, commit 1cc85ca; the second main gun is BL-90), and the attachment, skin, mode and difficulty picks are not built (`screen-loadout` with `loadout-primary-<gunId>`, `loadout-primary2-<gunId>`, `loadout-secondary-<gunId>`, `loadout-attach-<id>`, `loadout-skin-<id>`, `loadout-start`, C14). A skin tints the first-person gun and is saved in the save file (BL-66). The loadout screen also offers the start-kit guns of BL-82 (default selection unchanged). Proposed 2026-12-05 (BL-91): below the player's rows a block "Bodyguard" (`loadout-guard-primary-<gunId>`, `loadout-guard-secondary-<gunId>`) picks the guns of the player's bodyguard.
 Acceptance:
@@ -302,3 +302,25 @@ Acceptance:
 - `save.test.ts › invalid JSON, wrong types, level 99 or an unknown item id load the defaults`
 - `save.test.ts › blocked localStorage (throws) loads defaults`
 `sim/save.ts` takes an injected `{getItem, setItem}` storage object (the browser passes `localStorage`), so it needs no DOM; `sim/progression.ts` is pure (C2).
+
+### BL-201 Smoke grenade
+P1 · Building (owner words 2026-12-26) · BL-55, BL-34, C5
+Amended 2026-12-28 (items 3, 4, 7; owner: "Make the smoke bomb realistic. I know it just looks like a blob of slime. And make it so I can see the smoke bomb. I don't even know where I'm throwing it. And also when I throw a smoke bomb, it just exploded in midair.").
+Owner words (2026-12-26): "Make it so I have a smoke grenade make it so it's white and black smoke and nothing can see through it and make it so it doesn't do you damage. I make it so I carry 30 of these grenades". Spec first, then code: the owner's pick.
+
+1. The player has 30 smoke grenades a game, apart from the 20 frags. Bots have none. No pickup, no refill; a respawn keeps the count.
+2. Key H (`smoke`, C5). The press throws at once: no fuse in hand, nothing to hold. Holding H throws one.
+3. Flight and bounce are the frag's (BL-55 rules 4 and 5), at 25 m/s. The fuse is 1.5 s. In flight and on the ground the player sees a light grey canister, tumbling, with a thin smoke trail.
+4. A cloud of radius 4 m opens when the fuse is over AND the canister has come to rest, never in the air; its centre is 1.5 m above the canister. It lasts 18 s.
+5. **No damage** to anyone: the thrower, bots, bodyguards, animals.
+6. A sight line that passes through a cloud, or starts or ends in one, sees nothing: enemy bots and bodyguards alike. Bullets, missiles, blasts and hearing are not changed. Animals do not use smoke.
+7. The picture is soft, billowing white, grey and black smoke that swells out of the canister in about 1 s, drifts, and shrinks away in its last 1.5 s. It has no hard ball edges and nothing shows through its middle. With the camera inside a cloud the whole view is covered.
+8. The HUD shows `smoke N/30`.
+
+DEFAULTS (the owner may overrule): the key, the radius, the duration, the fuse, the throw speed, no sound.
+
+Acceptance:
+- `smoke.test.ts › H throws one smoke, the count drops from 30 to 29 and holding H throws no more`
+- `smoke.test.ts › after 1.5 s a cloud opens, hurts nobody and is gone 18 s later`
+- `smoke.test.ts › a smoke thrown into the sky opens no cloud in the air and one once it has come to rest on the ground`
+- `smoke.test.ts › a bot does not see an enemy through, into or out of a cloud`

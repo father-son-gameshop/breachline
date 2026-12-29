@@ -7,9 +7,10 @@ import { guardPlace, orbitGoal, slotSpot } from './guards'
 import { SAME_LEVEL, astar, distancesFrom, lift, navOf, pathLength, snap } from './nav'
 import { bodyHeight, eyeHeight, yawVectors } from './movement'
 import { segmentClear } from './raycast'
-import { floorOf } from './selectors'
+import { smokeBlocks } from './smoke'
+import { floorOf, gunInReach } from './selectors'
 import { type Actor, type InputFrame, PLAYER_ID, type SimEvent, type SimState, type Team, addedGuards, allActors, bodyguardsOf, buttonMask, createActor, equip, random, teamSize } from './state'
-import { BOT, DT, GUNS, HEALTH, fireInterval, guardReach, ticks } from './tuning'
+import { BODY, BOT, DT, GUNS, HEALTH, fireInterval, guardReach, ticks } from './tuning'
 
 export type BotState = 'ROAM' | 'ENGAGE' | 'SEEK' | 'RETREAT' | 'GUARD' | 'ORBIT' // GUARD is the bodyguard's own state in place of ROAM (BL-91); ORBIT is bodyguard 5's (BL-143)
 
@@ -136,12 +137,12 @@ function anglesTo(from: Vec3, to: Vec3): { yaw: number; pitch: number } {
 }
 
 /** Sight (BL-34, BL-136): within the map's `botSight` (when it has one), inside the 110 degree view cone (yaw only) and no map box (glass excepted, BL-86) between the eye and the enemy's box centre. `fullWithin` (BL-179): an enemy at most this far (3D, feet to feet) is seen whatever the yaw. */
-export function canSee(a: Actor, enemy: Actor, map: MapData, fullWithin?: number): boolean {
+export function canSee(a: Actor, enemy: Actor, map: MapData, fullWithin?: number, clouds: SimState['clouds'] = []): boolean {
   if (map.botSight !== undefined && dist3(eyePos(a), centre(enemy)) > map.botSight) return false // BL-136: beyond the map's sight limit (3D, exactly the limit is seen), before the cone and the ray
   const toEnemy = anglesTo(a.pos, enemy.pos).yaw
   if (Math.abs(wrap(toEnemy - a.yaw)) > rad(BOT.viewCone / 2) && !(fullWithin !== undefined && dist3(a.pos, enemy.pos) <= fullWithin)) return false
   boxGridOf(map)
-  return segmentClear(map.boxes, eyePos(a), centre(enemy), 'sight')
+  return segmentClear(map.boxes, eyePos(a), centre(enemy), 'sight') && !smokeBlocks(clouds, eyePos(a), centre(enemy)) // BL-201 rule 6
 }
 
 /** Position of the nearest unsuppressed enemy shot within hearing range among the events, or null (BL-35). */
@@ -244,23 +245,37 @@ export function guardSpot(map: MapData, p: Actor, band?: [number, number]): Vec3
   return [...nav.pos[order.find(clearFromRaw) ?? order[0]!]!] // none seen: the snap rule over the whole level
 }
 
+/** Clear sight from one spot to another for both edges of a body, not only its middle: a corner the body would hang on is not clear (BL-211 rule 5). */
+function bodyClear(map: MapData, from: Vec3, to: Vec3): boolean {
+  const d = flat(from, to)
+  if (d < 1e-6) return true
+  const [x, z] = [(to[0] - from[0]) / d, (to[2] - from[2]) / d]
+  const half = (BODY.width / 2 - 0.01) * (Math.abs(x) + Math.abs(z)) // half the box's width across the walk; the centimetre lets a body slide along a wall it touches
+  return [-half, half].every((s) => segmentClear(map.boxes, lift([from[0] - z * s, from[1], from[2] + x * s]), lift([to[0] - z * s, to[1], to[2] + x * s])))
+}
+
 /** Moves one step toward a goal along the waypoint path; returns a unit world direction, or null when arrived or unreachable. */
 function steer(map: MapData, a: Actor, b: BotBrain, goal: Vec3, stopDist: number): [number, number] | null {
   const nav = navOf(map)
   if (!b.dest || !near(b.dest, goal, 1 + 1e-9)) { // re-plan when the goal moved more than 1 m flat or to another level (BL-94)
+    // BL-211 rule 5 (maps with rounds): a goal that moves is planned on from the waypoint being walked to, not from the nearest one, which can lie the other way at every re-plan
+    const ahead = map.rounds && b.dest ? b.path[0] : undefined
+    const start = ahead !== undefined && bodyClear(map, a.pos, nav.pos[ahead]!) ? ahead : undefined
     b.dest = [...goal]
-    const path = nav.pos.length > 0 ? astar(nav, snap(map, a.pos), snap(map, goal)) : [] // no waypoints: walk straight
+    const path = nav.pos.length > 0 ? astar(nav, start ?? snap(map, a.pos), snap(map, goal)) : [] // no waypoints: walk straight
     b.path = path ?? []
     if (b.path.length > 1) { // BL-33 (2026-12-07): drop a first node that lies behind the bot along the leg, so he does not walk back to it
       const p0 = nav.pos[b.path[0]!]!
       const p1 = nav.pos[b.path[1]!]!
       const behind = (p0[0] - a.pos[0]) * (p1[0] - p0[0]) + (p0[2] - a.pos[2]) * (p1[2] - p0[2]) < 0
-      if (behind && segmentClear(map.boxes, lift(a.pos), lift(p1))) b.path.shift() // a wall in the shortcut (a hairpin) keeps the node
+      if (behind && (map.rounds ? bodyClear(map, a.pos, p1) : segmentClear(map.boxes, lift(a.pos), lift(p1)))) b.path.shift() // a wall in the shortcut (a hairpin) keeps the node
     }
     b.blocked = path === null // unreachable: the bot stays put (BL-33)
   }
   if (b.blocked) return null
-  while (b.path.length > 0 && near(a.pos, nav.pos[b.path[0]!]!, BOT.arriveDist)) b.path.shift()
+  // BL-211 rule 5: on a map with rounds a waypoint at a corner is reached only when the body can walk on to the next one
+  const reached = (): boolean => !map.rounds || b.path.length < 2 || near(a.pos, nav.pos[b.path[0]!]!, 0.1) || bodyClear(map, a.pos, nav.pos[b.path[1]!]!)
+  while (b.path.length > 0 && near(a.pos, nav.pos[b.path[0]!]!, BOT.arriveDist) && reached()) b.path.shift()
   if (b.path.length === 0 && near(a.pos, goal, stopDist)) return null
   const to = b.path.length > 0 ? nav.pos[b.path[0]!]! : goal
   const d = flat(a.pos, to)
@@ -328,21 +343,36 @@ export function brain(state: SimState, brains: BotBrains, botId: number, map: Ma
     return frame(0, 0, 0, a.yaw, a.pitch)
   }
 
+  if (state.round?.freeze) { // BL-215: nothing to do but wait; the old round's target, path and hold are dropped
+    setState(b, home)
+    b.holdUntil = 0
+    b.holdAt = null
+    b.moving = false
+    b.still = 0
+    return frame(0, 0, 0, a.yaw, a.pitch)
+  }
+
   // stuck detection: asked to move last frame but did not move
   b.still = b.moving && flat(a.pos, b.lastPos) < 0.01 ? b.still + 1 : 0
   b.lastPos = [...a.pos]
   let jump = false
+  // BL-211 rule 5: on a map with rounds a bot does not hop at a teammate in its way: of two walking ones the lower id walks on and the other gives way, and one that stands is walked round
+  const mates = map.rounds ? allActors(state).filter((o) => o.alive && o.team === a.team && o.id !== a.id && dist3(o.pos, a.pos) < BOT.giveWayDist) : []
+  const walks = (o: Actor): boolean => brains.bots[o.id]?.moving === true
   if (b.still > BOT.stuckTicks) {
-    jump = t % 2 === 0
+    const { forward, right } = yawVectors(a.yaw) // the last frame's walk direction in the world
+    const [x, z] = [forward[0] * a.input.moveZ + right[0] * a.input.moveX, forward[1] * a.input.moveZ + right[1] * a.input.moveX]
+    const facing = mates.filter((o) => (o.pos[0] - a.pos[0]) * x + (o.pos[2] - a.pos[2]) * z > 0)
+    jump = facing.length === 0 && t % 2 === 0
     b.dest = null
     b.strafe = b.strafe === 1 ? -1 : 1
     b.still = 0
-    b.sidestepUntil = t + BOT.sidestepTicks
+    if (facing.length === 0 || facing.some((o) => o.id < a.id || !walks(o))) b.sidestepUntil = t + BOT.sidestepTicks
   }
 
   const enemies = allActors(state).filter((o) => o.alive && o.team !== a.team)
   const ord = a.guardOf === null // BL-177: the ordinary bots, on every map; BL-178 to BL-181 are for them only
-  const seen = enemies.filter((e) => canSee(a, e, map, ord ? BOT.nearView : undefined))
+  const seen = enemies.filter((e) => canSee(a, e, map, ord ? BOT.nearView : undefined, state.clouds))
   // the bodyguard fights what he sees within his gun's reach (3D, from himself), and nothing while he is beyond the leash of the player (BL-91, BL-101)
   const reach = guardReach(a.weapon)
   const visible = a.guardOf === null ? seen : dist3(a.pos, anchor) > BOT.guardLeash ? [] : seen.filter((e) => dist3(a.pos, e.pos) <= reach)
@@ -548,7 +578,9 @@ export function brain(state: SimState, brains: BotBrains, botId: number, map: Ma
         // movement: to a cover point within 8 m if not in cover, else (no cover near) strafe
         const covers = map.coverPoints.filter((c) => dist3(a.pos, c.pos) <= BOT.coverRange && Math.abs(a.pos[1] - c.pos[1]) < SAME_LEVEL && (a.guardOf === null || dist3(anchor, c.pos) <= BOT.guardLeash)) // 3D range on the bot's own level; the bodyguard fights only from spots within the leash (BL-91, BL-94)
         const inCover = covers.some((c) => dist3(a.pos, c.pos) <= BOT.coverRadius)
-        const free = covers.filter((c) => !held(state, a, c.pos)) // a point a living teammate holds is skipped (BL-38)
+        const enemyAt = blind ? b.lastKnown! : target!.pos
+        // a point a living teammate holds is skipped (BL-38); on a map with rounds also one so far from the enemy that the walk-in below would lead straight out of it again (BL-211 rule 5)
+        const free = covers.filter((c) => !held(state, a, c.pos) && !(map.rounds && dist3(c.pos, enemyAt) > BOT.fireRange - BOT.closeMargin))
         // BL-94: the hold has ended while it still fights at the held point: the point is spent, the next upper-floor goal is picked as ROAM does (finding 4)
         if (b.role === 'upstairs' && !holding && b.holdAt && dist3(a.pos, b.holdAt) <= BOT.coverRadius && (!b.roam || dist3(b.roam, b.holdAt) < 1e-6)) {
           const next = upperGoals(map, b)
@@ -618,7 +650,12 @@ export function brain(state: SimState, brains: BotBrains, botId: number, map: Ma
   }
 
   // sidestep after an unstick: a quarter turn to the right of dir, so a head-on pair passes and a queue walks round (BL-33)
-  if (dir && t < b.sidestepUntil) dir = [-dir[1], dir[0]]
+  // On a map with rounds the side changes at every unstick, and giving way to a walking teammate is also a step back, so it works where there is no room beside him (BL-211 rule 5)
+  if (dir && t < b.sidestepUntil) {
+    const side = map.rounds ? b.strafe : 1
+    const turned: [number, number] = [-dir[1] * side, dir[0] * side]
+    dir = mates.some((o) => o.id < a.id && walks(o)) ? [(turned[0] - dir[0]) * Math.SQRT1_2, (turned[1] - dir[1]) * Math.SQRT1_2] : turned
+  }
 
   // look: toward the goal of the look, else along the walk direction; limited to the difficulty's turn rate (BL-36)
   if (!want && dir) want = { yaw: Math.atan2(-dir[0], -dir[1]), pitch: 0 }
@@ -628,7 +665,11 @@ export function brain(state: SimState, brains: BotBrains, botId: number, map: Ma
   if (jump) buttons |= buttonMask('jump')
   // BL-122 item 8a, the only reason a bot or the bodyguard switches: no round in the gun in hand, a round in the other one
   const other = a.slot === 0 ? 2 : 0
-  if (a.mag === 0 && a.reserve[a.slot] === 0 && (a.mags[other] > 0 || a.reserve[other] > 0)) buttons |= buttonMask(other === 0 ? 'weapon1' : 'weapon3')
+  const dry = a.mag === 0 && a.reserve[a.slot] === 0
+  // BL-207 rule 8: a dry bot takes the gun E would give it when it can use it (rounds, not a missile launcher); a press that failed is made again. No weapon key then.
+  const gun = dry && (a.input.buttons & buttonMask('interact')) === 0 ? gunInReach(state, a) : null
+  if (gun && gun.mag + gun.reserve > 0 && !GUNS[gun.weapon]!.missile) buttons = (buttons & ~(buttonMask('weapon1') | buttonMask('weapon3'))) | buttonMask('interact')
+  else if (dry && (a.mags[other] > 0 || a.reserve[other] > 0)) buttons |= buttonMask(other === 0 ? 'weapon1' : 'weapon3')
 
   b.moving = dir !== null
   if (!dir) return frame(buttons, 0, 0, yaw, pitch)

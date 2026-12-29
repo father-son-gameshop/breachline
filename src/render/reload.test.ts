@@ -1491,7 +1491,7 @@ describe('BL-153: the cue lists', () => {
 describe('BL-156: the cue recipes as pure data (src/reloadcues.ts)', () => {
   // Amended 2026-12-20 (reload sounds), BL-170: the test 'CUE_RECIPES has exactly the 28 kinds of the table; each has at most 3 layers ...' is REPLACED by `reloadsound.test.ts` BL-170 (the recipes' table of 72 layers)
 
-  it('every class has a CUE_TONE row, the 11 rows are the table of the spec, and the gain row is at most 0.69 (0.6 x 1.15); CLASS_EXTRA has exactly the four entries; CUE_RECORDED has exactly the five cue kinds of its table', () => {
+  it('every class has a CUE_TONE row, the 11 rows are the table of the spec, and the gain row is at most 0.69 (0.6 x 1.15); CLASS_EXTRA has exactly the four entries; CUE_RECORDED has exactly the nineteen cue kinds of its table', () => {
     const rows: Record<string, [number, number]> = {
       pistol: [1.15, 0.8], heavypistol: [0.85, 0.95], smg: [1.1, 0.85], rifle: [1, 1], stamped: [0.95, 1.05], marksman: [0.95, 1], shotgun: [1, 1], sniper: [0.9, 1.05], boltsniper: [0.85, 1.1], lmg: [0.8, 1.15], launcher: [0.85, 1.1],
     }
@@ -1510,13 +1510,11 @@ describe('BL-156: the cue recipes as pure data (src/reloadcues.ts)', () => {
     expect(CLASS_EXTRA.heavypistol!.mag_in).toEqual([{ src: 'sine', f: 110, env: [[0, 0], [0.002, 1], [0.08, 0]], share: 0.15 }]) // build 5b: 0.15 (RS11 says 0.2; at 0.2 the heavypistol's mag_in has 59 percent below 200 Hz against the target of 55)
     const STAMPED_SHARE = { mag_in: 0.09, rack_back: 0.05, rack_fwd: 0.09 }
     for (const k of ['mag_in', 'rack_back', 'rack_fwd'] as const) expect(CLASS_EXTRA.stamped![k]).toEqual([{ src: 'sine', f: 2200, env: [[0, 0], [0.002, 1], [0.06, 0]], share: STAMPED_SHARE[k] }])
-    expect(Object.keys(CUE_RECORDED).sort()).toEqual(['bolt_back', 'mag_in', 'mag_out', 'rack_back', 'slide_fwd'])
-    // Amended 2026-12-20 (reload sounds), BL-168: every row gains its required from, fade and gain
-    expect(CUE_RECORDED.mag_out).toEqual({ classes: ['rifle', 'smg', 'marksman', 'stamped', 'pistol', 'heavypistol', 'boltsniper'], file: 'mag_in', rate: 0.9, from: 0, fade: 0.045, gain: 0.6 })
-    expect(CUE_RECORDED.mag_in).toMatchObject({ file: 'mag_in', rate: 1, from: 0.045, fade: 0.14, gain: 0.45 }) // build 5b: gain 0.7 to 0.45
-    expect(CUE_RECORDED.rack_back).toEqual({ classes: ['rifle', 'smg', 'marksman', 'stamped'], file: 'bolt', rate: 1, from: 0, fade: 0.095, gain: 0.8 }) // build 5b: fade 0.12 to 0.095
-    expect(CUE_RECORDED.slide_fwd!.classes).toEqual(['pistol', 'heavypistol'])
-    expect(CUE_RECORDED.bolt_back!.classes).toEqual(['boltsniper'])
+    // Amended 2026-12-26 (guns and reload sounds), BL-200: keyed by cue kind and class; the rows themselves are pinned in audio.test.ts
+    expect(Object.keys(CUE_RECORDED).sort()).toEqual(['bolt_back', 'bolt_fwd', 'bolt_lift', 'bolt_lock', 'box_release', 'box_seat', 'cover_latch', 'cover_open', 'cover_slam', 'hammer_cock', 'mag_hook', 'mag_in', 'mag_out', 'mag_release', 'rack_back', 'rack_fwd', 'rocket_seat', 'round_in', 'slide_fwd'])
+    expect(Object.keys(CUE_RECORDED)).toHaveLength(19)
+    expect(CUE_RECORDED.mag_in!.rifle).toEqual({ file: 'mag_in', rate: 1, from: 0.069, delay: 0, fade: 0.2, gain: 0.42 })
+    expect(CUE_RECORDED.rack_back!.rifle).toEqual({ file: 'bolt', rate: 1, from: 0, delay: 0.036, fade: 0.14, gain: 0.69 })
   })
 
   it('the extra layer of a class stays inside the recipe\'s own length (the dur of the cue is the recipe\'s) and every recorded rack kind (rack_back, slide_fwd, bolt_back) is in both lists of its classes', () => {
@@ -1531,14 +1529,14 @@ describe('BL-156: the cue recipes as pure data (src/reloadcues.ts)', () => {
     }
     expect(n).toBe(4)
     for (const [kind, row] of Object.entries(CUE_RECORDED)) {
-      if (!['rack_back', 'slide_fwd', 'bolt_back'].includes(kind)) continue
-      for (const cls of row!.classes) {
+      if (!['rack_back', 'rack_fwd', 'slide_fwd'].includes(kind)) continue
+      for (const cls of Object.keys(row!) as GunClass[]) {
         expect(cuesFor(cls, false).some((q) => q.kind === kind), `${cls} ${kind} is in the partial list too`).toBe(true)
         expect(cuesFor(cls, true).some((q) => q.kind === kind), `${cls} ${kind}`).toBe(true)
         n++
       }
     }
-    expect(n).toBe(4 + 4 + 2 + 1)
+    expect(n).toBe(4 + 7 + 5 + 2) // the four extras; rack_back of 7 classes, rack_fwd of 5, slide_fwd of 2 (bolt_back is in the bolt cycle, not in a reload list, for the sniper)
   })
 })
 
@@ -1978,15 +1976,16 @@ describe('BL-151: keep-out, hand versus mover, near plane (the built meshes)', (
   it('pistol and heavypistol: the slide and the sights are the part mover, gun + part + spare hold exactly the triangles gun + spare held before (1,022 and 1,152), and nothing but the heavypistol magazine stub and the slide moved out of gun and spare', () => {
     const tris = (g: THREE.BufferGeometry | null): number => (g ? g.getAttribute('position').count / 3 : 0)
     const built = (cls: GunClass, tags: string[]): number => partsOf(cls, 'fp').filter((x) => tags.includes(String(x.g.userData.tag))).reduce((n, x) => n + tris(x.g), 0)
-    const want = { pistol: { before: 1022, movers: ['slide', 'sights'] }, heavypistol: { before: 1152, movers: ['slide', 'rearsight'] } } as const
+    const want = { pistol: { before: 1022 - 32, movers: ['slide', 'sights'] }, heavypistol: { before: 1152, movers: ['slide', 'rearsight'] } } as const // 32: the box trigger, no longer built for the first-person gun (BL-198, one trigger)
     for (const cls of ['pistol', 'heavypistol'] as const) {
       const g = viewGunGeometry(cls)
       const all = partsOf(cls, 'fp').reduce((n, x) => n + tris(x.g), 0)
-      expect(tris(g.gun) + tris(g.part) + tris(g.spare), `${cls} gun + part + spare`).toBe(want[cls].before)
+      const detail = partsOf(cls, 'fp').filter((x) => x.g.userData.detail).reduce((n, x) => n + tris(x.g), 0) // BL-198 added these on top
+      expect(tris(g.gun) + tris(g.part) + tris(g.spare), `${cls} gun + part + spare`).toBe(want[cls].before + detail)
       expect(tris(g.part), `${cls} part is the slide and the sights`).toBe(built(cls, [...want[cls].movers]))
       expect(tris(g.part), `${cls} part is not empty`).toBeGreaterThan(0)
       // everything that was built is in gun, part, spare or (the heavypistol only) the magazine stub; nothing else moved
-      expect(all - (cls === 'heavypistol' ? built(cls, ['magazine']) : 0), `${cls} no other triangle moved`).toBe(want[cls].before)
+      expect(all - (cls === 'heavypistol' ? built(cls, ['magazine']) : 0), `${cls} no other triangle moved`).toBe(want[cls].before + detail)
     }
     expect(viewGunGeometry('pistol').spare, 'the P-10 has no spare mesh: its whole spare is sights').toBeNull()
     expect(viewGunGeometry('heavypistol').spare, 'the Desert Eagle keeps the rail and the front sight in spare').not.toBeNull()

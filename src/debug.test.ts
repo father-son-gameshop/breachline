@@ -25,7 +25,7 @@ describe('window.__game (BL-12, C7)', () => {
   })
   it('state() has every field of C7', () => {
     const s = liveGame().api.state() as View
-    for (const k of ['tick', 'phase', 'mode', 'difficulty', 'seed', 'rng', 'score', 'timeLeft', 'player', 'bots', 'brains', 'projectiles', 'drones', 'echoUntilTick', 'points', 'events', 'pickups', 'nextPickupId']) {
+    for (const k of ['tick', 'phase', 'mode', 'difficulty', 'seed', 'rng', 'score', 'timeLeft', 'player', 'bots', 'brains', 'projectiles', 'drones', 'echoUntilTick', 'points', 'events', 'pickups', 'nextPickupId', 'respawnLoadout']) {
       expect(s, k).toHaveProperty(k)
     }
     for (const k of ['id', 'pos', 'vel', 'yaw', 'pitch', 'aimYaw', 'aimPitch', 'hp', 'alive', 'weapon', 'attachment', 'mag', 'stance', 'sprinting', 'ads', 'recoil', 'streak', 'rewards', 'grenades', 'kills', 'deaths', 'assists', 'lastShotTick', 'lastShotWeapon', 'lastShotSuppressed', 'armour', 'helmet', 'reserve', 'slot', 'mags', 'loadout', 'reloading', 'reloadTicks', 'burst']) {
@@ -206,6 +206,25 @@ describe('dev-only hook', () => {
     const dev = {} as Window
     installDebug(game, dev)
     expect(dev.__game).toBeDefined()
+    vi.stubEnv('DEV', false)
+    const prod = {} as Window
+    installDebug(game, prod)
+    expect(prod.__game).toBeUndefined()
+  })
+})
+
+describe('__game.economy() (BL-195 rule 7)', () => {
+  it('is null without an economy and { money, main, side } with one, and installDebug exposes it only in dev', () => {
+    const game = createGame(saltworks)
+    expect(createDebugApi(game).economy()).toBeNull()
+    game.economy = { money: 1650, main: 'kestrel', side: null }
+    const view = createDebugApi(game).economy()
+    expect(view).toEqual({ money: 1650, main: 'kestrel', side: null })
+    expect(view).not.toBe(game.economy) // a copy
+    vi.stubEnv('DEV', true)
+    const dev = {} as Window
+    installDebug(game, dev)
+    expect(dev.__game!.economy()).toEqual({ money: 1650, main: 'kestrel', side: null })
     vi.stubEnv('DEV', false)
     const prod = {} as Window
     installDebug(game, prod)

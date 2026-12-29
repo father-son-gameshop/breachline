@@ -65,6 +65,11 @@ interface Ctx {
   body: PartList
   top: PartList
   tag(s: string): void
+  /** First-person shape detail (BL-198): added to the body (`d`) or the top list (`dt`) on the first-person level only, named `userData.detail`. */
+  d(name: string, o: number, ...gs: Geo[]): void
+  dt(name: string, o: number, ...gs: Geo[]): void
+  /** A receiver loft that is rounder in first person and counts as the detail `edges`; on the other levels it is `L`. */
+  edged(o: number, secs: Section[], hex: number, mk: number): void
   b(t: number, o: number, ...gs: Geo[]): void
   t(t: number, o: number, ...gs: Geo[]): void
   K(e: Ext, hex: number, mk: number): Geo
@@ -86,7 +91,19 @@ function ctx(level: Level): Ctx {
   const top = parts()
   const inc = (t: number): boolean => (far ? t === 0 : level === 'near' ? t <= 1 : true)
   const thin = <T>(s: T[]): T[] => (far && s.length > 3 ? [s[0]!, s[s.length >> 1]!, s[s.length - 1]!] : s)
+  const detail = (list: PartList, name: string, o: number, gs: Geo[]): void => {
+    if (!fp) return
+    for (const g of gs) g.userData.detail = name
+    list.add(o, ...gs)
+  }
   return {
+    d: (name, o, ...gs) => detail(body, name, o, gs),
+    dt: (name, o, ...gs) => detail(top, name, o, gs),
+    edged: (o, secs, hex, mk) => {
+      const g = zloft(thin(secs), hex, mk, far ? 1 : fp ? 3 : cs)
+      if (fp) g.userData.detail = 'edges'
+      body.add(o, g)
+    },
     far, fp, body, top,
     tag: (s) => { body.tag = s; top.tag = s },
     b: (t, o, ...gs) => { if (inc(t)) body.add(o, ...gs) },
@@ -123,11 +140,11 @@ function ctx(level: Level): Ctx {
 
 // ---- shared small assemblies ----------------------------------------------------------------------------------------------------
 
-/** Trigger guard (plate with a window) and trigger: z a to b, y top to bottom. */
+/** Trigger guard (plate with a window) and trigger: z a to b, y top to bottom. The first-person gun draws its own curved trigger (BL-198), so the box one is near and far only. */
 function guard(c: Ctx, o: number, a: number, bb: number, ytop: number, ybot: number, x = 0.008): void {
   const w = Math.abs(bb - a)
   c.b(1, o, plateH([[-a, ytop], [-bb, ytop], [-bb - 0.004, ybot + 0.022], [-bb - 0.02, ybot], [-a + 0.028, ybot], [-a + 0.006, ybot + 0.012]], x, 0, D, P, [slot(-(a + bb) / 2, (ytop + ybot) / 2 + 0.002, w * 0.5, (ytop - ybot) * 0.42)]))
-  c.b(1, o, slab([-0.003, 0.003, ybot + 0.012, ytop, a - 0.028, a - 0.036], 0.001, B, M, 1))
+  if (!c.fp) c.b(1, o, slab([-0.003, 0.003, ybot + 0.012, ytop, a - 0.028, a - 0.036], 0.001, B, M, 1))
 }
 /** A telescopic sight on y from z0 (eyepiece, rear) to z1 (objective, front): stepped tube, bells, turrets, rings, lenses at both ends. */
 function scope(c: Ctx, y: number, z0: number, z1: number, r: number, mount: number, owner = 6): number {
@@ -162,6 +179,68 @@ const prox = (cls: GunClass): Capsule[] => {
   ]
 }
 
+// ---- first-person shape detail (BL-198) -------------------------------------------------------------------------------------------
+
+/** The names of the detail of each class (the table of BL-198): every name is on at least one first-person part. */
+export const GUN_DETAILS: Record<GunClass, string[]> = {
+  rifle: ['edges', 'port', 'pins', 'grooves', 'sights', 'guard', 'magazine', 'butt'],
+  stamped: ['cover', 'pins', 'lever', 'sights', 'magazine', 'slits', 'butt'],
+  marksman: ['edges', 'port', 'pins', 'turrets', 'rings', 'guard', 'magazine', 'butt'],
+  sniper: ['edges', 'bolt', 'pins', 'turrets', 'lens', 'flutes', 'guard', 'butt'],
+  boltsniper: ['port', 'pins', 'rail', 'magazine', 'flutes', 'slits', 'guard', 'butt'],
+  smg: ['edges', 'port', 'pins', 'grooves', 'sights', 'guard', 'magazine', 'butt'],
+  shotgun: ['port', 'pins', 'sights', 'grooves', 'band', 'guard', 'butt'],
+  lmg: ['cover', 'rivets', 'box', 'sights', 'band', 'guard', 'butt'],
+  launcher: ['rivets', 'sights', 'guard', 'endcap'],
+  pistol: ['port', 'grooves', 'sights', 'pins', 'guard', 'grip'],
+  heavypistol: ['grooves', 'port', 'pins', 'sights', 'guard'],
+}
+
+/** A thin box (a groove, a rib, a slot). */
+const bar = (x0: number, x1: number, y0: number, y1: number, z0: number, z1: number, hex: number = BL, mk: number = M): Geo => kbox([x0, x1, y0, y1, z0, z1], hex, mk)
+/** A slotted pin head on a face at x, looking to the camera's side (-x). */
+const pin = (x: number, y: number, z: number, r = 0.0042): Geo[] => [bolt(x, y, z, 'x', -1, r, ST), bar(x - r * 0.57, x - r * 0.45, y - 0.0006, y + 0.0006, z - r * 0.8, z + r * 0.8)]
+const pins = (x: number, at: [number, number][], r?: number): Geo[] => at.flatMap(([y, z]) => pin(x, y, z, r))
+/** An ejection port on the left face at x: a dark recess inside a raised lip. */
+const port = (x: number, y0: number, y1: number, z0: number, z1: number): Geo[] => [
+  bar(x - 0.0005, x + 0.001, y0, y1, z0, z1),
+  bar(x - 0.0018, x + 0.0005, y1, y1 + 0.0016, z0, z1, ST), bar(x - 0.0018, x + 0.0005, y0 - 0.0016, y0, z0, z1, ST),
+  bar(x - 0.0018, x + 0.0005, y0, y1, z0, z0 + 0.0016, ST), bar(x - 0.0018, x + 0.0005, y0, y1, z1 - 0.0016, z1, ST),
+]
+/** A ring around an axis along z. */
+const ring = (x: number, y: number, z: number, R: number, r: number, hex: number = B): Geo => paintMk(new THREE.TorusGeometry(R, r, 5, 14).translate(x, y, z), hex, M)
+/** A curved trigger below (y top, z). */
+const trigger = (z: number, ytop: number, ybot: number): Geo => tube([V3(0, ytop, z), V3(0, (ytop + ybot) / 2, z + 0.004), V3(0, ybot, z - 0.002)], 0.0028, ST, M, 6, 6)
+/** A rounded trigger guard: a round bar from the rear root `a` to the front root `b` (z, a > b). */
+const bow = (a: number, b: number, ytop: number, ybot: number): Geo =>
+  tube([V3(0, ytop, a), V3(0, ybot + 0.012, a - 0.005), V3(0, ybot, a - 0.022), V3(0, ybot, b + 0.02), V3(0, ybot + 0.018, b + 0.004), V3(0, ytop, b)], 0.0034, B, M, 14, 6)
+const curveOf = (path: Pt[]): THREE.CatmullRomCurve3 => new THREE.CatmullRomCurve3(path.map(([y, z]) => V3(0, y, z)))
+/** n cross ribs along a magazine's curve (path as `mag`: (y, z)). */
+const crossRibs = (path: Pt[], w: number, d: number, n: number): Geo[] => Array.from({ length: n }, (_, i) => {
+  const at = curveOf(path).getPoint((i + 1) / (n + 1))
+  return slab([-w / 2 - 0.0018, w / 2 + 0.0018, at.y - 0.0024, at.y + 0.0024, at.z - d / 2 - 0.0012, at.z + d / 2 + 0.0012], 0.0015, B, M, 2)
+})
+/** Ribs along a magazine's curve, on both sides, at the z offsets. */
+const sideRibs = (path: Pt[], w: number, offsets: number[]): Geo[] => [-1, 1].flatMap((s) => offsets.map((dz) => tube(curveOf(path).getPoints(8).map((at) => V3(s * (w / 2 + 0.0003), at.y, at.z + dz)), 0.0018, B, M, 10, 6)))
+/** Six dark flutes on a barrel of radius r. */
+const flutes = (r: number, z0: number, z1: number): Geo[] => Array.from({ length: 6 }, (_, k) => {
+  const a = (k / 6) * Math.PI * 2 + Math.PI / 6
+  return cylK(Math.cos(a) * r, Math.sin(a) * r, z0, z1, 0.0015, 0.0015, 5, BL, M)
+})
+/** The butt end: a steel butt plate with a rounded rim, four ribs and two screws on the rear face at z 0, at most 2.5 mm behind it. */
+function butt(c: Ctx, hw: number, y0: number, y1: number): void {
+  const cy = (y0 + y1) / 2
+  const edge = rrect(hw * 2 - 0.002, y1 - y0 - 0.002, 0.009, 2, 0, cy)
+  const margin = Math.min(0.02, (y1 - y0) * 0.26)
+  c.d('butt', 0, slab([-hw + 0.003, hw - 0.003, y0 + 0.004, y1 - 0.004, 0.0012, -0.001], 0.008, B, M, 2))
+  c.d('butt', 0, tube([...edge, edge[0]!].map(([u, v]) => V3(u, v, 0.0002)), 0.0021, B, M, edge.length * 2, 5))
+  for (let i = 0; i < 4; i++) {
+    const y = y0 + margin + ((y1 - y0 - 2 * margin) * i) / 3
+    c.d('butt', 0, slab([-hw + 0.0055, hw - 0.0055, y - 0.0024, y + 0.0024, 0.0025, 0], 0.002, D, M, 2))
+  }
+  for (const y of [y0 + margin * 0.45, y1 - margin * 0.45]) c.d('butt', 0, cylK(0, y, 0.0022, -0.001, 0.0038, 0.0038, 10, B, M), bar(-0.003, 0.003, y - 0.0006, y + 0.0006, 0.0024, 0.001, D))
+}
+
 // ---- the 11 classes --------------------------------------------------------------------------------------------------------------
 
 function rifle(c: Ctx): void {
@@ -172,12 +251,11 @@ function rifle(c: Ctx): void {
     { z: -0.1, w: 0.032, y0: -0.048, y1: 0.04, r: 0.007 }, { z: -0.13, w: 0.03, y0: -0.038, y1: 0.034, r: 0.006 }, { z: -0.16, w: 0.03, y0: -0.03, y1: 0.031, r: 0.006 }, { z: -0.19, w: 0.031, y0: -0.022, y1: 0.03, r: 0.006 },
   ], D, P))
   c.b(0, 0, L([{ z: 0, w: 0.036, y0: -0.09, y1: 0.028, r: 0.009 }, { z: -0.006, w: 0.04, y0: -0.092, y1: 0.032, r: 0.009 }, { z: -0.015, w: 0.04, y0: -0.088, y1: 0.034, r: 0.009 }], RUB, FB))
-  for (let i = 0; i < 6; i++) c.b(2, 0, S([-0.0155, 0.0155, -0.082 + i * 0.0185, -0.0785 + i * 0.0185, 0.0025, 0], 0.001, BL, P))
   c.b(1, 0, S([-0.013, 0.013, 0.0455, 0.0505, -0.04, -0.105], 0.002, GUN_TOKENS.cheekPad, FB))
   for (const s of [-1, 1]) c.b(2, 0, S([s * 0.0172, s * 0.0186, 0.0, 0.0125, -0.05, -0.12], 0.0005, D, P), S([s * 0.0165, s * 0.0178, -0.044, -0.034, -0.05, -0.12], 0.0005, D, P))
   c.b(2, 0, c.Z(0, 0.002, -0.17, -0.2, 0.0155, 0.0155, B, M), S([-0.008, 0.008, -0.075, -0.064, -0.044, -0.06], 0.003, B, M))
   c.tag('upper')
-  c.b(0, 1, L([{ z: -0.19, w: 0.034, y0: -0.014, y1: 0.03, r: 0.006 }, { z: -0.255, w: 0.034, y0: -0.014, y1: 0.03, r: 0.006 }, { z: -0.256, w: 0.034, y0: -0.014, y1: 0.0325, r: 0.006 }, { z: -0.335, w: 0.034, y0: -0.014, y1: 0.0325, r: 0.006 }, { z: -0.336, w: 0.034, y0: -0.014, y1: 0.03, r: 0.006 }, { z: -0.4, w: 0.034, y0: -0.014, y1: 0.03, r: 0.006 }], B, M))
+  c.edged(1, [{ z: -0.19, w: 0.034, y0: -0.014, y1: 0.03, r: 0.006 }, { z: -0.255, w: 0.034, y0: -0.014, y1: 0.03, r: 0.006 }, { z: -0.256, w: 0.034, y0: -0.014, y1: 0.0325, r: 0.006 }, { z: -0.335, w: 0.034, y0: -0.014, y1: 0.0325, r: 0.006 }, { z: -0.336, w: 0.034, y0: -0.014, y1: 0.03, r: 0.006 }, { z: -0.4, w: 0.034, y0: -0.014, y1: 0.03, r: 0.006 }], B, M)
   c.b(1, 1, K([-0.0172, -0.0168, -0.0145, -0.0115, -0.19, -0.4], BL, M), S([-0.007, 0.007, 0.03, 0.039, -0.188, -0.226], 0.002, D, M), S([-0.0205, 0.0205, 0.03, 0.0365, -0.188, -0.204], 0.002, D, M))
   c.tag('handle') // the charging handle: a mover of the reload (BL-155)
   c.b(1, 1, S([-0.006, 0.006, 0.0408, 0.0525, -0.2205, -0.2035], 0.0015, ST, M), S([-0.027, 0.027, 0.0525, 0.0625, -0.2245, -0.1995], 0.003, ST, M), cylX(0.027, 0.036, 0.0575, -0.212, 0.0075, 0.0075, 8, ST, M), cylX(-0.027, -0.036, 0.0575, -0.212, 0.0075, 0.0075, 8, ST, M)) // a T-bar on the top, behind the optic: seen from the camera on the left and above
@@ -219,16 +297,29 @@ function rifle(c: Ctx): void {
   c.t(0, 6, Z(0, OY, -0.338, -0.358, 0.0268, 0.0275, D, P), Z(0, OY, -0.3575, -0.359, 0.0215, 0.0215, LENS, LN), Z(0, OY, -0.2275, -0.229, 0.0165, 0.0165, LENS, LN))
   c.t(1, 6, cylY(OY + 0.0215, OY + 0.0275, 0, -0.268, 0.0075, 0.0075, 10, B, M))
   c.t(2, 6, cylX(0.0215, 0.0285, OY + 0.002, -0.268, 0.0072, 0.0072, 10, B, M), cylX(-0.0215, -0.0265, OY - 0.003, -0.31, 0.005, 0.005, 8, D, P))
+  c.tag('stock')
+  butt(c, 0.019, -0.089, 0.031)
+  c.tag('upper')
+  c.d('port', 1, ...port(-0.0172, 0.0, 0.02, -0.262, -0.318))
+  c.d('pins', 1, ...pins(-0.0172, [[0.006, -0.2], [-0.006, -0.245], [0.006, -0.34], [0.022, -0.2], [-0.006, -0.392]]), ...pins(-0.0178, [[-0.045, -0.35]]))
+  c.d('grooves', 1, bar(-0.0176, -0.0168, 0.0235, 0.0258, -0.2, -0.395), bar(-0.0176, -0.0168, -0.0075, -0.0055, -0.255, -0.395))
+  c.tag('sights')
+  c.dt('sights', 6, ring(0, 0.0465, -0.208, 0.0058, 0.0022), ...[-1, 1].map((s) => slab([s * 0.0055, s * 0.0085, 0.048, 0.067, -0.619, -0.631], 0.001, D, M)))
+  c.tag('lower')
+  c.d('guard', 1, bow(-0.237, -0.314, -0.056, -0.104), trigger(-0.266, -0.054, -0.083))
+  const curve: Pt[] = [[-0.06, -0.335], [-0.1, -0.338], [-0.14, -0.347], [-0.18, -0.362], [-0.2, -0.374]]
+  c.tag('magazine')
+  c.d('magazine', 4, ...crossRibs(curve, 0.0245, 0.03, 5), slab([-0.0155, 0.0155, -0.212, -0.204, -0.394, -0.358], 0.002, B, M, 2))
 }
 
 function smg(c: Ctx): void {
-  const { K, S, Z, L, grip, mag } = c
+  const { K, S, Z, grip, mag } = c
   c.tag('stock')
   for (const s of [-1, 1]) c.b(0, 0, Z(s * 0.0125, 0.0, -0.004, -0.075, 0.0042, 0.0042, B, M)) // folded wire stock: two rods and a butt plate
   c.b(0, 0, S([-0.017, 0.017, -0.034, 0.02, 0.0, -0.008], 0.004, RUB, FB))
   c.b(1, 0, S([-0.0125, 0.0125, -0.03, -0.024, -0.008, -0.07], 0.002, D, M), cylK(0, -0.022, -0.05, -0.075, 0.003, 0.003, 6, B, M))
   c.tag('receiver')
-  c.b(0, 1, L([{ z: -0.07, w: 0.046, y0: -0.03, y1: 0.034, r: 0.01 }, { z: -0.2, w: 0.05, y0: -0.032, y1: 0.036, r: 0.011 }, { z: -0.3, w: 0.048, y0: -0.03, y1: 0.034, r: 0.01 }], B, M))
+  c.edged(1, [{ z: -0.07, w: 0.046, y0: -0.03, y1: 0.034, r: 0.01 }, { z: -0.2, w: 0.05, y0: -0.032, y1: 0.036, r: 0.011 }, { z: -0.3, w: 0.048, y0: -0.03, y1: 0.034, r: 0.01 }], B, M)
   for (let i = 0; i < (c.fp ? 9 : 5); i++) c.b(i % 2 ? 2 : 1, 1, K([0.0245, 0.0265, -0.025, 0.028, -0.12 - i * 0.02, -0.126 - i * 0.02], D, M), K([-0.0265, -0.0245, -0.025, 0.028, -0.12 - i * 0.02, -0.126 - i * 0.02], D, M))
   c.tag('handle')
   c.b(1, 1, S([-0.006, 0.006, 0.0465, 0.0535, -0.1435, -0.1265], 0.0015, ST, M), S([-0.026, 0.026, 0.0535, 0.0625, -0.1465, -0.1235], 0.003, ST, M), cylX(0.026, 0.0335, 0.058, -0.135, 0.0065, 0.0065, 8, ST, M), cylX(-0.026, -0.0335, 0.058, -0.135, 0.0065, 0.0065, 8, ST, M)) // a T-bar on the top behind the optic
@@ -254,20 +345,34 @@ function smg(c: Ctx): void {
   c.t(0, 6, Z(0, 0.059, -0.208, -0.21, 0.0148, 0.0148, LENS, LN), Z(0, 0.059, -0.157, -0.158, 0.0105, 0.0105, LENS, LN))
   c.t(1, 6, S([-0.012, 0.012, 0.044, 0.049, -0.168, -0.2], 0.002, D, M))
   c.t(2, 6, cylY(0.0735, 0.079, 0, -0.18, 0.005, 0.005, 8, B, M), ...[-1, 1].map((s) => bolt(s * 0.0115, 0.046, -0.176, 'x', s, 0.0025)))
+  c.tag('stock')
+  butt(c, 0.017, -0.034, 0.02)
+  c.tag('receiver')
+  c.d('port', 1, ...port(-0.0238, -0.006, 0.018, -0.077, -0.114))
+  c.d('pins', 1, ...pins(-0.0238, [[-0.022, -0.09], [-0.022, -0.29], [0.024, -0.09], [0.024, -0.29]]))
+  c.tag('shroud')
+  c.d('grooves', 3, ...[0, 1, 2, 3, 4].map((i) => ring(0, 0, -0.325 - i * 0.022, 0.0165 - i * 0.0005, 0.0011, ST)))
+  c.tag('grip')
+  c.d('guard', 5, bow(-0.109, -0.139, -0.03, -0.069), trigger(-0.121, -0.028, -0.052))
+  c.tag('magazine')
+  c.d('magazine', 4, ...sideRibs([[-0.035, -0.157], [-0.095, -0.158], [-0.155, -0.162]], 0.026, [-0.008, 0.008]))
+  c.tag('rail')
+  c.dt('sights', 6, ring(0, 0.053, -0.277, 0.0065, 0.0018))
 }
 
 function shotgun(c: Ctx): void {
   const { K, S, Z, L, grip } = c
+  const [wh, wk] = c.fp ? [W, WD] : [D, P] // oiled wood in first person only (BL-196)
   c.tag('stock')
   c.b(0, 0, L([
     { z: -0.016, w: 0.036, y0: -0.078, y1: 0.044, r: 0.009 }, { z: -0.04, w: 0.034, y0: -0.074, y1: 0.044, r: 0.009 }, { z: -0.08, w: 0.032, y0: -0.054, y1: 0.042, r: 0.008 },
     { z: -0.12, w: 0.031, y0: -0.042, y1: 0.04, r: 0.007 }, { z: -0.16, w: 0.03, y0: -0.034, y1: 0.04, r: 0.006 }, { z: -0.205, w: 0.03, y0: -0.028, y1: 0.04, r: 0.006 },
-  ], D, P))
+  ], wh, wk))
   c.b(0, 0, L([{ z: 0, w: 0.034, y0: -0.08, y1: 0.044, r: 0.008 }, { z: -0.008, w: 0.038, y0: -0.082, y1: 0.046, r: 0.008 }, { z: -0.016, w: 0.038, y0: -0.08, y1: 0.044, r: 0.008 }], RUB, FB))
-  for (let i = 0; i < 5; i++) c.b(i % 2 ? 2 : 1, 0, S([-0.0175, 0.0175, -0.06 + i * 0.02, -0.056 + i * 0.02, -0.025 - i * 0.032, -0.04 - i * 0.032], 0.0008, BL, FB)) // checkering bands
+  for (let i = 0; i < 5; i++) c.b(i % 2 ? 2 : 1, 0, S([-0.0175, 0.0175, -0.06 + i * 0.02, -0.056 + i * 0.02, -0.025 - i * 0.032, -0.04 - i * 0.032], 0.0008, c.fp ? W : BL, c.fp ? WD : FB)) // checkering bands
   c.b(2, 0, Z(0.0175, -0.01, 0, -0.012, 0.006, 0.006, D, M), ...[0, 1, 2, 3].map((i) => Z(-0.0185, -0.045 - i * 0.0, -0.1 - i * 0.015, -0.108 - i * 0.015, 0.0065, 0.0065, GUN_TOKENS.brass, M))) // side-saddle shells
   c.tag('wrist')
-  c.b(0, 5, grip(0.0, -0.058, -0.2355, -0.2305, 0.032, 0.062, D, false))
+  c.b(0, 5, grip(0.0, -0.058, -0.2355, -0.2305, 0.032, 0.062, wh, false, wk))
   c.tag('receiver')
   c.b(0, 1, L([{ z: -0.2, w: 0.044, y0: -0.036, y1: 0.036, r: 0.01 }, { z: -0.28, w: 0.05, y0: -0.036, y1: 0.036, r: 0.011 }, { z: -0.36, w: 0.048, y0: -0.034, y1: 0.034, r: 0.011 }], B, M))
   c.b(1, 1, S([-0.018, 0.018, 0.0345, 0.044, -0.2, -0.34], 0.003, D, M), K([0.024, 0.028, -0.02, 0.02, -0.215, -0.28], D, M), K([0.025, 0.031, 0.01, 0.02, -0.25, -0.27], B, M))
@@ -276,8 +381,8 @@ function shotgun(c: Ctx): void {
   c.b(0, 3, Z(0, 0.017, -0.36, -0.72, 0.013, 0.013, B, M), Z(0, -0.017, -0.36, -0.64, 0.011, 0.011, D, M), Z(0, 0.017, -0.64, -0.66, 0.0145, 0.0145, B, M), Z(0, -0.017, -0.64, -0.66, 0.0135, 0.0135, D, M))
   c.b(1, 3, Z(0, 0.017, -0.5, -0.52, 0.0145, 0.0145, B, M), Z(0, 0.017, -0.7, -0.72, 0.016, 0.016, D, M))
   c.tag('forend')
-  c.b(0, 2, L([{ z: -0.42, w: 0.05, y0: -0.045, y1: -0.003, r: 0.012 }, { z: -0.49, w: 0.052, y0: -0.045, y1: -0.003, r: 0.012 }, { z: -0.56, w: 0.05, y0: -0.045, y1: -0.003, r: 0.012 }], D, P))
-  for (let i = 0; i < 6; i++) c.b(i % 2 ? 2 : 1, 2, K([-0.0268, 0.0268, -0.043, -0.005, -0.43 - i * 0.02, -0.436 - i * 0.02], B, P))
+  c.b(0, 2, L([{ z: -0.42, w: 0.05, y0: -0.045, y1: -0.003, r: 0.012 }, { z: -0.49, w: 0.052, y0: -0.045, y1: -0.003, r: 0.012 }, { z: -0.56, w: 0.05, y0: -0.045, y1: -0.003, r: 0.012 }], wh, wk))
+  for (let i = 0; i < 6; i++) c.b(i % 2 ? 2 : 1, 2, K([-0.0268, 0.0268, -0.043, -0.005, -0.43 - i * 0.02, -0.436 - i * 0.02], c.fp ? W : B, c.fp ? WD : P))
   c.b(1, 2, S([-0.024, 0.024, -0.034, 0.04, -0.5, -0.54], 0.004, D, M))
   guard(c, 1, -0.2, -0.235, -0.04, -0.085, 0.006)
   c.tag('sights')
@@ -285,6 +390,18 @@ function shotgun(c: Ctx): void {
   c.t(1, 6, S([-0.0045, 0.0045, 0.029, 0.033, -0.37, -0.69], 0.001, D, M), K([-0.01, 0.01, 0.035, 0.05, -0.24, -0.26], B, M))
   for (let i = 0; i < 7; i++) c.t(1, 6, K([-0.008, 0.008, 0.03, 0.037, -0.4 - i * 0.04, -0.4 - i * 0.04 - 0.027], D, M)) // ventilated rib: posts along the barrel
   c.t(2, 6, Z(0, 0.044, -0.7, -0.712, 0.005, 0.005, B, M), ...[0, 1, 2, 3, 4, 5, 6, 7].map((i) => K([-0.0075, 0.0075, 0.03, 0.038, -0.38 - i * 0.039, -0.384 - i * 0.039], D, M)))
+  c.tag('stock')
+  butt(c, 0.018, -0.079, 0.043)
+  c.tag('receiver')
+  c.d('port', 1, ...port(-0.0245, -0.027, -0.008, -0.27, -0.335))
+  c.d('pins', 1, ...pins(-0.0235, [[0.018, -0.222], [-0.024, -0.222], [0.018, -0.34], [-0.024, -0.345]]))
+  c.d('guard', 1, bow(-0.201, -0.234, -0.04, -0.082), trigger(-0.216, -0.038, -0.064))
+  c.tag('forend')
+  c.d('grooves', 2, ...[-1, 1].flatMap((s) => [-0.037, -0.029, -0.019, -0.011].map((y) => bar(s * 0.0252, s * 0.0264, y - 0.0009, y + 0.0009, -0.424, -0.556, BL, P))))
+  c.tag('barrel')
+  c.d('band', 3, S([-0.0165, 0.0165, -0.031, 0.031, -0.598, -0.614], 0.008, B, M), ...pin(-0.0165, 0, -0.606))
+  c.tag('sights')
+  c.dt('sights', 6, ell(0, 0.0462, -0.706, 0.0032, 0.0032, 0.0032, ST, M, 10, 8), bar(-0.0025, 0.0025, 0.043, 0.0499, -0.2385, -0.2396), ring(0, 0.0425, -0.239, 0.006, 0.0012, ST))
 }
 
 function marksman(c: Ctx): void {
@@ -298,7 +415,7 @@ function marksman(c: Ctx): void {
   c.b(1, 0, S([-0.012, 0.012, 0.05, 0.058, -0.04, -0.15], 0.003, GUN_TOKENS.cheekPad, FB))
   for (let i = 0; i < 5; i++) c.b(2, 0, K([-0.0165, 0.0165, -0.055 + i * 0.016, -0.051 + i * 0.016, -0.02 - i * 0.026, -0.03 - i * 0.026], BL, FB))
   c.tag('receiver')
-  c.b(0, 1, L([{ z: -0.16, w: 0.036, y0: -0.04, y1: 0.034, r: 0.008 }, { z: -0.26, w: 0.04, y0: -0.04, y1: 0.034, r: 0.01 }, { z: -0.36, w: 0.04, y0: -0.04, y1: 0.034, r: 0.01 }], B, M))
+  c.edged(1, [{ z: -0.16, w: 0.036, y0: -0.04, y1: 0.034, r: 0.008 }, { z: -0.26, w: 0.04, y0: -0.04, y1: 0.034, r: 0.01 }, { z: -0.36, w: 0.04, y0: -0.04, y1: 0.034, r: 0.01 }], B, M)
   c.tag('handle')
   c.b(1, 1, K([-0.006, 0.006, 0.058, 0.0625, -0.0835, -0.0665], ST, M), S([-0.026, 0.026, 0.0625, 0.0715, -0.0865, -0.0635], 0.003, ST, M), cylX(0.026, 0.0335, 0.067, -0.075, 0.0065, 0.0065, 6, ST, M), cylX(-0.026, -0.0335, 0.067, -0.075, 0.0065, 0.0065, 6, ST, M)) // a T-bar on the top behind the scope, riding on the cheek rest
   c.tag('receiver')
@@ -320,6 +437,17 @@ function marksman(c: Ctx): void {
   c.tag('scope')
   scope(c, 0.058, -0.14, -0.34, 0.0165, 0.035)
   c.t(1, 6, c.S([-0.012, 0.012, 0.034, 0.042, -0.14, -0.57], 0.003, B, RL))
+  c.tag('stock')
+  butt(c, 0.019, -0.082, 0.05)
+  c.tag('receiver')
+  c.d('port', 1, ...port(-0.0202, -0.002, 0.018, -0.27, -0.325))
+  c.d('pins', 1, ...pins(-0.02, [[-0.028, -0.19], [-0.028, -0.245], [0.02, -0.25], [-0.028, -0.345]]))
+  c.d('guard', 1, bow(-0.216, -0.259, -0.04, -0.084), trigger(-0.235, -0.038, -0.062))
+  c.tag('magazine')
+  c.d('magazine', 4, ...crossRibs([[-0.04, -0.29], [-0.08, -0.296], [-0.115, -0.303], [-0.14, -0.31]], 0.026, 0.04, 4))
+  c.tag('scope')
+  c.dt('turrets', 6, ...[-0.0035, 0.0035].flatMap((dz) => [ring(0, 0.0865, -0.24 + dz, 0.0112, 0.0012, ST), ring(0.0285, 0.058, -0.24 + dz, 0.0112, 0.0012, ST)]))
+  c.dt('rings', 6, ...[-0.21, -0.3].flatMap((z) => pin(-0.014, 0.047, z, 0.003)))
 }
 
 function sniper(c: Ctx): void {
@@ -328,12 +456,12 @@ function sniper(c: Ctx): void {
   c.b(0, 0, L([
     { z: -0.016, w: 0.04, y0: -0.094, y1: 0.052, r: 0.009 }, { z: -0.045, w: 0.036, y0: -0.098, y1: 0.058, r: 0.009 }, { z: -0.1, w: 0.034, y0: -0.07, y1: 0.057, r: 0.008 },
     { z: -0.14, w: 0.032, y0: -0.05, y1: 0.05, r: 0.007 }, { z: -0.18, w: 0.032, y0: -0.03, y1: 0.034, r: 0.006 },
-  ], D, P))
+  ], c.fp ? W : D, c.fp ? WD : P)) // oiled wood in first person only (BL-196)
   c.b(0, 0, L([{ z: 0, w: 0.036, y0: -0.098, y1: 0.05, r: 0.009 }, { z: -0.008, w: 0.04, y0: -0.1, y1: 0.052, r: 0.009 }, { z: -0.016, w: 0.04, y0: -0.098, y1: 0.052, r: 0.009 }], RUB, FB))
   c.b(1, 0, S([-0.017, 0.017, 0.056, 0.064, -0.015, -0.12], 0.004, GUN_TOKENS.cheekPad, FB), S([-0.017, 0.017, -0.075, -0.067, -0.01, -0.17], 0.003, D, FB))
   c.b(2, 0, ...[-1, 1].map((s) => K([s * 0.008, s * 0.012, 0.045, 0.057, -0.05, -0.054], B, M)), ...[-1, 1].map((s) => Z(s * 0.0185, -0.02, -0.04, -0.14, 0.0035, 0.0035, B, M)))
   c.tag('receiver')
-  c.b(0, 1, L([{ z: -0.18, w: 0.04, y0: -0.03, y1: 0.035, r: 0.012 }, { z: -0.27, w: 0.042, y0: -0.032, y1: 0.037, r: 0.013 }, { z: -0.36, w: 0.04, y0: -0.03, y1: 0.035, r: 0.012 }], B, M))
+  c.edged(1, [{ z: -0.18, w: 0.04, y0: -0.03, y1: 0.035, r: 0.012 }, { z: -0.27, w: 0.042, y0: -0.032, y1: 0.037, r: 0.013 }, { z: -0.36, w: 0.04, y0: -0.03, y1: 0.035, r: 0.012 }], B, M)
   if (c.far) c.b(0, 1, K([0.016, 0.07, 0.004, 0.014, -0.244, -0.256], D, M))
   else {
     c.tag('bolt')
@@ -357,6 +485,17 @@ function sniper(c: Ctx): void {
   scope(c, 0.07, -0.1, -0.36, 0.026, 0.04)
   c.t(1, 6, S([-0.012, 0.012, 0.035, 0.045, -0.1, -0.36], 0.003, B, RL))
   c.t(2, 6, K([-0.034, -0.02, 0.05, 0.062, -0.2, -0.24], D, M), K([0.02, 0.034, 0.05, 0.062, -0.2, -0.24], D, M))
+  c.tag('stock')
+  butt(c, 0.019, -0.097, 0.051)
+  c.tag('receiver')
+  c.d('bolt', 1, ring(0, 0.012, -0.172, 0.012, 0.0018, ST), ring(0, 0.012, -0.183, 0.012, 0.0018, ST))
+  c.d('pins', 1, ...pins(-0.0205, [[0.008, -0.2], [-0.02, -0.225], [0.008, -0.345], [-0.02, -0.33]]))
+  c.d('guard', 1, bow(-0.236, -0.284, -0.031, -0.072), trigger(-0.257, -0.029, -0.052))
+  c.tag('barrel')
+  c.d('flutes', 3, ...flutes(0.0089, -0.405, -0.65))
+  c.tag('scope')
+  c.dt('turrets', 6, ...[-0.0035, 0.0035].flatMap((dz) => [ring(0, 0.108, -0.23 + dz, 0.0112, 0.0012, ST), ring(0.038, 0.07, -0.23 + dz, 0.0112, 0.0012, ST)]))
+  c.dt('lens', 6, ring(0, 0.07, -0.1, 0.0222, 0.0018, ST), ring(0, 0.07, -0.359, 0.0372, 0.0017, ST))
 }
 
 function lmg(c: Ctx): void {
@@ -404,6 +543,19 @@ function lmg(c: Ctx): void {
   c.t(2, 6, comb(0.0125, 0.052, 0.058, -0.2, -0.3, 6, D, RL))
   c.tag('top')
   c.t(2, 6, ...[0, 1, 2, 3].map((i) => K([-0.014, 0.014, 0.088, 0.098, -0.41 - i * 0.025, -0.414 - i * 0.025], B, M)))
+  c.tag('stock')
+  butt(c, 0.019, -0.079, 0.05)
+  c.tag('cover')
+  c.d('cover', 1, ...[-1, 1].map((s) => slab([s * 0.015, s * 0.022, 0.0508, 0.0545, -0.215, -0.315], 0.0012, B, M)), ...[-0.208, -0.322].flatMap((z) => pin(-0.026, 0.046, z, 0.0045)))
+  c.tag('receiver')
+  c.d('rivets', 1, ...[-0.18, -0.23, -0.28, -0.34].flatMap((z) => [-0.026, 0.028].map((y) => ell(-0.0285, y, z, 0.0022, 0.004, 0.004, ST, M, 8, 6))))
+  c.d('guard', 1, bow(-0.2, -0.244, -0.038, -0.077), trigger(-0.219, -0.036, -0.058))
+  c.tag('box')
+  c.d('box', 4, ...[-0.278, -0.3, -0.322].map((z) => slab([-0.0525, -0.049, -0.132, -0.055, z - 0.004, z + 0.004], 0.0015, D, M, 2)), slab([-0.056, -0.049, -0.056, -0.042, -0.29, -0.31], 0.002, ST, M, 2))
+  c.tag('barrel')
+  c.d('band', 3, Z(0, 0, -0.655, -0.672, 0.0135, 0.0135, B, M), ...pin(-0.0132, 0, -0.6635, 0.0035))
+  c.tag('top')
+  c.dt('sights', 6, ring(0, 0.066, -0.625, 0.007, 0.0018))
 }
 
 function launcher(c: Ctx): void {
@@ -426,6 +578,14 @@ function launcher(c: Ctx): void {
   c.t(0, 6, K([-0.008, 0.008, R, R + 0.03, -0.22, -0.235], D, M), K([-0.005, 0.005, R, R + 0.04, -0.58, -0.59], D, M))
   c.t(1, 6, K([-0.012, 0.012, R, R + 0.009, -0.2, -0.26], D, M), K([-0.004, 0.004, R + 0.04, R + 0.05, -0.58, -0.59], D, M))
   c.t(2, 6, ...(fp ? [S([-0.0105, 0.0105, R + 0.002, R + 0.016, -0.3, -0.5], 0.004, D, RL), K([-0.012, 0.012, R, R + 0.012, -0.22, -0.25], D, M)] : []))
+  c.tag('tube')
+  c.d('rivets', 0, ...[-0.11, -0.31, -0.51, -0.63].flatMap((z) => [1.75, 2.35, 2.95, 3.55].map((a) => ell(Math.cos(a) * (R + 0.0042), Math.sin(a) * (R + 0.0042), z, 0.0045, 0.0045, 0.0045, ST, M, 8, 6))))
+  c.d('endcap', 0, ring(0, 0, 0.0004, 0.05, 0.0021, ST), ring(0, 0, 0.0004, 0.033, 0.0018, B), ring(0, 0, 0.0004, 0.016, 0.0018, ST))
+  c.d('endcap', 0, ...Array.from({ length: 8 }, (_, i) => { const a = (i / 8) * Math.PI * 2; return cylK(Math.cos(a) * 0.0575, Math.sin(a) * 0.0575, 0.0024, -0.001, 0.0038, 0.0038, 8, ST, M) }))
+  c.tag('grip')
+  c.d('guard', 5, bow(-0.296, -0.345, -0.093, -0.128), trigger(-0.308, -0.092, -0.116))
+  c.tag('sight')
+  c.dt('sights', 6, ring(0, R + 0.0365, -0.2275, 0.0085, 0.0022), ring(0, R + 0.0405, -0.585, 0.0075, 0.0018))
 }
 
 function pistol(c: Ctx): void {
@@ -448,6 +608,16 @@ function pistol(c: Ctx): void {
   c.t(0, 6, K([-0.003, 0.003, 0.03, 0.04, -0.15, -0.16], D, M), K([-0.006, 0.006, 0.03, 0.04, -0.005, -0.016], D, M))
   c.t(1, 6, K([-0.0035, 0.0035, 0.012, 0.03, 0.0, -0.01], D, M), K([-0.0012, 0.0012, 0.0302, 0.038, -0.005, -0.016], LENS, LN))
   c.t(2, 6, Z(0, 0.038, -0.148, -0.155, 0.0035, 0.0035, D, M))
+  c.tag('slide')
+  c.d('port', 1, bar(-0.0112, -0.0015, 0.0298, 0.0316, -0.07, -0.108), bar(-0.0125, -0.0112, 0.029, 0.0318, -0.068, -0.11, ST), bar(-0.0112, -0.0015, 0.029, 0.0318, -0.068, -0.07, ST))
+  c.d('grooves', 1, ...[0, 1, 2, 3, 4].map((i) => bar(-0.0085, 0.0085, 0.0296, 0.0315, -0.022 - i * 0.008, -0.025 - i * 0.008, ST)))
+  c.tag('sights')
+  c.dt('sights', 6, bar(-0.0015, 0.0015, 0.034, 0.04, -0.0046, -0.0052), bar(-0.001, 0.001, 0.036, 0.038, -0.1498, -0.1504, ST))
+  c.tag('frame')
+  c.d('pins', 1, ...pins(-0.0122, [[-0.023, -0.102], [-0.022, -0.033]], 0.0036), slab([-0.0152, -0.0118, -0.021, -0.0155, -0.068, -0.095], 0.0012, B, M, 2))
+  c.tag('grip')
+  c.d('guard', 5, bow(-0.071, -0.111, -0.022, -0.05), trigger(-0.085, -0.021, -0.041))
+  c.d('grip', 5, ...[0, 1, 2, 3, 4, 5].map((i) => bar(-0.0146, -0.0128, -0.052 - i * 0.011, -0.0492 - i * 0.011, -0.03 + i * 0.0015, -0.062 + i * 0.0015, B, P)))
 }
 
 // ---- the Desert Eagle, class `heavypistol` (BL-130) ------------------------------------------------------------------------------
@@ -514,6 +684,15 @@ function heavypistol(c: Ctx): void {
   c.t(0, 6, c.S([-0.0055, 0.0055, 0.0135, hy(17.7), hz(18.6), hz(29.2)], 0.0006, BL, M)) // rear sight block, the highest vertex of the model
   c.tag('sights')
   c.t(0, 6, c.S([-0.002, 0.002, 0.011, 0.0132, hz(222.4), hz(228.7)], 0.0005, BL, M)) // front sight block, 2 mm above the rail
+  c.tag('slide')
+  c.d('grooves', 1, ...[0, 1, 2, 3, 4, 5, 6, 7].flatMap((i) => [-1, 1].map((s) => bar(s * 0.0148, s * 0.0158, hy(-11), hy(9), hz(6 + i * 4.2), hz(8 + i * 4.2), ST, M))))
+  c.d('port', 1, bar(-0.012, -0.001, 0.0144, 0.0155, hz(46), hz(82), ST), bar(-0.0135, -0.012, 0.0136, 0.0158, hz(45), hz(83), ST))
+  c.tag('grip')
+  c.d('pins', 5, ...pins(-0.0154, [[hy(-55), hz(18)], [hy(-96), hz(8)]], 0.0038))
+  c.tag('rearsight')
+  c.dt('sights', 6, bar(-0.0015, 0.0015, 0.0142, hy(17.7), hz(18.4), hz(18.9), ST))
+  c.tag('guard')
+  c.d('guard', 2, tube([V3(0, hy(-40), hz(74)), V3(0, hy(-47), hz(75)), V3(0, hy(-54), hz(81))], 0.0026, ST, M, 8, 8), bow(hz(72), hz(118), hy(-58), hy(-66)))
 }
 
 // ---- the AWP, class `boltsniper` (BL-131) ----------------------------------------------------------------------------------------
@@ -578,6 +757,19 @@ function boltsniper(c: Ctx): void {
   for (const z of [-0.2739, -0.3414]) c.t(1, 6, Z(0, AY, z + 0.006, z - 0.006, 0.0125, 0.0125, BL, M), K([-0.008, 0.008, 0.0118, AY - 0.009, z + 0.006, z - 0.006], BL, M))
   c.t(1, 6, cylY(0.0452, 0.0705, 0, -0.31, 0.0085, 0.0085, seg, BL, M), cylY(0.0705, 0.0765, 0, -0.31, 0.0106, 0.0106, seg, BL, M)) // the elevation turret, its top at +0.0765
   c.t(1, 6, cylX(0.0085, 0.0215, AY, -0.31, 0.0093, 0.0093, seg, BL, M), cylX(-0.0215, -0.0085, AY, -0.31, 0.0093, 0.0093, seg, BL, M)) // the side knobs, 18.6 mm across
+  c.tag('stock')
+  butt(c, 0.019, -0.095, -0.006)
+  c.tag('receiver')
+  c.d('port', 1, ...port(-0.0153, 0.0015, 0.0086, -0.242, -0.302))
+  c.d('pins', 1, ...pins(-0.0163, [[-0.01, -0.21], [-0.036, -0.21], [-0.01, -0.262], [-0.036, -0.284]], 0.0036), ...pins(-0.0186, [[-0.01, -0.335], [-0.027, -0.335], [-0.01, -0.385], [-0.027, -0.39]], 0.0036))
+  c.d('guard', 5, bow(-0.205, -0.248, -0.056, -0.066), trigger(-0.221, -0.044, -0.058))
+  c.tag('magazine')
+  c.d('magazine', 4, ...[-1, 1].flatMap((s) => [-0.272, -0.288, -0.304].map((z) => slab([s * 0.0116, s * 0.0136, -0.069, -0.048, z - 0.0026, z + 0.0026], 0.0009, B, M, 2))))
+  c.tag('barrel')
+  c.d('flutes', 3, ...flutes(0.0086, -0.49, -0.66))
+  c.d('slits', 3, ...[-0.691, -0.7035].flatMap((z) => [bar(-0.0094, 0.0094, -0.0012, 0.0012, z + 0.0014, z - 0.0014), bar(-0.0012, 0.0012, -0.0094, 0.0094, z + 0.0014, z - 0.0014)]))
+  c.tag('rail')
+  c.dt('rail', 6, ...Array.from({ length: 12 }, (_, i) => bar(-0.0101, 0.0101, 0.0104, 0.0121, -0.229 - i * 0.0105, -0.2335 - i * 0.0105)))
 }
 
 // ---- the AK-47, class `stamped` (BL-118) -----------------------------------------------------------------------------------------
@@ -621,8 +813,8 @@ function stamped(c: Ctx): void {
   c.b(0, 5, sweep(gp.map(([y, x]) => V3(0, ay(y), az(x))), (i) => rrect(0.027, gp[i]![2] * AKS, 0.007, c.far ? 1 : 2, 0, 0), V3(0, 0, 1), W, WD))
   c.b(1, 5, S([-0.0125, 0.0125, ay(-131), ay(-125), az(285), az(240)], 0.003, B, M)) // grip cap
   c.tag('guard') // trigger guard as a loop, trigger blade
-  const ring: Pt[] = [[au(306), ay(-34)], [au(314), ay(-58)], [au(336), ay(-62)], [au(360), ay(-55)], [au(363), ay(-34)]]
-  c.b(1, 1, plateH(ring, 0.003, 0, D, M, [[[au(310), ay(-37)], [au(318), ay(-54)], [au(336), ay(-57.5)], [au(356), ay(-51)], [au(358), ay(-37)]]]))
+  const loopOutline: Pt[] = [[au(306), ay(-34)], [au(314), ay(-58)], [au(336), ay(-62)], [au(360), ay(-55)], [au(363), ay(-34)]]
+  c.b(1, 1, plateH(loopOutline, 0.003, 0, D, M, [[[au(310), ay(-37)], [au(318), ay(-54)], [au(336), ay(-57.5)], [au(356), ay(-51)], [au(358), ay(-37)]]]))
   c.b(1, 1, K([-0.002, 0.002, ay(-55), ay(-34), az(331), az(323)], D, M))
   c.tag('magazine') // 30 round banana magazine: back and front edges through the key points, the foot well ahead of the top
   const edge = c.far ? 2 : c.fp ? 14 : 14
@@ -646,6 +838,24 @@ function stamped(c: Ctx): void {
   c.t(0, 6, plateH([[au(458), ay(37)], [au(458), ay(52)], [au(490), ay(50)], [au(515), ay(46)], [au(526), ay(40)], [au(535), ay(40)], [au(535), ay(37)]], 0.014, 0, D, M)) // rear sight base and leaf
   c.t(0, 6, S([-0.0065, 0.0065, ay(-9), ay(31), az(807), az(855)], 0.002, D, M)) // front sight base
   c.t(1, 6, K([-0.0015, 0.0015, ay(31), ay(45), az(822), az(838)], BL, M), K([-0.0058, -0.0033, ay(31), ay(42), az(822), az(838)], D, M), K([0.0033, 0.0058, ay(31), ay(42), az(822), az(838)], D, M)) // front post and its ears
+  c.tag('stock')
+  butt(c, 0.018, ay(-93), ay(-1))
+  c.tag('receiver')
+  c.d('cover', 1, ...[-0.312, -0.338, -0.364, -0.39].map((z) => slab([-0.0128, 0.0128, ay(36), ay(38.6), z - 0.004, z + 0.004], 0.0012, B, M, 2)))
+  c.d('pins', 1, ...pins(-0.0155, [[-20, 272], [-20, 300], [-20, 332], [-28, 420], [-22, 441], [16, 292], [16, 330], [16, 400], [16, 430], [16, 505]].map(([y, x]): [number, number] => [ay(y!), az(x!)]), 0.0033))
+  c.d('lever', 1, slab([-0.0192, -0.0152, ay(-9), ay(-1), az(398), az(306)], 0.0012, ST, M, 2), ...pin(-0.0192, ay(-5), az(312), 0.0055))
+  const magRib = (t: number): THREE.CatmullRomCurve3 => {
+    // a rib of the magazine at the share t between its back and front edges
+    const back = smooth([[390, -32], [393, -72], [412, -109], [445, -161], [487, -190]], 8)
+    const front = smooth([[522, -146], [482, -117], [456, -72], [445, -35]], 8).reverse()
+    return new THREE.CatmullRomCurve3(back.map(([x, y], i) => V3(0, ay(y + (front[i]![1] - y) * t), az(x + (front[i]![0] - x) * t))))
+  }
+  c.tag('magazine')
+  c.d('magazine', 4, ...[-1, 1].flatMap((s) => [0.22, 0.5, 0.78].map((t) => tube(magRib(t).getPoints(10).slice(1, 10).map((p) => V3(s * (W_MAG / 2), p.y, p.z)), 0.0019, B, M, 12, 6))))
+  c.tag('barrel')
+  c.d('slits', 3, ...[848, 856].map((x) => bar(-0.008, 0.008, 0.0028, 0.0052, az(x), az(x + 3.5))))
+  c.tag('sights')
+  c.dt('sights', 6, ...[-1, 1].map((s) => bar(s * 0.0015, s * 0.006, ay(49.5), ay(52), az(470), az(462), D, M)), ring(0, ay(34), az(830), 0.0085, 0.0014, B))
 }
 
 const BUILD: Record<GunClass, (c: Ctx) => void> = { rifle, smg, shotgun, marksman, sniper, lmg, launcher, pistol, stamped, heavypistol, boltsniper }

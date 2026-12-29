@@ -41,7 +41,13 @@ export interface MapData {
   /** ROAM pull (BL-139 knob 1): `share` of the ROAM goal draws picks a waypoint inside one of the `zones`; absent = every waypoint equally. */
   roamPull?: { share: number; zones: { x0: number; z0: number; x1: number; z1: number }[] }
   /** Bodyguards of a match on this map, 1 or 5; absent = 1 (BL-142). */
-  bodyguards?: 1 | 5
+  bodyguards?: 0 | 1 | 5
+  /** BL-213: nobody respawns and the match ends when a team has no living actor. */
+  elimination?: boolean
+  /** BL-214: the match is rounds (needs `elimination`). */
+  rounds?: boolean
+  /** BL-209: the highest walkable floor of a map with raised ground, 0 to 3.2 m; the radar's walls are told apart from floors by it. */
+  floorTop?: number
   /** The rectangle the animals stay in (BL-140). */
   animalZone?: { x0: number; z0: number; x1: number; z1: number }
   /** Start positions of the animals, 0 to 8, inside `animalZone` (BL-140). */
@@ -134,7 +140,11 @@ function validateBigBattleFields(m: MapData, bounds: Box): void {
   const { botSight, crateMax, bodyguards, animalZone, animals } = m
   if (botSight !== undefined && !(isNum(botSight) && botSight >= 20 && botSight <= 400)) fail(`botSight must be a number from 20 to 400, got ${String(botSight)}`)
   if (crateMax !== undefined && !(Number.isInteger(crateMax) && crateMax >= 1 && crateMax <= 64)) fail(`crateMax must be a whole number from 1 to 64, got ${String(crateMax)}`)
-  if (bodyguards !== undefined && bodyguards !== 1 && bodyguards !== 5) fail(`bodyguards must be 1 or 5, got ${String(bodyguards)}`)
+  if (bodyguards !== undefined && bodyguards !== 0 && bodyguards !== 1 && bodyguards !== 5) fail(`bodyguards must be 0, 1 or 5, got ${String(bodyguards)}`)
+  if (m.elimination !== undefined && typeof m.elimination !== 'boolean') fail(`elimination must be true or false, got ${String(m.elimination)}`)
+  if (m.rounds !== undefined && typeof m.rounds !== 'boolean') fail(`rounds must be true or false, got ${String(m.rounds)}`)
+  if (m.rounds && !m.elimination) fail('rounds needs elimination')
+  if (m.floorTop !== undefined && !(isNum(m.floorTop) && m.floorTop >= 0 && m.floorTop <= 3.2)) fail(`floorTop must be a number from 0 to 3.2, got ${String(m.floorTop)}`)
   if (animalZone !== undefined) {
     const z = animalZone
     if (!z || !isNum(z.x0) || !isNum(z.z0) || !isNum(z.x1) || !isNum(z.z1)) fail('animalZone needs numeric x0, z0, x1 and z1')

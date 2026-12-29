@@ -21,20 +21,20 @@ Owner decision 2026-12-11: this file was split. M0 to M5 have one file each; the
 | [m1-shoot.md](./requirements/m1-shoot.md) | M1: shoot: BL-15, BL-16, BL-17, BL-18, BL-19, BL-20, BL-21, BL-22, BL-23, BL-24, BL-25, BL-26, BL-27, BL-28, BL-29, BL-30 |
 | [m2-bots.md](./requirements/m2-bots.md) | M2: bots: BL-31, BL-32, BL-33, BL-34, BL-35, BL-36, BL-37, BL-38, BL-39, BL-40, BL-41, and, since 2026-12-18, the spatial index and the bot sight limit for the big battle: BL-135, BL-136 |
 | [m3-match.md](./requirements/m3-match.md) | M3: match, and the robot test (BL-75): BL-42, BL-43, BL-44, BL-45, BL-46, BL-47, BL-48, BL-49, BL-50, BL-51, BL-75, and, since 2026-12-18, the big battle's team size, match pace and robot: BL-134, BL-139, BL-141, and, since 2026-12-19, the headcount of 25 against 20: BL-146 |
-| [m4-depth.md](./requirements/m4-depth.md) | M4: depth: BL-52, BL-53, BL-54, BL-55, BL-56, BL-57, BL-58, BL-59, BL-60, BL-61, BL-62, BL-63, BL-64, BL-65, BL-66 |
+| [m4-depth.md](./requirements/m4-depth.md) | M4: depth: BL-52, BL-53, BL-54, BL-55, BL-56, BL-57, BL-58, BL-59, BL-60, BL-61, BL-62, BL-63, BL-64, BL-65, BL-66, and, since 2026-12-26, the smoke grenade: BL-201 |
 | [m5-polish.md](./requirements/m5-polish.md) | M5: polish: BL-67, BL-68, BL-69, BL-70, BL-71, BL-72, BL-73, BL-74 |
 | [guns.md](./requirements/guns.md) | Guns, aim and missiles (gameplay pass): BL-76, BL-78, BL-79, BL-80, BL-81, BL-82, BL-83, BL-84, BL-89, BL-90, BL-118, BL-125, BL-126, BL-127, BL-128, BL-129, BL-130, BL-131, BL-176 |
-| [combat-rules.md](./requirements/combat-rules.md) | Armour, spray patterns, reserve ammo and reload, reload animation, ammo pickups (gameplay pass, 2026-12-17): BL-119, BL-120, BL-121, BL-122, BL-123, BL-132, BL-133 (the hit zones are in m1-shoot.md) |
+| [combat-rules.md](./requirements/combat-rules.md) | Armour, spray patterns, reserve ammo and reload, reload animation, ammo pickups (gameplay pass, 2026-12-17): BL-119, BL-120, BL-121, BL-122, BL-123, BL-132, BL-133, and, since 2026-12-27, weapon pickup: BL-207, BL-208 (the hit zones are in m1-shoot.md) |
 | [hud.md](./requirements/hud.md) | Health bar, map box, radar and map choice (gameplay pass): BL-77, BL-95, BL-96, BL-97, and, since 2026-12-24, the grenade countdown: BL-183 |
-| [maps.md](./requirements/maps.md) | Glass, windows, Longshore, stairs, Ridgeline and the animals (gameplay pass): BL-85, BL-86, BL-87, BL-92, BL-93, BL-138, BL-140, and, since 2026-12-19, the two roaming animals: BL-147, BL-148, and, since 2026-12-25, the Foundry factory map: BL-185, BL-186, BL-187, BL-188, BL-189 |
+| [maps.md](./requirements/maps.md) | Glass, windows, Longshore, stairs, Ridgeline and the animals (gameplay pass): BL-85, BL-86, BL-87, BL-92, BL-93, BL-138, BL-140, and, since 2026-12-19, the two roaming animals: BL-147, BL-148, and, since 2026-12-25, the Foundry factory map: BL-185, BL-186, BL-187, BL-188, BL-189, and, since 2026-12-26, the Ridgeline tuning: BL-202, BL-203, BL-204, BL-205, BL-206, and, since 2026-12-28, the 5 a side map Sandgate: BL-209, BL-210, BL-211, BL-212, BL-213 |
 | [bots.md](./requirements/bots.md) | Bodyguard and bots on several floors (gameplay pass): BL-91, BL-94, BL-101, and, since 2026-12-19, the five bodyguards: BL-142, BL-143, BL-144, BL-145, and, since 2026-12-21, the smarter bodyguards: BL-172, BL-173, BL-174, BL-175, and, since 2026-12-22, the smarter enemy bots: BL-177, BL-178, BL-179, BL-180, BL-181, BL-182 |
-| [figures.md](./requirements/figures.md) | People, gun models and their look (gameplay pass): BL-88, BL-98, BL-99, BL-100, BL-103, BL-104, BL-107, BL-115, BL-124, BL-137 (the render budget for 45 actors) |
+| [figures.md](./requirements/figures.md) | People, gun models and their look (gameplay pass): BL-88, BL-98, BL-99, BL-100, BL-103, BL-104, BL-107, BL-115, BL-124, BL-137 (the render budget for 45 actors), and, since 2026-12-26, the look of the first-person guns: BL-196, BL-197, BL-198 |
 | [world.md](./requirements/world.md) | World look: daylight, textures, sky, walls and ground (gameplay pass): BL-102, BL-105, BL-106, BL-108, BL-109, BL-110, BL-111, BL-117 |
 | [economy.md](./requirements/economy.md) | The gun economy (gameplay pass, since 2026-12-25): buy the guns with the money of your kills: BL-190, BL-191, BL-192, BL-193, BL-194, BL-195 |
 | [sound-feel.md](./requirements/sound-feel.md) | Sound, shot visuals, gun motion and camera feel (gameplay pass): BL-112, BL-113, BL-114, BL-116, and, since 2026-12-24, blood on a hit: BL-184 |
 | [reload.md](./requirements/reload.md) | The reload pass (first-person reload animation per gun class and reload sounds, gameplay pass, 2026-12-19): BL-149, BL-150, BL-151, BL-152, BL-153, BL-154, BL-155, BL-156, BL-157 (the ids it amends stay in their own files) |
 | [bolt-cycle.md](./requirements/bolt-cycle.md) | The bolt cycle (first-person bolt-action snipers after a shot: the scope drops, the bolt is worked, a casing flies, the player re-aims; the last-round auto-reload; gameplay pass, 2026-12-19): BL-158, BL-159, BL-160, BL-161, BL-162, BL-163, BL-164, BL-165 (the ids it amends stay in their own files) |
-| [reload-sound.md](./requirements/reload-sound.md) | Reload sounds that sound real (code-made: a modal layer, recorded-layer fields, seeded variation, new recipes, a level table; gameplay pass, 2026-12-20): BL-166, BL-167, BL-168, BL-169, BL-170, BL-171 (the ids it amends stay in their own files) |
+| [reload-sound.md](./requirements/reload-sound.md) | Reload sounds that sound real (code-made: a modal layer, recorded-layer fields, seeded variation, new recipes, a level table; gameplay pass, 2026-12-20): BL-166, BL-167, BL-168, BL-169, BL-170, BL-171 (the ids it amends stay in their own files); since 2026-12-26 the recorded reload steps: BL-199, BL-200 |
 | [multiplayer.md](./requirements/multiplayer.md) | Multiplayer-ready rules: BL-R1, BL-R2, BL-R3, BL-R4, BL-R5, BL-R6, BL-R7 |
 | [open-questions.md](./requirements/open-questions.md) | Owner answers of 2026-12-02, review notes and design changes |
 
@@ -244,6 +244,28 @@ Added 2026-12-03 from the owner's requests: more realistic people, more guns, wi
 | BL-193 | The buy screen before a match and the buy section of the end-of-match screen | [economy.md](./requirements/economy.md) |
 | BL-194 | The money on the HUD during a match: a readout and a `+$300` popup | [economy.md](./requirements/economy.md) |
 | BL-195 | The economy in the code: files, the robot, the `?economy=off` test hook, the hash claim and the owner questions | [economy.md](./requirements/economy.md) |
+| BL-196 | Guns: richer wood on the AK-47, the shotguns and the Longwatch (first person) | [figures.md](./requirements/figures.md) |
+| BL-197 | Guns: gun metal that shines, wears and shows its grain (first person) | [figures.md](./requirements/figures.md) |
+| BL-198 | Guns: shape detail on the first-person gun, its triangle limits and its frame cost | [figures.md](./requirements/figures.md) |
+| BL-199 | Ten more gun-handling recordings: files, conversion, pins | [reload-sound.md](./requirements/reload-sound.md) |
+| BL-200 | Which recording plays at which reload step, per gun class | [reload-sound.md](./requirements/reload-sound.md) |
+| BL-201 | Smoke grenade | [m4-depth.md](./requirements/m4-depth.md) |
+| BL-202 | Ridgeline: the animals come back after 3 seconds | [maps.md](./requirements/maps.md) |
+| BL-203 | Ridgeline: the player alone has 1,000 health | [maps.md](./requirements/maps.md) |
+| BL-204 | Ridgeline: the player's vest comes back | [maps.md](./requirements/maps.md) |
+| BL-205 | Ridgeline: the player's bullets never end | [maps.md](./requirements/maps.md) |
+| BL-206 | Ridgeline: every gun is less accurate | [maps.md](./requirements/maps.md) |
+| BL-207 | Weapon pickup: a dead soldier's gun drops and others take it | [combat-rules.md](./requirements/combat-rules.md) |
+| BL-208 | Weapon pickup: the gun on the ground, the prompt, the sound and the robot | [combat-rules.md](./requirements/combat-rules.md) |
+| BL-209 | Sandgate map: a 5 a side desert town with two sites, a long lane, a middle, a short lane and tunnels | [maps.md](./requirements/maps.md) |
+| BL-210 | Sandgate: 5 a side and starts that cannot see each other | [maps.md](./requirements/maps.md) |
+| BL-211 | Sandgate: objective points, cover, run times and bot paths | [maps.md](./requirements/maps.md) |
+| BL-212 | Sandgate is the map the game opens | [maps.md](./requirements/maps.md) |
+| BL-213 | Sandgate: no revive, the match ends when one side is all dead | [maps.md](./requirements/maps.md) |
+| BL-214 | Sandgate: a match is rounds, first to 8 | [maps.md](./requirements/maps.md) |
+| BL-215 | Sandgate: freeze time and buying each round | [maps.md](./requirements/maps.md) |
+| BL-216 | Sandgate: round money | [maps.md](./requirements/maps.md) |
+| BL-217 | Watch a living teammate after death | [maps.md](./requirements/maps.md) |
 | BL-R1 | Input frames | [multiplayer.md](./requirements/multiplayer.md) |
 | BL-R2 | Seeded RNG | [multiplayer.md](./requirements/multiplayer.md) |
 | BL-R3 | No clock | [multiplayer.md](./requirements/multiplayer.md) |

@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url'
 const mapsDir = resolve(dirname(fileURLToPath(import.meta.url)), '../../maps')
 
 /** Map id to its JSON file name under maps/. Must list the ids of `MAP_IDS` in src/map/index.ts (tested). */
-const FILES = { saltworks: 'saltworks.json', longshore: 'longshore.json', ridgeline: 'ridgeline.json', foundry: 'foundry.json' }
+const FILES = { saltworks: 'saltworks.json', longshore: 'longshore.json', ridgeline: 'ridgeline.json', foundry: 'foundry.json', sandgate: 'sandgate.json' }
 
 export const MAP_IDS = Object.keys(FILES)
 export const DEFAULT_MAP_ID = 'longshore'
@@ -30,10 +30,10 @@ export function mapIdOfLog(lines) {
 }
 
 /** Ordinary fighters a side on each map, `teamSize(map)` of the game (BL-141, BL-134): the range of `--per-side` is 1 to this. `maps.test.js` compares the table with the game. */
-export const TEAM_SIZES = { saltworks: 6, longshore: 8, ridgeline: 20, foundry: 20 }
+export const TEAM_SIZES = { saltworks: 6, longshore: 8, ridgeline: 20, foundry: 20, sandgate: 5 }
 
 /** The real match length in seconds (`MATCH.duration`, tested): a `--seconds` below it is a partial run. */
 export const MATCH_SECONDS = 600
 
 /** Default `--seconds` per map (BL-141, BL-188): the full match, except the 45-actor maps Ridgeline and Foundry, 300. */
-export const DEFAULT_SECONDS = { saltworks: MATCH_SECONDS, longshore: MATCH_SECONDS, ridgeline: 300, foundry: 300 }
+export const DEFAULT_SECONDS = { saltworks: MATCH_SECONDS, longshore: MATCH_SECONDS, ridgeline: 300, foundry: 300, sandgate: MATCH_SECONDS }

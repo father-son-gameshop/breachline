@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs'
 import { Box3, Matrix4, type MeshLambertMaterial, Vector3 } from 'three'
 import { describe, expect, it } from 'vitest'
 import foundrySnapshot from '../../maps/foundry.boxes.json'
+import sandgateSnapshot from '../../maps/sandgate.boxes.json'
 import longshoreSnapshot from '../../maps/longshore.boxes.json'
 import ridgelineSnapshot from '../../maps/ridgeline.boxes.json'
 import snapshot from '../../maps/saltworks.boxes.json'
@@ -10,6 +11,7 @@ import raw from '../../maps/saltworks.json'
 import { FOUNDRY_SEED, build as buildFoundry } from '../../scripts/build-foundry.mjs'
 import { build } from '../../scripts/build-longshore.mjs'
 import { LANDMARKS, RIDGELINE_SEED, build as buildRidgeline } from '../../scripts/build-ridgeline.mjs'
+import { build as buildSandgate } from '../../scripts/build-sandgate.mjs'
 import { LOOK } from '../render/look'
 import { buildScene } from '../render/scene'
 import { actorBox } from '../sim/movement'
@@ -27,6 +29,7 @@ import { longshore } from './longshore'
 import { type MapData, type Vec3, validateMap } from './map'
 import { ridgeline } from './ridgeline'
 import { saltworks as map } from './saltworks'
+import { sandgate } from './sandgate'
 
 const eye = (p: Vec3): Vec3 => [p[0], p[1] + BODY.eyeStand, p[2]]
 const dist = (a: Vec3, b: Vec3) => Math.hypot(a[0] - b[0], a[2] - b[2])
@@ -303,7 +306,7 @@ describe('Saltworks (BL-10)', () => {
 // ---- every bundled map (BL-9, C8) and Longshore (BL-92) ------------------------------------------------------------
 
 const HALF = BODY.width / 2
-const bundled: [MapData, unknown][] = [[map, snapshot], [longshore, longshoreSnapshot], [ridgeline, ridgelineSnapshot], [foundry, foundrySnapshot]]
+const bundled: [MapData, unknown][] = [[map, snapshot], [longshore, longshoreSnapshot], [ridgeline, ridgelineSnapshot], [foundry, foundrySnapshot], [sandgate, sandgateSnapshot]]
 
 /** The C8 support: highest box top under the body footprint at or below y + the step-up height; the ground counts. */
 function topUnder(m: MapData, x: number, y: number, z: number): number {
@@ -346,7 +349,7 @@ function bundledChecks(m: MapData, golden: unknown): void {
 
 describe('every bundled map (BL-9, C8)', () => {
   it('every bundled map passes the same checks: a clear line from each spawn, cover point and capture point to a waypoint, every edge walkable at waypoint y + 0.4 m and y + 1.65 m interpolated along the edge, boxes inside the bounds, collision boxes equal the golden snapshot', () => {
-    expect(Object.keys(MAPS)).toEqual(['saltworks', 'longshore', 'ridgeline', 'foundry'])
+    expect(Object.keys(MAPS)).toEqual(['saltworks', 'longshore', 'ridgeline', 'foundry', 'sandgate'])
     for (const [m, golden] of bundled) bundledChecks(m, golden)
   }, 60_000)
   it('every bundled map: support along every edge every 0.25 m within ±0.35 m of the interpolated y, and every spawn, cover point and capture point stands on support within 0.05 m', () => {
@@ -514,25 +517,12 @@ describe('Longshore (BL-92)', () => {
   })
 })
 
-describe('choosing the map (BL-97)', () => {
-  it('MAP_IDS lists saltworks, longshore, ridgeline and foundry; parseMapParam reads map=foundry and map=ridgeline, and the default and every unknown id still give ridgeline', () => {
-    expect(MAP_IDS).toEqual(['saltworks', 'longshore', 'ridgeline', 'foundry'])
-    expect(parseMapParam('?map=foundry')).toBe('foundry')
-    expect(parseMapParam('?map=Foundry')).toBe('ridgeline')
-    expect(parseMapParam('?map=ridgeline')).toBe('ridgeline')
-    expect(parseMapParam('?seed=3&map=ridgeline')).toBe('ridgeline')
-    for (const s of ['', '?map=Ridgeline', '?map=ridgeline2', '?map=']) expect(parseMapParam(s), s).toBe('ridgeline')
-  })
-  it('parseMapParam gives ridgeline for no parameter and reads the four ids', () => {
-    expect(parseMapParam('')).toBe('ridgeline')
+describe('choosing the map (BL-97, BL-212)', () => {
+  it('MAP_IDS lists the five maps; parseMapParam reads each, and no parameter or an unknown id gives sandgate', () => {
+    expect(MAP_IDS).toEqual(['saltworks', 'longshore', 'ridgeline', 'foundry', 'sandgate'])
     for (const id of MAP_IDS) expect(parseMapParam('?map=' + id), id).toBe(id)
     expect(parseMapParam('?seed=1&map=longshore')).toBe('longshore')
-  })
-  it('parseMapParam reads map=saltworks and map=longshore, anything else gives ridgeline', () => {
-    expect(parseMapParam('?map=saltworks')).toBe('saltworks')
-    expect(parseMapParam('?map=longshore')).toBe('longshore')
-    expect(parseMapParam('?seed=1&map=saltworks')).toBe('saltworks')
-    for (const s of ['', '?map=', '?map=zzz', '?map=../saltworks', '?map=Saltworks', '?seed=1']) expect(parseMapParam(s), s).toBe('ridgeline')
+    for (const s of ['', '?map=', '?map=zzz', '?map=../saltworks', '?map=Saltworks', '?map=Foundry', '?map=ridgeline2', '?seed=1']) expect(parseMapParam(s), s).toBe('sandgate')
   })
 })
 
@@ -827,8 +817,8 @@ describe('validateMap: the big-battle fields (C8: BL-134, BL-136, BL-140, BL-142
     for (const v of [19, 401, NaN, '100', null]) expect(() => validateMap(withField('botSight', v)), String(v)).toThrow(/botSight/)
     for (const v of [1, 16, 64]) expect(validateMap(withField('crateMax', v))).toBeTruthy()
     for (const v of [0, 65, 1.5, NaN, '8']) expect(() => validateMap(withField('crateMax', v)), String(v)).toThrow(/crateMax/)
-    for (const v of [1, 5]) expect(validateMap(withField('bodyguards', v))).toBeTruthy()
-    for (const v of [0, 2, 3, 4, 6, '5', NaN]) expect(() => validateMap(withField('bodyguards', v)), String(v)).toThrow(/bodyguards/)
+    for (const v of [0, 1, 5]) expect(validateMap(withField('bodyguards', v))).toBeTruthy()
+    for (const v of [2, 3,4, 6, '5', NaN]) expect(() => validateMap(withField('bodyguards', v)), String(v)).toThrow(/bodyguards/)
   })
   it('roamPull (BL-139, PLAYTEST) is { share in (0, 1], 1 to 4 zones inside the bounds each holding a waypoint }; anything else is rejected; the Ridgeline JSON has one and the old maps do not', () => {
     const zone = { x0: 120, z0: 0, x1: 240, z1: 270 }
@@ -1040,13 +1030,13 @@ describe('foundry (BL-185 to BL-189)', { timeout: 30_000 }, () => {
     for (const key of ['botSight', 'roamPull', 'animalZone', 'animals', 'roamers'] as const) expect(m[key], key).toBeUndefined()
     expect(validateMap(structuredClone(m))).toBeTruthy()
   })
-  it('foundry: 500 to 1,200 boxes, 800 to 3,000 waypoints, at most 7,000 edges, at least 150 cover points, at least 12 waypoints on floor 2, the JSON at most 250,000 bytes and the snapshot at most 100,000', () => {
+  it('foundry: 500 to 1,200 boxes, 800 to 3,000 waypoints, at most 7,000 edges, at least 200 cover points, at least 12 waypoints on floor 2, the JSON at most 250,000 bytes and the snapshot at most 100,000', () => {
     expect(m.boxes.length).toBeGreaterThanOrEqual(500)
     expect(m.boxes.length).toBeLessThanOrEqual(1200)
     expect(m.waypoints.length).toBeGreaterThanOrEqual(800)
     expect(m.waypoints.length).toBeLessThanOrEqual(3000)
     expect(m.edges.length).toBeLessThanOrEqual(7000)
-    expect(m.coverPoints.length).toBeGreaterThanOrEqual(150)
+    expect(m.coverPoints.length).toBeGreaterThanOrEqual(200)
     expect(floorsOf(m).filter((f) => f >= 2).length).toBeGreaterThanOrEqual(12)
     expect(readFileSync(new URL('../../maps/foundry.json', import.meta.url)).length).toBeLessThanOrEqual(250_000)
     expect(readFileSync(new URL('../../maps/foundry.boxes.json', import.meta.url)).length).toBeLessThanOrEqual(100_000)
@@ -1165,7 +1155,17 @@ describe('foundry (BL-185 to BL-189)', { timeout: 30_000 }, () => {
       if (b.material === 'wood') expect(b.max[1], `crate ${rectOf(b)}`).toBeLessThanOrEqual(1.15)
       else if (b.min[1] === 0 && !tread(b)) expect(b.max[1], `${b.material} box ${rectOf(b)}`).toBeGreaterThanOrEqual(2.8)
     }
-    expect(m.boxes.filter((b) => b.material === 'wood').length).toBe(50)
+    expect(m.boxes.filter((b) => b.material === 'wood').length).toBe(2)
+  })
+  it('foundry: every low crate (material wood) keeps a free lane of at least 2.4 m to every other solid box and to the shell (BL-185 rule 14.1)', () => {
+    const solid = (b: FoundryBox) => b.min[1] < 1.8 && b.max[1] > 0.35 // the body and the step-up: door headers and the roof do not count
+    const lane = (c: FoundryBox, o: FoundryBox) => Math.max(o.min[0] - c.max[0], c.min[0] - o.max[0], o.min[2] - c.max[2], c.min[2] - o.max[2])
+    for (const c of m.boxes.filter((b) => b.material === 'wood')) {
+      for (const o of m.boxes) {
+        if (o === c || !solid(o)) continue
+        expect(lane(c, o), `crate ${rectOf(c)} against ${o.material} box ${rectOf(o)}`).toBeGreaterThanOrEqual(2.4)
+      }
+    }
   })
   it('foundry has exactly 4 lofts: a slab with its top at y 3.4, a rail, a flight of 9 treads rising 0.34 m each (at most MOVE.stepUp), 2.2 m of headroom above every tread, the landing waypoints on the slab and on the floor', () => {
     const flights = m.buildings![0]!.flights
@@ -1351,3 +1351,306 @@ describe('foundry (BL-185 to BL-189)', { timeout: 30_000 }, () => {
   })
 })
 
+
+// ---- Sandgate (BL-209 to BL-211) ---------------------------------------------------------------------------------------
+
+describe('sandgate (BL-209 to BL-211)', () => {
+  const m = sandgate
+  const { plan } = buildSandgate()
+  type Rect = { x0: number; z0: number; x1: number; z1: number }
+  type Box = MapData['boxes'][number]
+  const FLOOR_HEIGHTS = [0, 1.2, 2.4]
+  const [WALL_TOP, HANG_TOP, COVER_HEIGHT, SPRINT] = [6, 5.4, 1.1, 6.5]
+  const same = (a: number, b: number) => Math.abs(a - b) < 1e-6
+  const isWall = (b: Box) => b.min[1] === 0 && b.max[1] === WALL_TOP
+  const isFloor = (b: Box) => b.min[1] === 0 && b.max[1] <= 2.4 && same(b.max[1] / 0.3, Math.round(b.max[1] / 0.3))
+  const isCover = (b: Box) => FLOOR_HEIGHTS.includes(b.min[1]) && same(b.max[1] - b.min[1], COVER_HEIGHT)
+  const isLeaf = (b: Box) => b.material === 'wood' && FLOOR_HEIGHTS.includes(b.min[1]) && same(b.max[1] - b.min[1], 2.6)
+  const covers = (b: Box, x: number, z: number) => x > b.min[0] && x < b.max[0] && z > b.min[2] && z < b.max[2]
+  const inRect = (r: Rect, x: number, z: number) => x >= r.x0 && x <= r.x1 && z >= r.z0 && z <= r.z1
+  const steps = (lo: number, hi: number, by = 0.5) => Array.from({ length: Math.round((hi - lo) / by) + 1 }, (_, i) => lo + i * by)
+  const mid = (r: Rect): [number, number] => [(r.x0 + r.x1) / 2, (r.z0 + r.z1) / 2]
+  const isSill = (b: Box) => b.min[0] === plan.window.x0 && b.max[0] === plan.window.x1 && b.min[2] === plan.window.z0 && b.max[2] === plan.window.z1 && b.min[1] === 0
+  const floors = m.boxes.filter(isFloor)
+  const solids = m.boxes.filter((b) => !isFloor(b))
+  /** Height of the floor or step at a spot (crates and houses not counted). */
+  const floorAt = (x: number, z: number) => floors.reduce((t, b) => (covers(b, x, z) ? Math.max(t, b.max[1]) : t), 0)
+  const bodyHits = (b: Box, x: number, y: number, z: number) =>
+    b.min[0] < x + HALF - 1e-6 && b.max[0] > x - HALF + 1e-6 && b.min[2] < z + HALF - 1e-6 && b.max[2] > z - HALF + 1e-6 && b.min[1] < y + BODY.standHeight - 1e-6 && b.max[1] > y + MOVE.stepUp + 1e-6
+  /** Where a soldier stands on the floor: no wall, crate, rail or low ceiling in his body. */
+  const stands = (x: number, z: number): Vec3 | null => {
+    const y = topUnder({ ...m, boxes: floors }, x, floorAt(x, z), z)
+    return m.boxes.some((b) => bodyHits(b, x, y, z)) ? null : [x, y, z]
+  }
+  const spots = (r: Rect, by: number): Vec3[] => steps(r.x0 + 0.5, r.x1 - 0.5, by).flatMap((x) => steps(r.z0 + 0.5, r.z1 - 0.5, by).map((z) => stands(x, z)).filter((p) => p !== null))
+  /** Walks a body straight from a to b with steps of at most 0.35 m; the height it ends at, or null when something stops it. */
+  const walk = (a: Vec3, b: Vec3): number | null => {
+    const n = Math.max(1, Math.ceil(dist(a, b) / 0.1))
+    let y = a[1]
+    for (let k = 0; k <= n; k++) {
+      const [x, z] = [a[0] + ((b[0] - a[0]) * k) / n, a[2] + ((b[2] - a[2]) * k) / n]
+      const t = topUnder(m, x, y, z)
+      if (y - t > MOVE.stepUp + 1e-6 || m.boxes.some((q) => bodyHits(q, x, t, z))) return null
+      y = t
+    }
+    return y
+  }
+  const pos = byId(m)
+  const crosses = (g: Rect, [a, b]: [number, number]) => {
+    const [p, q] = [pos.get(a)!, pos.get(b)!]
+    return steps(0, 1, 0.02).some((t) => inRect(g, p[0] + (q[0] - p[0]) * t, p[2] + (q[2] - p[2]) * t))
+  }
+  /** The map with these places shut: every edge that touches one is gone. */
+  const shut = (rects: Rect[]): MapData => ({ ...m, edges: m.edges.filter((e) => !rects.some((g) => crosses(g, e))) })
+  const gate = (id: string) => plan.gates.find((g) => g.id === id)!
+  const ATTACK = ['long', 'middle', 'short', 'upper tunnel']
+  const allBut = (...open: string[]) => ATTACK.filter((id) => !open.includes(id)).map(gate)
+  const point = (id: string) => m.capturePoints.find((c) => c.id === id)!.pos
+  /** Path length from each pad of a team to a point (Infinity: no way). */
+  const lengths = (map: MapData, team: 'A' | 'B', to: Vec3) => padsOf(m, team).map((s) => {
+    const start = nearestWp(map, s.pos)
+    return (pathLengths(map, start.id).get(nearestWp(map, to).id) ?? Infinity) + dist(s.pos, start.pos)
+  })
+  const reaches = (map: MapData, team: 'A' | 'B') => (['A', 'B'] as const).map((id) => lengths(map, team, point(id)).every((d) => d < Infinity))
+  const sees = (a: Vec3, b: Vec3) => segmentClear(m.boxes, eye(a), eye(b), 'sight')
+
+  it('sandgate: bounds are 90 x 80 x 12 m, fewer than 600 boxes, no buildings, floorTop 2.4, and build() returns the committed map and snapshot byte for byte', () => {
+    expect(m.id).toBe('sandgate')
+    expect([m.bounds.min, m.bounds.max]).toEqual([[0, 0, 0], [90, 12, 80]])
+    expect(m.boxes.length).toBeLessThan(600)
+    expect(m.materials).toEqual(['concrete', 'wood', 'container'])
+    expect(Object.keys(m).filter((k) => ['buildings', 'botSight', 'crateMax', 'animalZone', 'animals', 'roamers', 'roamPull'].includes(k))).toEqual([])
+    expect([m.bodyguards, m.elimination, m.rounds, m.floorTop]).toEqual([0, true, true, 2.4]) // BL-210, BL-213, BL-214, BL-209
+    expect(Object.values(MAPS).filter((map) => map.elimination).map((map) => map.id)).toEqual(['sandgate']) // BL-213
+    expect(Object.values(MAPS).filter((map) => map.floorTop !== undefined).map((map) => map.id)).toEqual(['sandgate'])
+    const { json, snapshot: snapText } = buildSandgate()
+    expect(json).toBe(readFileSync(new URL('../../maps/sandgate.json', import.meta.url), 'utf8'))
+    expect(snapText).toBe(readFileSync(new URL('../../maps/sandgate.boxes.json', import.meta.url), 'utf8'))
+  })
+  it('sandgate: validateMap rejects a floorTop that is not a number from 0 to 3.2', () => {
+    for (const bad of [-1, 3.3, '2.4', NaN]) expect(() => validateMap({ ...m, floorTop: bad }), String(bad)).toThrow(/floorTop must be a number/)
+  })
+  it('sandgate: every box is a floor or step, a wall, cover or a rail, the window sill, a gate leaf, or hangs at least 2.2 m above the floor under it; no box is glass', () => {
+    const odd = m.boxes.filter((b) => {
+      if (isFloor(b) || isWall(b) || isCover(b) || isSill(b) || isLeaf(b)) return false
+      const under = Math.max(...steps(b.min[0] + 0.25, b.max[0] - 0.25).flatMap((x) => steps(b.min[2] + 0.25, b.max[2] - 0.25).map((z) => floorAt(x, z))))
+      return !(b.max[1] === HANG_TOP && b.min[1] >= under + 2.2)
+    })
+    expect(odd).toEqual([])
+    for (const b of m.boxes.filter(isCover)) expect(floorAt((b.min[0] + b.max[0]) / 2, (b.min[2] + b.max[2]) / 2), JSON.stringify(b)).toBe(b.min[1])
+    expect(m.boxes.filter((b) => b.material === 'glass')).toEqual([])
+  })
+  it('sandgate: the defenders and both sites are in the north, A right, B left; the attackers start south, near the centre; the sunken corner is the lowest floor at the south end of the long straight', () => {
+    const [a, b] = ['A', 'B'].map((id) => plan.sites.find((s) => s.id === id)!)
+    const [attack, defend] = ['A', 'B'].map((t) => plan.starts.find((s) => s.team === t)!)
+    for (const r of [a!, b!, defend!]) expect(r.z1).toBeLessThanOrEqual(40)
+    expect(b!.x1).toBeLessThan(45 - 10)
+    expect(a!.x0).toBeGreaterThan(45 + 10)
+    expect(mid(defend!)[0]).toBeGreaterThan(45)
+    expect(mid(defend!)[0]).toBeLessThan(a!.x0)
+    expect(attack!.z0).toBeGreaterThan(60)
+    expect(Math.abs(mid(attack!)[0] - 45)).toBeLessThanOrEqual(5)
+    expect([a!.y, floorAt(...mid(a!)), b!.y, floorAt(...mid(b!))]).toEqual([2.4, 2.4, 1.2, 1.2])
+    expect(floorAt(...mid(plan.corner))).toBe(0)
+    expect(floorAt(...mid(plan.straight))).toBe(1.2)
+    expect(plan.corner.z0).toBeGreaterThanOrEqual(plan.straight.z1)
+    expect(plan.corner.x0).toBeGreaterThan(70)
+    expect(floorAt(...mid(plan.walkway))).toBe(2.4)
+  })
+  it('sandgate: with the four attack gates shut no attacker reaches a site; long alone or short alone leads to A, the upper tunnel alone to B, the middle gates alone to both; the lower tunnel joins the upper tunnel to the low end of the middle', () => {
+    // [site A, site B] reached by every pad of the attackers; the defenders' own ways are shut too, so a route counts only by itself
+    const own = [gate('defenders to A'), gate('defenders to B')]
+    expect(reaches(shut(allBut()), 'A')).toEqual([false, false])
+    expect(reaches(shut([...allBut('long'), ...own]), 'A')).toEqual([true, false])
+    expect(reaches(shut([...allBut('short'), ...own]), 'A')).toEqual([true, false])
+    expect(reaches(shut([...allBut('upper tunnel'), ...own]), 'A')).toEqual([false, true])
+    expect(reaches(shut(allBut('middle')), 'A')).toEqual([true, true])
+    expect(reaches(shut([...allBut('middle'), ...own]), 'A')).toEqual([false, false])
+    // the low end of the middle is reached through the tunnels when the middle's own steps are shut, and only by the lower tunnel
+    const lowEnd: Vec3 = [44, 0, 36]
+    const noSteps = [...allBut('upper tunnel'), plan.stairs.find((s) => s.id === 'middle lower')!]
+    expect(lengths(shut(noSteps), 'A', lowEnd).every((d) => d < Infinity)).toBe(true)
+    expect(lengths(shut([...noSteps, gate('lower tunnel')]), 'A', lowEnd).every((d) => d === Infinity)).toBe(true)
+    for (const [team, id, site] of [['B', 'defenders to A', 0], ['B', 'defenders to B', 1]] as const) expect(reaches(shut([...allBut(), gate(id)]), team)[site], id).toBe(false)
+  })
+  it('sandgate: every gate is a chokepoint at most 6 m wide, each door is clear to at least 2.2 m, and the gates of the middle and the long lane leave 2.4 to 3 m between their leaves', () => {
+    for (const g of plan.gates) expect(Math.min(g.x1 - g.x0, g.z1 - g.z0), g.id).toBeLessThanOrEqual(6)
+    for (const d of plan.doors) {
+      const alongX = d.x1 - d.x0 > d.z1 - d.z0
+      const [cx, cz] = mid(d)
+      const clear = (alongX ? steps(d.x0 + 0.05, d.x1 - 0.05, 0.1) : steps(d.z0 + 0.05, d.z1 - 0.05, 0.1)).filter((u) => !m.boxes.some((b) => covers(b, alongX ? u : cx, alongX ? cz : u) && b.min[1] < d.y + 2.2 && b.max[1] > d.y + 1e-6))
+      expect(clear.length * 0.1, d.id).toBeGreaterThanOrEqual(2.4 - 1e-6)
+      if (d.id.includes('gate')) expect(clear.length * 0.1, d.id).toBeLessThanOrEqual(3 + 1e-6)
+      expect(m.boxes.filter((b) => isLeaf(b) && inRect(d, (b.min[0] + b.max[0]) / 2, (b.min[2] + b.max[2]) / 2)), d.id).toHaveLength(d.id.includes('gate') ? 2 : 0)
+    }
+  })
+  it('sandgate: the long straight holds a clear eye line of at least 40 m', () => {
+    const { x0, x1, z0, z1 } = plan.straight
+    expect(z1 - z0).toBeLessThan(40) // it goes on over the steps at one of its ends
+    const found = steps(x0 + 0.5, x1 - 0.5).some((x) => steps(20, 30).some((z) => {
+      const [n, s] = [stands(x, z), stands(x, z + 40)]
+      return n && s && sees(n, s)
+    }))
+    expect(found).toBe(true)
+  })
+  it('sandgate: the tunnels are roofed over their whole floor, with at least 2.2 m of room', () => {
+    for (const r of plan.tunnels) {
+      for (const x of steps(r.x0 + 0.25, r.x1 - 0.25)) {
+        for (const z of steps(r.z0 + 0.25, r.z1 - 0.25)) {
+          if (m.boxes.some((b) => isWall(b) && covers(b, x, z))) continue
+          const roof = m.boxes.filter((b) => covers(b, x, z) && b.max[1] === HANG_TOP)
+          expect(roof.length > 0 && Math.min(...roof.map((b) => b.min[1])) - floorAt(x, z) >= 2.2, `tunnel at ${x},${z}`).toBe(true)
+        }
+      }
+    }
+  })
+  it('sandgate: steps rise 0.3 m, are at least 0.5 m deep and 3 m wide, and join the two floors they name', () => {
+    expect(plan.stairs.length).toBeGreaterThanOrEqual(10)
+    for (const s of plan.stairs) {
+      const alongX = s.up[1] === 'x'
+      const [lo, hi, across] = alongX ? [s.x0, s.x1, s.z1 - s.z0] : [s.z0, s.z1, s.x1 - s.x0]
+      expect(across, s.id).toBeGreaterThanOrEqual(3)
+      const c = mid(s)[alongX ? 1 : 0]
+      const heights = steps(lo - 0.125, hi + 0.125, 0.25).map((u) => (alongX ? floorAt(u, c) : floorAt(c, u)))
+      if (s.up[0] === '-') heights.reverse()
+      expect([heights[0], heights.at(-1)], s.id).toEqual([s.low, s.high])
+      const rises = heights.slice(1).map((h, i) => h - heights[i]!)
+      for (const d of rises) expect(same(d, 0) || same(d, 0.3), `${s.id}: ${heights}`).toBe(true)
+      for (const [i, d] of rises.entries()) if (d > 0.1 && i > 0) expect(rises[i - 1]! < 0.1, `${s.id}: a tread under 0.5 m`).toBe(true)
+    }
+  })
+  it('sandgate: no open ledge: two walkable spots 0.5 m apart differ by at most a step, or a rail or wall stands between', () => {
+    const blocked = (x: number, z: number) => solids.some((b) => covers(b, x, z) && b.min[1] < floorAt(x, z) + 1)
+    const bad: string[] = []
+    for (const x of steps(0.2, 89.2)) { // 0.2, not 0.25: no sample lies on the edge of a tread
+      for (const z of steps(0.2, 79.2)) {
+        for (const [p, q] of [[x + 0.5, z], [x, z + 0.5]] as const) {
+          if (Math.abs(floorAt(x, z) - floorAt(p, q)) > MOVE.stepUp && !blocked(x, z) && !blocked(p, q)) bad.push(`${x},${z} to ${p},${q}`)
+        }
+      }
+    }
+    expect(bad).toEqual([])
+  })
+  it("sandgate: site B's window: a player jumps through it from both sides, and nobody walks through", () => {
+    const [, z] = mid(plan.window)
+    for (const [x, yaw] of [[plan.window.x1 + 1, Math.PI / 2], [plan.window.x0 - 1.5, -Math.PI / 2]] as const) {
+      const through = (jump: boolean) => {
+        const w = sim({ ...m, rounds: false, elimination: false })
+        w.state.player.pos = [x, 1.2, z]
+        for (let i = 0; i < 180; i++) w.tick(1, { moveZ: 1, yaw, buttons: jump && i % 2 === 0 ? ['jump'] : [] })
+        return (w.state.player.pos[0] - 27) * (x - 27) < 0
+      }
+      expect([through(true), through(false)], `from x ${x}`).toEqual([true, false])
+    }
+    expect(m.edges.filter((e) => crosses(plan.window, e))).toEqual([])
+  })
+  it('sandgate: no step chain (rise at most 1.35 m, any gap) from the ground to a wall top, a roof or a header', () => {
+    const rise = MOVE.stepUp + MOVE.jumpSpeed ** 2 / (2 * MOVE.gravity)
+    expect(rise).toBeCloseTo(1.35, 2)
+    let top = 0
+    for (const h of m.boxes.map((b) => b.max[1]).sort((a, b) => a - b)) if (h - top <= rise + 1e-9) top = h
+    expect(top).toBeLessThan(HANG_TOP)
+  })
+  it('sandgate: wall boxes close the whole outer boundary', () => {
+    const walled = (x: number, z: number) => m.boxes.some((b) => isWall(b) && covers(b, x, z))
+    for (const x of steps(0.25, 89.75)) expect(walled(x, 0.5) && walled(x, 79.5), `x ${x}`).toBe(true)
+    for (const z of steps(0.25, 79.75)) expect(walled(0.5, z) && walled(89.5, z), `z ${z}`).toBe(true)
+  })
+  it('sandgate: at least 4 of the start, site and lane areas are not plain rectangles (a corner is house)', () => {
+    const cut = [...plan.starts, ...plan.sites, plan.straight].filter((r) => [[r.x0 + 0.25, r.z0 + 0.25], [r.x1 - 0.25, r.z0 + 0.25], [r.x0 + 0.25, r.z1 - 0.25], [r.x1 - 0.25, r.z1 - 0.25]].some(([x, z]) => m.boxes.some((b) => isWall(b) && covers(b, x!, z!))))
+    expect(cut.length).toBeGreaterThanOrEqual(4)
+  })
+
+  it('sandgate: 5 pads a team inside the start areas, at least 3 m apart, on their floor, team A facing north and team B south', () => {
+    for (const [team, yaw, y] of [['A', 0, 2.4], ['B', Math.PI, 0]] as const) {
+      const pads = padsOf(m, team)
+      expect(pads).toHaveLength(5)
+      for (const [i, a] of pads.entries()) {
+        expect(inRect(plan.starts.find((s) => s.team === team)!, a.pos[0], a.pos[2]) && a.pos[1] === y, `pad ${a.pos}`).toBe(true)
+        expect(stands(a.pos[0], a.pos[2]), `pad ${a.pos}`).toEqual(a.pos)
+        expect(a.yaw).toBeCloseTo(yaw, 9)
+        for (const b of pads.slice(i + 1)) expect(dist(a.pos, b.pos)).toBeGreaterThanOrEqual(3)
+      }
+    }
+  })
+  it('sandgate: no standing spot of one start area sees a standing spot of the other (1 m grid)', () => {
+    const [a, b] = plan.starts.map((s) => spots(s, 1))
+    expect(Math.min(a!.length, b!.length)).toBeGreaterThan(60)
+    expect(a!.flatMap((p) => b!.filter((q) => sees(p, q)).map((q) => `${p} sees ${q}`)).slice(0, 5)).toEqual([])
+  })
+  it('sandgate: with any one way out of a start shut, every pad still reaches both sites', () => {
+    const [attack, defend] = plan.starts
+    const ways = {
+      A: [plan.stairs.find((s) => s.id === 'start east')!, plan.stairs.find((s) => s.id === 'start west')!, { x0: 41, z0: 58, x1: 49, z1: 60 }],
+      B: [plan.doors.find((d) => d.id === 'start B south')!, { x0: 40, z0: 9, x1: 43, z1: 12 }],
+    }
+    expect([attack!.team, defend!.team]).toEqual(['A', 'B'])
+    for (const team of ['A', 'B'] as const) {
+      for (const way of ways[team]) expect(reaches(shut([way]), team), `${team} without ${JSON.stringify(way)}`).toEqual([true, true])
+      expect(reaches(shut(ways[team]), team), `${team}: there is no other way`).toEqual([false, false])
+    }
+  })
+
+  it('sandgate: capture points A and B on their sites and C in the middle, each on its floor, radius 4, A and B with at least 1.5 m of clear floor to every box above it', () => {
+    expect(m.capturePoints.map((c) => [c.id, c.radius])).toEqual([['A', 4], ['B', 4], ['C', 4]])
+    for (const s of plan.sites) {
+      const p = point(s.id)
+      expect(inRect(s, p[0], p[2]) && p[1] === s.y, s.id).toBe(true)
+      expect(footprintGap({ ...m, boxes: solids }, p[0], p[2]), s.id).toBeGreaterThanOrEqual(1.5)
+    }
+    expect(point('C')[1]).toBe(1.2)
+    expect(dist(point('C'), [45, 0, 48])).toBeLessThan(4)
+  })
+  it('sandgate: at least 60 cover points, 8 on each site, each within 1.5 m of the face of a cover box on the same floor; 100 to 600 waypoints in one graph, every edge at most 8 m', () => {
+    expect(m.coverPoints.length).toBeGreaterThanOrEqual(60)
+    for (const s of plan.sites) expect(m.coverPoints.filter((p) => inRect(s, p.pos[0], p.pos[2])).length, s.id).toBeGreaterThanOrEqual(8)
+    const boxes = m.boxes.filter(isCover)
+    const bad = m.coverPoints.filter(({ pos: [x, y, z] }) => !boxes.some((b) => {
+      const [dx, dz] = [Math.max(b.min[0] - x, 0, x - b.max[0]), Math.max(b.min[2] - z, 0, z - b.max[2])]
+      return b.min[1] === y && (dx === 0 || dz === 0) && dx + dz <= 1.5
+    }))
+    expect(bad.map((c) => c.pos)).toEqual([])
+    for (const c of m.coverPoints) expect(stands(c.pos[0], c.pos[2]), `cover point ${c.pos}`).toEqual(c.pos)
+    expect(m.waypoints.length).toBeGreaterThanOrEqual(100)
+    expect(m.waypoints.length).toBeLessThanOrEqual(600)
+    expect(new Set(components(m).values()).size).toBe(1)
+    for (const [a, b] of m.edges) expect(flat(pos.get(a)!, pos.get(b)!)).toBeLessThanOrEqual(8)
+  })
+  it('sandgate: run times at a sprint: attackers to A by long and by short and to B by the tunnels 10 to 13 s, defenders to either site 4.5 to 8 s', () => {
+    const time = (map: MapData, team: 'A' | 'B', id: string) => Math.min(...lengths(map, team, point(id))) / SPRINT
+    expect(SPRINT).toBe(MOVE.sprint)
+    for (const [route, id] of [['long', 'A'], ['short', 'A'], ['upper tunnel', 'B']] as const) {
+      const t = time(shut(allBut(route)), 'A', id)
+      expect(t, `${route} ${t.toFixed(1)} s`).toBeGreaterThanOrEqual(10)
+      expect(t, `${route} ${t.toFixed(1)} s`).toBeLessThanOrEqual(13)
+    }
+    for (const id of ['A', 'B']) {
+      const t = time(m, 'B', id)
+      expect(t, `defenders to ${id} ${t.toFixed(1)} s`).toBeGreaterThanOrEqual(4.5)
+      expect(t, `defenders to ${id} ${t.toFixed(1)} s`).toBeLessThanOrEqual(8)
+    }
+  })
+  it('sandgate: a body walks every edge both ways without a jump', () => {
+    const bad = m.edges.flatMap((e) => [e, [e[1], e[0]] as [number, number]]).filter(([a, b]) => {
+      const y = walk(pos.get(a)!, pos.get(b)!)
+      return y === null || !same(y, pos.get(b)![1])
+    })
+    expect(bad).toEqual([])
+  })
+  it('sandgate: from every standing spot a body steered straight at the waypoint it snaps to arrives there (0.5 m grid)', () => {
+    const all = spots({ x0: 0.5, z0: 0.5, x1: 89.5, z1: 79.5 }, 0.5)
+    expect(all.length).toBeGreaterThan(5000)
+    const w = sim({ ...m, rounds: false, elimination: false })
+    const bad = all.filter((p) => {
+      const to = m.waypoints[snap(m, p)]!.pos
+      const y = walk(p, to)
+      if (y !== null && same(y, to[1])) return false
+      // the straight line brushes a corner: the real movement has to slide past it, within 4 s and the bots' arrival distance
+      const body = w.state.player
+      Object.assign(body, { pos: [...p], vel: [0, 0, 0], grounded: true, stance: 'stand' })
+      for (let i = 0; i < 240 && !(flat(body.pos, to) < 0.7 && Math.abs(body.pos[1] - to[1]) < 1); i++) w.tick(1, { moveZ: 1, yaw: Math.atan2(body.pos[0] - to[0], body.pos[2] - to[2]) })
+      return !(flat(body.pos, to) < 0.7 && Math.abs(body.pos[1] - to[1]) < 1)
+    })
+    expect(bad.map((p) => p.join(','))).toEqual([])
+  }, 30_000)
+})

@@ -1,6 +1,6 @@
 // The one test that repeats the DESIGN.md numbers as literals (C2): a typo in tuning.ts fails here.
 import { describe, expect, it } from 'vitest'
-import { ADS_ZOOM, ARMOUR, ATTACHMENTS, BODY, BOT, BRINDLE, RAKER, ROVER, DEATH, DT, FEEDBACK, FRAG, GRENADES, GRID, GUARD_SLOTS_BL142, GUARD_SLOTS_FORWARD, GUNS, GUN_NAMES, HEALTH, HEALTH_BAR, HUD, KILL_FEED, MATCH, MAX_STEPS_PER_FRAME, MOVE, PICKUPS, RECOIL, SCOPE_GUNS, SEMI_MIN_INTERVAL, SPREAD, STREAKS, SWITCH_TIME, TICK_RATE, WORLD, XP, ZONE_MULTIPLIER, fireInterval, guardReach, ticks } from './tuning'
+import { ADS_ZOOM, ARMOUR, ATTACHMENTS, BODY, BOT, BRINDLE, RAKER, ROVER, DEATH, DT, FEEDBACK, FRAG, GRENADES, GRID, GUARD_SLOTS_BL142, GUARD_SLOTS_FORWARD, GUN_DROPS, GUNS, GUN_NAMES, HEALTH, HEALTH_BAR, HUD, KILL_FEED, MATCH, MAX_STEPS_PER_FRAME, MOVE, PICKUPS, RECOIL, SCOPE_GUNS, SEMI_MIN_INTERVAL, SPREAD, STREAKS, SWITCH_TIME, TICK_RATE, WORLD, XP, ZONE_MULTIPLIER, fireInterval, guardReach, ticks } from './tuning'
 import { arena, botWorld } from '../testing/helpers'
 import { GUN_CLASS, gunClassOf } from '../render/guns'
 import { radarModel } from './selectors'
@@ -235,6 +235,9 @@ describe('tuning.ts pins DESIGN.md numbers', () => {
   })
   it('BL-132: PICKUPS is { radius 1.2, lifeTicks 1800, max 8 }', () => {
     expect(PICKUPS).toEqual({ radius: 1.2, lifeTicks: 1800, max: 8 })
+  })
+  it('GUN_DROPS is { radius 1.2, lifeTicks 1800, max 16 }', () => {
+    expect(GUN_DROPS).toEqual({ radius: 1.2, lifeTicks: 1800, max: 16 })
   })
   it('BL-135: GRID is { cell: 10 }', () => {
     expect(GRID).toEqual({ cell: 10 })

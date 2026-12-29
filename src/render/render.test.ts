@@ -8,21 +8,22 @@ import { foundry } from '../map/foundry'
 import { longshore } from '../map/longshore'
 import type { MapData } from '../map/map'
 import { saltworks } from '../map/saltworks'
+import { sandgate } from '../map/sandgate'
 import { createState, equip, type SimEvent } from '../sim/state'
 import { BRINDLE, FEEDBACK, RAKER, ROVER } from '../sim/tuning'
 import { root } from '../testing/files'
 import { CASING_DRAWS, EFFECTS_BUDGET, FIGURE_DRAWS, longshoreScene, SAVED_PER_FIGURE, saltworksScene, stubTextures, tally } from '../testing/scenes'
 import { BLAST, createEffects, FRAG_BALL } from './effects'
 import { assignKinds } from './detail'
-import { LOOK, shadowHalfExtent } from './look'
+import { LOOK, shadowHalfExtent, viewDistance } from './look'
 import { buildScene, followCamera, precompileScene } from './scene'
-import { gunClassOf } from './guns'
+import { gunClassOf, gunGeometry } from './guns'
 import { createViewGun } from './viewgun'
 import { WORLD, WORLD_SHADER, type WorldTextures, worldMaterial, worldTexturesComplete } from './world'
 import { FX } from './fx'
 import { createFuseNumber } from './fusenumber'
 import { triangles } from './geo'
-import { createPickupViews, type PickupViews } from './pickups'
+import { createGunViews, createPickupViews, type PickupViews } from './pickups'
 import { ANIMAL_MOTION, ANIMAL_SHAPE, ANIMAL_TRIANGLES, createAnimalViews } from './animals'
 import { figureMaterial } from './surface'
 import { PICKUP_TOKENS, RAKER_TOKENS } from './tokens'
@@ -959,6 +960,13 @@ describe('the scene with the shot visuals and the blob shadows (BL-113, BL-115)'
     expect(counts.map((c) => c.shadow)).toEqual([7, 7])
   })
 
+  it('a full Sandgate scene stays under 300 draw calls (BL-212): 9 figures, 64 bullet holes, every effect', () => {
+    withEffectsOn(() => {
+      const { main, shadow } = tally(fullScene(sandgate, 9, stubTextures(true)).scene)
+      expect(main + shadow + BLAST.max + MISSILE_BUDGET).toBeLessThan(300)
+    })
+  })
+
   it("the blob shadows are one InstancedMesh of 16 quads, none above its figure's feet by more than 0.02 m, none outside the hit-box footprint grown by 0.15 m, none for a dead or airborne figure; the figures cast and receive no shadow", () => {
     withEffectsOn(() => {
       const { actors, state } = fullScene(longshore, 15)
@@ -1600,6 +1608,75 @@ describe('the render budget for 45 actors on Foundry (BL-189)', { timeout: 60_00
     expect(objects + GUN_WORST + glassTwice(scene), 'renderer.info').toBeLessThan(300)
     const noRoof = objectsOf(foundryTally({ ...foundry, boxes: foundry.boxes.filter((b) => b.min[1] !== 6.8) }).scene)
     expect(objects, 'the roof is one more instance of the concrete mesh').toBe(noRoof)
+  })
+})
+
+// ---- BL-208: the dropped guns ------------------------------------------------------------------------------------------------------------------
+describe('dropped guns on the ground (BL-208 rule 1)', { timeout: 60_000 }, () => {
+  const gunAt = (id: number, weapon = 'ak47', pos: [number, number, number] = [10 + id, 0, 10]) => ({ id, weapon, mag: 1, reserve: 1, pos, dropTick: 0 })
+  const meshesOf = (views: ReturnType<typeof createGunViews>): THREE.Mesh[] => views.group.children as THREE.Mesh[]
+  it('createRenderer adds the dropped-gun views to the scene, updates them each frame and gives them the new environment map after a lost context', () => {
+    const source = fs.readFileSync(path.join(root, 'src/render/renderer.ts'), 'utf8') // createRenderer needs WebGL: read it, as the far-plane line above does
+    for (const line of ['const guns = createGunViews(envMap, detail)', 'scene.add(guns.group)', 'guns.update(state)', 'guns.setEnvMap(fresh)']) expect(source).toContain(line)
+  })
+  it('a gun beyond the fog far is hidden and shows again in reach; a new match that reuses a gun id gets a new mesh', () => {
+    const views = createGunViews()
+    const s = createState(ridgeline, NO_BRAINS) // the map with a fog far
+    const [x, y, z] = s.player.pos
+    const far = viewDistance(s.mapId)
+    expect(far).toBeLessThan(Infinity)
+    s.guns = [gunAt(1, 'ak47', [x + far + 1, y, z])]
+    views.update(s)
+    expect(meshesOf(views)[0]!.visible).toBe(false)
+    s.player.pos = [x + 2, y, z]
+    views.update(s)
+    expect(meshesOf(views)[0]!.visible).toBe(true)
+    s.guns = [gunAt(1, 'awp', [x, y, z])]
+    views.update(s)
+    expect(meshesOf(views).map((m) => [m.name, m.geometry, m.position.x])).toEqual([['gun-1', gunGeometry('boltsniper', 'near'), x]])
+  })
+  it('one mesh gun-<id> per dropped gun with its class geometry, lowest vertex on the floor, removed when the gun leaves the state; 16 guns add 16 draw calls, and the FX-off Ridgeline and Foundry scenes of the BL-137 and BL-188 lines stay under 300 by renderer.info with them', () => {
+    const views = createGunViews()
+    const s = createState(saltworks, NO_BRAINS)
+    s.guns = [gunAt(1, 'ak47', [10, 3, 10]), gunAt(2, 'awp')]
+    views.update(s)
+    expect(meshesOf(views).map((m) => m.name)).toEqual(['gun-1', 'gun-2'])
+    expect(meshesOf(views).map((m) => m.geometry)).toEqual([gunGeometry('stamped', 'near'), gunGeometry('boltsniper', 'near')])
+    for (const [i, m] of meshesOf(views).entries()) {
+      m.updateMatrixWorld(true)
+      expect(new THREE.Box3().setFromObject(m, true).min.y).toBeCloseTo(s.guns[i]!.pos[1], 5)
+      expect([m.castShadow, m.receiveShadow]).toEqual([false, false])
+    }
+    s.guns = [gunAt(2, 'awp')]
+    views.update(s)
+    expect(meshesOf(views).map((m) => m.name)).toEqual(['gun-2'])
+    s.guns = []
+    views.update(s)
+    expect(meshesOf(views)).toHaveLength(0)
+
+    for (const [name, map] of [['Ridgeline', ridgeline], ['Foundry', foundry]] as const) {
+      const full = fullScene(map, 45, stubTextures())
+      full.state.pickups = Array.from({ length: 16 }, (_, i) => ({ id: i + 1, pos: [10 + i, 0, 10] as [number, number, number], dropTick: 0 }))
+      const crates = createPickupViews()
+      crates.update(full.state)
+      full.scene.add(crates.group)
+      if (map === ridgeline) {
+        const animals = createAnimalViews()
+        const home = full.state.player.pos
+        full.state.player.pos = [175, 0, 130]
+        animals.update(full.state)
+        full.state.player.pos = home
+        full.scene.add(animals.group)
+      }
+      const without = tally(full.scene).main
+      const guns = createGunViews()
+      full.state.guns = Array.from({ length: 16 }, (_, i) => gunAt(i + 1, 'ak47', [full.state.player.pos[0] + i * 0.1, 0, full.state.player.pos[2]]))
+      guns.update(full.state)
+      full.scene.add(guns.group)
+      const t = tally(full.scene)
+      expect(t.main - without, name).toBe(16)
+      expect(t.main + t.shadow + EFFECTS_BUDGET + GUN_WORST + glassTwice(full.scene), `${name} renderer.info`).toBeLessThan(300)
+    }
   })
 })
 

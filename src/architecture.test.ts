@@ -69,3 +69,30 @@ describe('what render, ui and audio may import from sim (BL-R4, C2)', () => {
     }
   })
 })
+
+describe('economy.ts is pure session logic (BL-190)', () => {
+  it('src/economy.ts imports nothing from src/render, src/ui or src/audio.ts, no DOM global and no word localStorage; it imports only sim/tuning and types from sim/state', () => {
+    const src = code(path.join(root, 'src/economy.ts'))
+    for (const { spec, typeOnly } of imports(src)) expect(spec === './sim/tuning' || (spec === './sim/state' && typeOnly), `economy.ts imports ${spec}`).toBe(true)
+    expect(src).not.toMatch(/\b(document|window|navigator|localStorage|sessionStorage|HTMLElement|requestAnimationFrame)\b/)
+  })
+  it('no file under src/sim imports ../economy', () => {
+    for (const f of simFiles) for (const { spec } of imports(code(f))) expect(spec, rel(f)).not.toMatch(/economy/)
+  })
+})
+
+describe('src/main.ts wires the economy in a safe way (BL-190 rule 9, BL-193 rules 6 and 9, BL-195 rule 3)', () => {
+  const main = code(path.join(root, 'src/main.ts'))
+  it('reads localStorage only inside a try block (the text before each `localStorage` ends in `try {` with no closing brace between) and passes import.meta.env.DEV to parseEconomyParam and parseMoneyParam', () => {
+    const at = [...main.matchAll(/localStorage/g)].map((m) => m.index!)
+    expect(at.length).toBeGreaterThan(0)
+    for (const i of at) expect(main.lastIndexOf('try {', i), `localStorage at ${i}`).toBeGreaterThan(main.lastIndexOf('}', i))
+    expect(main).toMatch(/parseEconomyParam\(\s*location\.search,\s*import\.meta\.env\.DEV\s*\)/)
+    expect(main).toMatch(/parseMoneyParam\(\s*location\.search,\s*import\.meta\.env\.DEV\s*\)/)
+  })
+  it('assigns `game.economy =` before it calls `createUi(`, `createHud(` and `createBuyPanel(`, and the third argument of attachScoreboardKey( (canOpen) is the live-or-paused phase test', () => {
+    expect(main.indexOf('game.economy =')).toBeGreaterThanOrEqual(0)
+    for (const call of ['createUi(', 'createHud(', 'createBuyPanel(']) expect(main.indexOf('game.economy ='), call).toBeLessThan(main.indexOf(call))
+    expect(main).toMatch(/attachScoreboardKey\(\s*[^,()]+,\s*[^,()]+,\s*\(\)\s*=>\s*game\.state\.phase === 'live' \|\| game\.state\.phase === 'paused'\s*\)/) // no parenthesis inside the first two arguments, so the match cannot run on into the next statement
+  })
+})

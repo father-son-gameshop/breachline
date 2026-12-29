@@ -8,6 +8,7 @@ Source of the numbers: the Counter-Strike research of 2026-12-16 (copied into th
 
 ### BL-119 Armour and helmet
 P1 · Building (commit 87f3090; the 2026-12-19 roaming-animals amendment, a scratch ignores the helmet, the zones and the pen, build 6c, commit 94369eb); the owner's pen-1.0 alternative for the Hailstone and the Longwatch (round 3, consequences (1) and (2) below) is closed by BL-176 (Building): the Hailstone's is dropped and the Longwatch's 103 damage kills an armoured soldier in one hit; Amended 2026-12-24 (gun balance, Building, commits 4944d84, b5083e6) · Owner request / decision 2026-12-17 (armour and a helmet "following Counter-Strike's rules", armour points 0 to 100, every actor starts each life with 100 armour and a helmet, no buy menu; research.md a2 and d1) · BL-20, BL-21, BL-44, BL-45, BL-53, BL-84, BL-91, BL-120, C6, C7
+Amended 2026-12-26 (Ridgeline tuning, owner words 2026-12-19; Proposed): "armour does not regenerate" has one exception: the player's vest on a map with `playerArmourReviveTicks` (BL-204).
 Amended 2026-12-19 (owner words, BL-148): the Raker's scratch is not a bullet and not a `hit`: the zone, helmet, `pen`, absorption and half-wear rules above do not apply to it. While `armour` is above 0 a scratch takes `min(5, armour)` from the armour alone (no HP that scratch, even when the armour was 4); with `armour` 0 it takes 5 HP; `armour` never goes below 0; the helmet plays no part; the spawn shield (BL-44) still stops it. The arithmetic table and the tests are in BL-148 rule 5. Damage TO the Raker follows none of this rule: it has no armour or helmet and one body zone x1 (BL-140 rule 6).
 
 Every actor (the player, the bodyguard and every bot) MUST have `armour` (a number, 0 to 100) and `helmet` (a boolean). Every actor MUST start every life, the first one and each one after a respawn, with `armour` 100 and `helmet` true. There is no buy menu, no pickup and no way to lose the helmet in this task; the flag exists so a test (and a later feature) can turn it off.
@@ -286,6 +287,7 @@ Acceptance (`viewgun.test.ts` and `motion.test.ts`; no browser):
 
 ### BL-132 Ammo pickups dropped by enemy bots
 P1 · Building (commits 3226b65, 81de34c, e98ea74; review fixes eb6843d, cfebf92, 3213cb2, c20f487); the ceiling amendment of 2026-12-18 (rule 4) is Building (BL-133's commits); 2026-12-18 big-battle amendment Proposed · Owner request 2026-12-17 (asked how the player gets bullets when they run out; then, in the owner's words: "Ammo pickups dropped by enemy."); owner decision 2026-12-18 ("And also you can also get ammo from the enemy and you can keep on getting ammo from the enemy. Like you only can hold 200 but I got a lot so now I have 1000") · BL-122 (item 8d), BL-29, BL-41, BL-44, BL-45, BL-75, BL-91, BL-102, BL-112, BL-R2, BL-R3, BL-R4, BL-R5, BL-R6, C6, C7, C12, C14
+Amended 2026-12-26 (Ridgeline tuning, owner words 2026-12-19; Proposed): the player takes no crate on a map with `playerEndlessAmmo` (BL-205).
 Amended 2026-12-18 (default, BL-134 rule 6): the cap of 8 crates is `map.crateMax` when the map has the field (Ridgeline 16) and `PICKUPS.max` 8 otherwise (Saltworks and Longshore, whose JSON does not change); the oldest is removed when a crate is created at the cap; `PICKUPS.max` stays the default in `tuning.ts` and in its pin. At most 16 crates are 16 draw calls (BL-137). Everything else of BL-132 and BL-133 is unchanged.
 
 **Why.** After BL-122 the player's reserve ends: a player who fired every round of the three guns in one life cannot fire again until death (BL-122 item 8d, accepted then as "Open (known gap; not built)", with "a pickup" named as a possible fallback). The owner chose the pickup: the enemies drop ammo. Everything below except the owner's one sentence is a default of the owner's orchestrator (default; owner may change at PLAYTEST), cheap to change and shown at the look gate.
@@ -343,10 +345,11 @@ Acceptance (`src/sim/pickups.test.ts` unless named; the sim files are `src/sim/`
 - `metrics.test.js › pickupsTaken counts the pickup events of a run, and the report prints the pickups per match for each run and pooled per map; the state line's pickups is a number` (`ai-agent/lib/metrics.test.js`, C12, C14)
 - `content.test.ts › no image, audio or font file is added for the pickup` (BL-13, BL-112: the crate is drawn in code, the sound is `mag_in`)
 - Feel and balance (how often crates drop, whether 30 s and 8 crates are right, the look of the crate and the toast): owner check at PLAYTEST and look gate 2.
-Not in this task: health or armour pickups, pickups for the bots or the bodyguard, crates from friendly bots or from the player, dropped guns, a crate marker on the radar or map, a sound at the drop, a crate that falls to the floor.
+Not in this task: health or armour pickups, pickups for the bots or the bodyguard, crates from friendly bots or from the player, dropped guns, a crate marker on the radar or map, a sound at the drop, a crate that falls to the floor. (Dropped guns: BL-207, 2026-12-27; the crates are unchanged.)
 
 ### BL-133 Free refill of a dry gun
 P1 · Building (this change's commits, named in the Decisions row of 2026-12-18) · Owner decision 2026-12-18 (in the owner's words: "If the ammo is at zero, then after 20 seconds, the ammo goes back to full.") · BL-122 (items 1, 8d), BL-132, BL-29, BL-44, BL-112, BL-R2, BL-R3, BL-R4, BL-R6, C6, C7, C14
+Amended 2026-12-26 (Ridgeline tuning, owner words 2026-12-19; Proposed): on a map with `playerEndlessAmmo` the player is never dry, so no refill runs (BL-205).
 
 **Why.** After BL-122 a player who fired every round of a gun has nothing until a crate (BL-132) or a new life. The owner wants the ammo to come back by itself 20 s after it hit zero. Everything below except the owner's two sentences (20 s, "back to full") is a default of the owner's orchestrator (owner may change).
 
@@ -377,3 +380,70 @@ Acceptance (`src/sim/pickups.test.ts` unless named; each of these fails on the c
 - `audio.test.ts › a refill event of the player starts one mag_in voice at the player; another actor's refill starts none`
 - Feel (whether 20 s is right, whether the hint is easy to see): owner check at PLAYTEST.
 Not in this task: a refill for bots (they keep BL-122 item 8), a refill for a gun that still has rounds, a timer shown for a stowed gun, a crate or HUD marker for the refill, a changed reload time.
+
+### BL-207 Weapon pickup: a dead soldier's gun drops and others take it
+P1 · Building (commits a05081d, 51f3816; the owner's words Decided 2026-12-27) · BL-44, BL-57, BL-90, BL-122, BL-132, BL-133, BL-194, BL-205, BL-R1, BL-R6, BL-R7, C5, C6, C7
+
+Owner words (2026-12-27): "when a sodior is dead, others can pick his weapon."
+
+**Owner-approved defaults (2026-12-27; the owner may change them):** every dead soldier drops the gun he was holding, the player included; any living soldier can pick one up, bots of both teams too (animals do not), and a bot only when its own gun is dry; the player presses E next to the gun and it replaces the gun in hand; the dropped gun keeps its owner's rounds and disappears after 30 s; ammo crates (BL-132) are unchanged. Every other choice below is a DEFAULT of the orchestrator.
+
+1. **Drop.** In the tick an actor with a gun dies (any cause: a bullet, a blast, his own blast, a `link` death, a scratch), one dropped gun is made at his feet: `{ id, weapon, mag, reserve, pos, dropTick }`, with the gun in hand (`weapon`), its `mag`, the `reserve` of its slot (a reload under way has moved nothing) and `dropTick` that tick. A dry gun drops too. The other slots drop nothing. Several deaths in one tick drop in ascending actor id.
+2. **State.** `guns` (in drop order, `[]` at `createState`) and its own counter `nextGunId`, starting at 1; plain data (BL-R6). No randomness (BL-R2, BL-R3); no crate, projectile or drone id moves.
+3. **Lifetime and cap.** A gun dropped in tick D can be taken in ticks D + 1 to D + 1,799 and is removed in the step of D + 1,800. At most `GUN_DROPS.max` 16 lie at once; the oldest goes first. In `step()`, expired guns are removed before the actor loop, and the drops of the tick are made right after `linkDeath` (so every death of the tick is seen), in ascending actor id. `GUN_DROPS = { radius: 1.2, lifeTicks: 1800, max: 16 }` in `tuning.ts`.
+4. **Who and when.** A new button `interact` (bit 14, key E, C5). On its press edge a living actor, in phase `live`, with the switch lock at 0, takes the nearest gun at most 1.2 m away (3D, feet to the gun's `pos`, as a crate; a tie goes to the lowest id). With none in reach, or inside the lock, the press does nothing and is not kept. The rule is one for the player and the bots; the actors act in the order of the step, the player first, so two presses on one gun give it to the first. Spawn protection does not stop a take and the take does not end it.
+5. **The swap.** The taken gun goes into the slot in hand, whatever it is (slot 1, 2 or 3): any gun may be in any slot this way, a pistol slot included. `loadout`, `weapon`, `mag` and that slot's `reserve` become the taken gun's, and that slot's `refill` timer is 0 (BL-133). The gun that was in hand is put down where the taken gun lay, with its own `mag` and `reserve`, a new id and a new 30 s: E again swaps back. A put-down gun has `dropTick` = this tick and, like any dropped gun, cannot be taken until the next tick. A take ends the shot cycle: `lastShotWeapon` becomes null, so a bolt gun carries no cycle of the old one onto the new, and the view gun and the audio drop their bolt record. The take counts as a weapon switch (BL-24): 24 ticks of switch and fire lock, the reload cancelled with nothing moved, aim from the hip. A number key in the same tick is read first: one that switches makes E ignored, one that does not switch has no effect on E; R in the same tick is ignored by the lock. A grenade and a streak reward are never "the gun in hand" (G and H throw without leaving the gun; no reward is held).
+6. **Rounds.** The gun brings exactly the `mag` and `reserve` it lay with. Attachments stay with the actor's own guns: a slot whose gun id differs from that slot's id in `ownLoadout` has none (no Extended mag size, no Suppressor), and its `mag` is kept even above the normal size (no reload starts until it is below it). On a map with `playerEndlessAmmo` (BL-205) the player's taken gun gets the gun's starting reserve `GUNS[gun].reserve`, or he could never reload it.
+7. **A new life.** A taken gun is lost at death: the respawn gives the guns the actor had before any pickup. The actor keeps them in `ownLoadout` (null until the first take of a life, then the `loadout` as it was before that take; null again after the respawn). `respawnLoadout` still wins for the player (BL-192). The economy session is not touched: a taken gun is not bought, and a death loses the bought guns as before; the `<names> lost` line of BL-194 rule 5 names the guns of `ownLoadout ?? loadout`, never a taken gun.
+8. **Bots and the bodyguards.** A bot presses `interact` when the gun in hand has `mag` 0 and `reserve` 0, its switch lock is 0 its previous frame did not hold `interact` (so a press that failed is made again) and a gun it can use lies within 1.2 m: one with `mag + reserve` above 0 and not a missile launcher (the brain cannot aim one). On that tick this comes before the switches of BL-122 items 8a and 8a2: the frame holds no weapon key. A bot does not walk to a gun. Its `interact` picks the nearest gun (rule 4), so it presses only when that nearest gun is one it can use.
+9. **Crates.** BL-132 and BL-133 are unchanged. A crate in reach is still taken by walking; a gun only by E. In one tick the take comes first, so the crate fills the new gun.
+10. **Event.** A take emits `gun_pickup` `{ type, tick, actorId, weapon, pos }` (the taken gun's id and place, C6). Nothing is emitted for a drop, an expiry or a gun put down by a swap.
+
+**The recorded hashes.** Expected: the six values of `determinism.hash.test.ts` do not move (no script presses E, and a bot takes a gun only when the gun in hand is dry). A move in a run that holds a bot's `gun_pickup` is intended and is re-recorded by the BL-177 procedure; any other move is a bug.
+
+**Known simplifications:** a gun lies where its owner died (in the air too); a wall does not block the 1.2 m reach; bots take a gun rarely, because a bot seldom runs a gun dry in one life; with the economy on, a dropped gun gives the player a gun he did not buy, for that life only.
+
+Acceptance (`src/sim/drops.test.ts` unless named):
+- `drops.test.ts › a dying bot drops the gun in hand with its mag and reserve at its feet, dropTick that tick; the player, a bodyguard by a link death and a self-kill drop too; a bot holding its pistol drops the pistol; a dry gun drops; several deaths in one tick drop in ascending actor id`
+- `drops.test.ts › a gun dropped in tick D cannot be taken in D, can in D + 1,799, cannot in D + 1,800 and is then gone; the 17th drop removes the oldest`
+- `drops.test.ts › E takes a gun at 1.19 m and not at 1.21 m; of two in reach the nearer, at equal distance the lower id; holding E takes once; dead, outside live or in the switch lock it takes nothing; a protected player takes and stays protected`
+- `drops.test.ts › the taken gun goes into the slot in hand (slot 1, 2 and 3 each) with its mag and reserve; the old gun lies at the taken gun's place with its own rounds, a new id and a new 30 s; a second press swaps back`
+- `drops.test.ts › a take during a reload cancels it with no rounds moved, locks fire for 24 ticks and clears the refill timer of the slot; 2 with E in one tick switches and takes nothing`
+- `drops.test.ts › an actor with an attachment has none on a taken gun of another id and has it again on its own gun; a taken mag above the normal size is kept and R starts no reload`
+- `drops.test.ts › a gun dropped by a death is made after linkDeath in the same step, and an expired gun is gone before the actor loop of its last step`
+- `drops.test.ts › a bot acting after the player's take cannot take the put-down gun in that tick; with no other gun in reach its press does nothing`
+- `drops.test.ts › a take inside a bolt gun's fire interval leaves lastShotWeapon null: the taken gun of the same id starts no cycle and no reload by itself`
+- `drops.test.ts › with rules.playerEndlessAmmo the player's taken gun has the starting reserve` (once BL-205 is built)
+- `drops.test.ts › a player and a bot pressing for one gun in one tick: the player gets it; a gun and a crate in reach: the crate fills the taken gun`
+- `drops.test.ts › one gun_pickup event per take, with actorId, weapon and pos; none for a drop, an expiry or the gun put down`
+- `match.test.ts › after a take and a death the respawn gives the player and a bot their own guns, and ownLoadout is null; with respawnLoadout the player gets that`
+- `bots.test.ts › a bot with a dry gun in hand and a usable gun in reach presses interact and no weapon key (neither the dry switch of 8a nor the close-range swap of 8a2); it does not with a round left, for a missile launcher, for a gun with no round, or at 1.3 m, and it never walks to a gun`
+- `input.test.ts › KeyE sets the interact bit`
+- `tuning.test.ts › GUN_DROPS is { radius 1.2, lifeTicks 1800, max 16 }`
+- `state.test.ts › guns is [] and nextGunId 1 at createState, and a state with dropped guns survives a JSON round trip`
+- `determinism.test.ts › two matches with the same seed and inputs have equal guns arrays at every tick over 1,800 ticks`
+- `determinism.hash.test.ts` (unchanged)
+
+### BL-208 Weapon pickup: what is drawn, shown, heard and what the robot does
+P2 · Building (commit a05081d; the owner's words Decided 2026-12-27) · BL-207, BL-41, BL-75, BL-102, BL-112, BL-114, BL-132, BL-137, BL-194, BL-R4, C7, C14
+
+Every number is a DEFAULT; render, HUD and sound write no state (BL-R4).
+
+1. **On the ground.** One mesh per entry of `guns`, named `gun-<id>`, with the third-person near geometry of the gun's class (`gunGeometry`) and the figures' material (no new asset, no new shader program), lying on its side with its lowest vertex at the feet height of `pos`; no shadow; hidden beyond the fog far, as a crate. One draw call each, at most 16 With 16 guns every map stays under 300 by `renderer.info`: Longshore 252 (8 crates) becomes at most 268, Saltworks 220 at most 236, Ridgeline (as built 203 FX off and 133 FX on, BL-137) about 220 and 150, Foundry (measured 221) 237. The old upper bounds of 288 assume 3 draws a figure; adding 16 to them passes 300, so the guns are checked against the built scenes (2 draws a figure).
+2. **Figures.** A figure shows the gun its actor holds, after a take too. A dead figure is drawn without its gun (the gun is on the ground). Amends BL-115 (S1 and S6, where the gun of a dead figure drops and lands near the body). The first-person gun changes to the taken gun as after a weapon switch (BL-114). On the player's `gun_pickup` the view gun and the audio drop their bolt record, also when the taken gun has the same id.
+3. **HUD.** `data-test="gun-prompt"` reads `E: take <name>` (`GUN_NAMES`), centred under the crosshair, while E would take a gun now (the player alive, phase live, switch lock 0, a gun in reach: the one of BL-207 rule 4); else `display: none`. The slot labels and the ammo line follow the new gun as they do today.
+4. **Sound.** A `gun_pickup` of the player starts `mag_in` at rate 1.0 and gain 0.8 at `pos` (as a crate); a bot's take is silent.
+5. **Robot (BL-75).** `__game.act` accepts `interact`. When the reserve of the gun in hand is at most a quarter of its starting reserve and the gun E would take has more rounds (`mag + reserve`) than the gun in hand, and its switch lock is 0, the robot presses `interact` for one decision (never two in a row). This comes before the dry switch and the reload of BL-122 (and so before the order of BL-132 rule 11), in a fight too; that decision presses no weapon key and no R, and the rest of it goes on as before. It does not walk to a gun.
+
+Acceptance:
+- `render.test.ts › one mesh gun-<id> per dropped gun with its class geometry, lowest vertex on the floor, removed when the gun leaves the state; 16 guns add 16 draw calls, and the FX-off Ridgeline and Foundry scenes of the BL-137 and BL-188 lines stay under 300 by renderer.info with them`
+- `actors.test.ts › a living figure shows the gun it holds after a take; a dead figure draws no gun`
+- `viewgun.test.ts › after a take the first-person gun is the taken gun`
+- `viewgun.test.ts › a take of a bolt gun of the same id mid-bolt ends the old bolt pose`
+- `audio.test.ts › a take of a bolt gun of the same id mid-bolt drops the queued bolt cues`
+- `hud.test.ts › gun-prompt reads "E: take AK-47" for the gun E would take and is hidden with none in reach, in the switch lock, when dead and outside live`
+- `hud.test.ts › after a take and a death the lost line names the bought gun and not the taken one`
+- `hud.browser.test.ts › gun-prompt lies inside the window at the four sizes and meets no other HUD element`
+- `audio.test.ts › a gun_pickup of the player starts one mag_in voice; a bot's starts none`
+- `decide.test.js › the robot presses interact for a gun with more rounds when its reserve is at most a quarter, and not otherwise; with a dry gun too it presses interact and no weapon key and no reload, in a fight as out of one`
+- Look and feel (does a gun on the ground read, is 1.2 m right): owner check at PLAYTEST.

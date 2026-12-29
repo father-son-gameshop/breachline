@@ -4,7 +4,9 @@ import type { MapData, Vec3 } from '../map/map'
 import { applyShotHit, traceShot } from './damage'
 import { endSprint, eyeHeight } from './movement'
 import { BOLT, boltWindow, ownBoltShot } from './bolt'
-import { type Actor, type InputFrame, PLAYER_ID, type SimEvent, type SimState, buttonMask, fullReserve, magFor, random, slotGun } from './state'
+import { type Actor, type InputFrame, PLAYER_ID, type SimEvent, type SimState, attachmentAt, buttonMask, fullReserve, magFor, random, slotGun } from './state'
+import { putGun } from './drops'
+import { gunInReach } from './selectors'
 import { launchMissile } from './missiles'
 import { ADS_ZOOM, BOT, DT, GUNS, type GunSpec, MOVE, RECOIL, SPREAD, SWITCH_TIME, fireInterval, ticks } from './tuning'
 
@@ -52,7 +54,38 @@ export function spreadRad(a: Actor): number {
 /** Zoom divisor of the field of view: 1 at the hip, the gun's value when fully aimed (BL-76). */
 export const zoomOf = (a: Actor): number => (a.weapon ? 1 + (ADS_ZOOM[a.weapon]! - 1) * a.adsT : 1)
 
-/** Reload finish, weapon switch and reload start, from this tick's frame. `prev` is the previous frame's buttons. */
+/** A new gun comes up (a switch or a take, BL-24): the reload is cancelled, the aim starts from the hip, switch and fire are locked. */
+function drawGun(a: Actor): void {
+  a.reloading = false
+  a.reloadTicks = 0
+  a.adsT = 0 // the new gun's zoom starts from the hip (BL-76), not from the old gun's aim
+  a.triggerArmed = false
+  a.burst = 0
+  a.switchLock = ticks(SWITCH_TIME)
+  a.fireLock = Math.max(a.fireLock, a.switchLock)
+}
+
+const SLOT_KEYS = ['primary', 'primary2', 'secondary'] as const
+
+/** BL-207 rules 4, 5, 10: the gun in reach goes into the slot in hand; the gun that was in hand is put down where it lay. */
+function takeGun(state: SimState, a: Actor, events: SimEvent[]): void {
+  const g = gunInReach(state, a, state.tick)
+  if (!g) return
+  const loadout = a.loadout!
+  a.ownLoadout ??= { ...loadout }
+  state.guns = state.guns.filter((o) => o.id !== g.id)
+  putGun(state, { weapon: a.weapon!, mag: a.mag, reserve: a.reserve[a.slot]!, pos: [...g.pos], dropTick: state.tick })
+  a.loadout = { ...loadout, [SLOT_KEYS[a.slot]]: g.weapon }
+  a.weapon = g.weapon
+  a.mag = g.mag
+  a.reserve[a.slot] = g.reserve
+  a.refill[a.slot] = 0
+  a.lastShotWeapon = null // a bolt gun carries no cycle of the old one onto the new
+  drawGun(a)
+  events.push({ type: 'gun_pickup', tick: state.tick, actorId: a.id, weapon: g.weapon, pos: [...g.pos] })
+}
+
+/** Reload finish, weapon switch, gun take and reload start, from this tick's frame. `prev` is the previous frame's buttons. */
 export function weaponControls(state: SimState, a: Actor, frame: InputFrame, prev: number, events: SimEvent[]): void {
   if (!a.weapon || !a.loadout) return
   const pressed = frame.buttons & ~prev
@@ -87,14 +120,10 @@ export function weaponControls(state: SimState, a: Actor, frame: InputFrame, pre
     a.mag = a.mags[want as 0 | 1 | 2]
     a.slot = want as 0 | 1 | 2
     a.weapon = gun
-    a.reloading = false // a switch cancels a reload
-    a.reloadTicks = 0
-    a.adsT = 0 // the new gun's zoom starts from the hip (BL-76), not from the old gun's aim
-    a.triggerArmed = false
-    a.burst = 0
-    a.switchLock = ticks(SWITCH_TIME)
-    a.fireLock = Math.max(a.fireLock, a.switchLock)
+    drawGun(a)
   }
+
+  if ((pressed & buttonMask('interact')) !== 0) takeGun(state, a, events) // BL-207: after the number keys, before R (the lock stops both)
 
   // R, or fire on an empty magazine when the shot would be allowed (BL-122 items 2, 3); the player's last bolt-gun round reloads by itself once the bolt window is over (BL-161)
   const boltS = a.id === PLAYER_ID ? ownBoltShot(state.tick, a) : null
@@ -185,7 +214,7 @@ function shoot(state: SimState, a: Actor, gunId: string, actors: Actor[], map: M
   const pelletDraws = Array.from({ length: 2 * (gun.pellets ?? 0) }, () => random(state))
   const dir = dirOf(yaw, pitch)
   const origin: Vec3 = [a.pos[0], a.pos[1] + eyeHeight(a.stance), a.pos[2]]
-  const suppressed = a.attachment === 'suppressor'
+  const suppressed = attachmentAt(a, a.slot) === 'suppressor'
 
   a.mag -= 1 // the last round leaves the gun empty; the reload starts on the next fire press (BL-122 item 3)
   a.fireLock = fireInterval(gun)

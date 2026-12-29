@@ -943,7 +943,7 @@ window.longshore = longshore`
       })()`)
       expect(errors).toEqual([])
       expect(r.world, 'the 27 world files').toBe(27)
-      expect(r.figure, 'the 7 figure textures (the fifth is one of the 15; the two wood maps of BL-124)').toBe(7)
+      expect(r.figure, 'the 9 figure textures (the plate normal map and the two gun metal maps of BL-197 are among the 27; the two wood maps of BL-124)').toBe(9)
       expect(r.sky, 'the sky picture (BL-108)').toBe(1)
       expect(r.contact, 'the contact grid').toBe(1)
       expect(r.atlas, 'the decal atlas of BL-111, the effects atlas of BL-113 and the fuse number sheet of BL-55 rule 11, drawn in code').toBe(3)
@@ -1051,7 +1051,8 @@ window.ready = true
         expect(warnings.filter((w) => /world textures/.test(w)), `${mapId} one console.warn from the world loader`).toHaveLength(1)
         expect(warnings.filter((w) => /figure detail textures/.test(w)), `${mapId} one console.warn from the figure loader`).toHaveLength(1)
         expect(warnings.filter((w) => /wood textures/.test(w)), `${mapId} one console.warn from the wood pair loader`).toHaveLength(1)
-        expect(warnings.filter((w) => !/GL Driver Message/.test(w)), `${mapId} three console.warn in all`).toHaveLength(3)
+        expect(warnings.filter((w) => /gun metal textures/.test(w)), `${mapId} one console.warn from the gun metal loader`).toHaveLength(1)
+        expect(warnings.filter((w) => !/GL Driver Message/.test(w)), `${mapId} four console.warn in all`).toHaveLength(4)
         // the aborted requests are logged by the browser as failed resources; nothing else is an error
         expect(errors.filter((e) => !/Failed to load resource/.test(e)), mapId).toEqual([])
       }, { abortTextures: true })
@@ -1134,7 +1135,7 @@ describe('figure detail in a headless browser (BL-107)', () => {
           setTimeout(() => lose.restoreContext(), 50)
         })
       })()`)
-      expect(r.counts, 'each of the seven detail textures uploaded once by the restore handler').toEqual([1, 1, 1, 1, 1, 1, 1])
+      expect(r.counts, 'each of the nine detail textures uploaded once by the restore handler').toEqual([1, 1, 1, 1, 1, 1, 1, 1, 1])
       expect(r.laterUploads, 'the live frames upload nothing').toBe(0)
       expect(r.programsAfterPlay, 'no program compiled in play after the restore').toBe(r.programsAfterRestore)
       expect(errors.filter((e) => !/context/i.test(e))).toEqual([])
@@ -1532,4 +1533,44 @@ describe('blood in a headless browser (BL-184)', () => {
       expect(Math.abs(a - b) / Math.max(a, b), `the two ratios agree at ${d} m (${a} against ${b})`).toBeLessThanOrEqual(0.15)
     }
   }, 300_000)
+})
+
+describe('the first-person gun look in a headless browser (BL-196, BL-197)', () => {
+  it("the first-person Kestrel pixels change when uGun is set and a third-person soldier's gun pixels do not, and no program is compiled for either", async () => {
+    await inBrowser(rendererPage('saltworks', 'none', 'load'), async (page, errors) => {
+      const r = (await page.evaluate(`(() => {
+        const s = window.state
+        s.player.weapon = 'kestrel'
+        const [x, y, z] = s.player.pos
+        s.bots[0].pos = [x - Math.sin(s.player.yaw) * 4, y, z - Math.cos(s.player.yaw) * 4] // a soldier with his gun straight ahead
+        for (let i = 0; i < 4; i++) window.frame()
+        const gl = window.r.three.getContext()
+        let gun = null
+        window.r.scene.traverse((o) => { if (o.name === 'gun' && o.parent.getObjectByName('hands')) gun ??= o }) // the first-person mesh by its parent (the one with the hands): a soldier has a mesh named gun too
+        const uGun = gun.material.userData.uGun
+        const shot = () => { window.r.render(window.state, [], 0); const a = new Uint8Array(gl.drawingBufferWidth * gl.drawingBufferHeight * 4); gl.readPixels(0, 0, gl.drawingBufferWidth, gl.drawingBufferHeight, gl.RGBA, gl.UNSIGNED_BYTE, a); return a }
+        const differ = () => { uGun.value = 1; const a = shot(); uGun.value = 0; const b = shot(); uGun.value = 1; let n = 0; for (let i = 0; i < a.length; i += 4) if (a[i] !== b[i] || a[i + 1] !== b[i + 1] || a[i + 2] !== b[i + 2]) n++; return n }
+        const programs = window.r.three.info.programs.length
+        const withGun = differ()
+        gun.parent.children.forEach((m) => m.layers.set(1)) // the view gun is not drawn: what is left of the picture has no first-person gun
+        const viewToggle = differ()
+        const others = []
+        window.r.scene.traverse((o) => { const u = o.material?.userData.uGun; if (u && u !== uGun) others.push(u) })
+        const was = others.map((u) => u.value)
+        const drawn = (v) => { others.forEach((u, i) => { u.value = v ?? was[i] }); return shot() }
+        const count = (a, b) => { let n = 0; for (let i = 0; i < a.length; i += 4) if (a[i] !== b[i] || a[i + 1] !== b[i + 1] || a[i + 2] !== b[i + 2]) n++; return n }
+        const off = drawn(0)
+        const soldiers = count(drawn(), off) // as the game set them against forced off: a soldier drawn with the gun look differs
+        const inSight = count(drawn(1), off)
+        drawn()
+        return { withGun, viewToggle, soldiers, inSight, before: programs, after: window.r.three.info.programs.length }
+      })()`)) as { withGun: number; viewToggle: number; soldiers: number; inSight: number; before: number; after: number }
+      expect(errors).toEqual([])
+      expect(r.withGun, 'gun pixels change with uGun').toBeGreaterThan(1000)
+      expect(r.viewToggle, "the view gun's uGun changes no other pixel").toBe(0)
+      expect(r.inSight, 'the soldier is in sight: the gun look on him would change pixels').toBeGreaterThan(100)
+      expect(r.soldiers, 'no soldier pixel carries the gun look').toBe(0)
+      expect(r.after, 'no program compiled').toBe(r.before)
+    }, { viewport: { width: 1280, height: 720 } }) // the gun sits in the lower right: a wide page shows it
+  }, 180_000)
 })

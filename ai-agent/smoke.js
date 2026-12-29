@@ -1,6 +1,7 @@
 // Start smoke test (BL-112 regression, "Start does nothing, no gun sound, the page reloads"). Assumes the dev server answers at BREACHLINE_URL
-// (default http://localhost:5180). It plays nothing: load the page, click the start overlay, click the loadout Start, and check
-//   - the phase is `live` within 5 s,
+// (default http://localhost:5180). With the gun economy ON (no `economy=off`): a fresh browser on Longshore shows $0 and the P-10 on the buy screen; the shooting page is the
+// default map, Sandgate, a round match with no screen before it. It plays nothing: load the page, click the start overlay, pass the freeze, press fire 10 times, and check
+//   - the phase is `live` within 5 s and the match has $800,
 //   - no uncaught page error and no console error (the game logs a refused pointer lock as a warning, which is not collected),
 //   - 10 shots fired through __game.act start at least 10 gun-shot voices: entries of kind `shot` with a source in the dev-only
 //     window.__audio.voices (casings and bot sounds do not count; the patched AudioBufferSourceNode `start` count is only printed),
@@ -13,7 +14,7 @@ const URL = process.env.BREACHLINE_URL ?? 'http://localhost:5180'
 const headed = process.argv.includes('--headed')
 // SMOKE_DRYRUN_RELOAD=1 reloads the page on purpose: the no-reload checks must then FAIL (proof that they can)
 const dryRunReload = process.env.SMOKE_DRYRUN_RELOAD === '1'
-// SMOKE_DRYRUN_BLOCK_SHOT=1 blocks the rifle recording: the gun-sound check must then FAIL
+// SMOKE_DRYRUN_BLOCK_SHOT=1 blocks the pistol recording: the gun-sound check must then FAIL
 const dryRunBlockShot = process.env.SMOKE_DRYRUN_BLOCK_SHOT === '1'
 
 const failures = []
@@ -38,6 +39,17 @@ try {
   await warm.goto(URL)
   await warm.waitForFunction(() => window.__game !== undefined, null, { timeout: 30000 })
   await warm.close()
+  // The game runs as a player sees it, with the economy ON (no `economy=off`). The economy's buy screen is on the maps without rounds:
+  // a fresh browser there has $0 and the P-10. The default map is Sandgate (rounds, BL-214): no screen, the click starts the match.
+  const fresh = await browser.newPage({ viewport: { width: 1280, height: 720 } })
+  await fresh.goto(`${URL}/?map=longshore`)
+  await fresh.waitForFunction(() => window.__game !== undefined, null, { timeout: 30000 })
+  await fresh.click('[data-test="start-overlay"]')
+  await fresh.waitForSelector('[data-test="screen-loadout"]', { state: 'visible', timeout: 5000 })
+  const freshMoney = await fresh.textContent('[data-test="buy-money"]')
+  const freshGun = await fresh.textContent('[data-test="buy-current"]')
+  await fresh.close()
+  check(freshMoney === '$0' && freshGun === 'Your gun: P-10', `a fresh browser shows $0 and the P-10 on the buy screen (${freshMoney}, ${freshGun})`)
   const page = await browser.newPage({ viewport: { width: 1280, height: 720 } })
   const errors = []
   let loads = 0
@@ -102,7 +114,7 @@ try {
       return connect.call(this, dest, ...rest)
     }
   })
-  if (dryRunBlockShot) await page.route('**/audio/shot_rifle.ogg', (route) => route.abort())
+  if (dryRunBlockShot) await page.route('**/audio/shot_pistol.ogg', (route) => route.abort())
   await page.goto(URL)
   await page.waitForFunction(() => window.__game !== undefined, null, { timeout: 30000 })
   await page.evaluate(() => {
@@ -110,12 +122,12 @@ try {
   })
   const marker = await page.evaluate(() => window.__loadMarker)
   await page.click('[data-test="start-overlay"]')
-  await page.waitForSelector('[data-test="screen-loadout"]', { state: 'visible', timeout: 5000 })
-  await page.click('[data-test="loadout-start"]')
   const live = await page
     .waitForFunction(() => window.__game.state().phase === 'live', null, { timeout: 5000 })
     .then(() => true, () => false)
-  check(live, 'the phase is live within 5 s of the loadout Start')
+  check(live, 'the phase is live within 5 s of the start click')
+  const money = await page.evaluate(() => window.__game.state().round?.money)
+  check(money === 800, `the round match starts with $800 (${money})`)
   // a small view from here on: headless Chromium draws in software, and a frame that takes 150 ms delays the sound of a shot by that long (audio.update runs once per frame)
   await page.setViewportSize({ width: 480, height: 270 })
 
@@ -126,7 +138,7 @@ try {
   await page.waitForFunction(() => window.__audio.ctx.currentTime > Math.max(0, ...window.__audio.voices.map((v) => v.end).filter(Number.isFinite)) + 1.2, null, { timeout: 15000 })
   const shotVoices = () => page.evaluate(() => window.__audio.voices.filter((v) => v.kind === 'shot' && v.dist < 0.5 && v.src).length) // the player's own shots (at the eye), each a started source
   const before = await shotVoices()
-  await page.evaluate(() => window.__game.act({ buttons: { fire: true } }))
+  await page.evaluate(() => window.__game.step(window.__game.state().round.freeze)) // BL-215: nothing fires in the freeze
   let shots = 0
   for (let i = 0; i < 40 && shots < 10; i++) {
     if (shots === 0) {
@@ -135,13 +147,21 @@ try {
       await page.evaluate(async () => {
         await new Promise((r) => requestAnimationFrame(r))
         window.__tap = { fire: window.__audio.ctx.currentTime, burst: 0 }
+        window.__game.act({ buttons: { fire: true } })
+        window.__game.step(8)
+        window.__game.act({ buttons: { fire: false } })
         window.__game.step(8)
       })
-    } else await page.evaluate(() => window.__game.step(8))
+    } else
+      await page.evaluate(() => {
+        window.__game.act({ buttons: { fire: true } })
+        window.__game.step(8)
+        window.__game.act({ buttons: { fire: false } })
+        window.__game.step(8)
+      })
     await page.waitForTimeout(40)
     shots = await page.evaluate(() => window.__game.state().events.filter((e) => e.type === 'shot' && e.actorId === window.__game.state().player.id).length)
   }
-  await page.evaluate(() => window.__game.act({ buttons: { fire: false } }))
   // the player's first shot after the fire input: when its own recording is heard (a bot's shot, the thump or a tick cannot stand in for it)
   const firstHeard = await page.evaluate(() => {
     const own = window.__audio.voices.filter((v) => v.kind === 'shot' && v.dist < 0.5 && v.src && v.at >= window.__tap.fire - 0.05).sort((a, b) => a.at - b.at)[0]

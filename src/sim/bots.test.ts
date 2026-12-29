@@ -3485,3 +3485,34 @@ describe('smarter enemy bots (BL-177 to BL-182)', () => {
     expect(played).toEqual({ events: '1242:2f51b3be', actors: '2f9d7845' })
   })
 })
+
+describe('bots and dropped guns (BL-207 rule 8)', () => {
+  const interact = buttonMask('interact')
+  const keys = buttonMask('weapon1') | buttonMask('weapon2') | buttonMask('weapon3')
+  /** A bot whose gun in hand is dry (its pistol is full), with a gun `distance` m from it; `enemyAt` puts the player in its view. */
+  const rig = (o: { distance?: number; gun?: Partial<{ weapon: string; mag: number; reserve: number }>; mag?: number; enemy?: boolean; none?: boolean } = {}) => {
+    const w = botWorld(arena(), { bots: false })
+    const bot = addBot(w, 'B', [50, 0, 47], Math.PI)
+    if (!o.enemy) bury(w.state.player)
+    bot.mag = o.mag ?? 0
+    bot.reserve[0] = 0
+    if (!o.none) w.state.guns.push({ id: 1, weapon: 'ak47', mag: 30, reserve: 90, pos: [50 + (o.distance ?? 1), 0, 47], dropTick: 0, ...o.gun })
+    return { w, bot, think: () => brain(w.state, w.brains, bot.id, w.map) }
+  }
+  it('a bot with a dry gun in hand and a usable gun in reach presses interact and no weapon key (neither the dry switch of 8a nor the close-range swap of 8a2); it does not with a round left, for a missile launcher, for a gun with no round, or at 1.3 m, and it never walks to a gun', () => {
+    for (const enemy of [false, true]) {
+      const f = rig({ enemy }).think()
+      expect([f.buttons & interact, f.buttons & keys], `enemy ${enemy}`).toEqual([interact, 0])
+      expect(rig({ enemy, none: true }).think().buttons & keys, 'without a gun it switches').toBe(buttonMask('weapon3'))
+    }
+    for (const [name, o] of [['a round left', { mag: 1 }], ['launcher', { gun: { weapon: 'petrel', mag: 2, reserve: 4 } }], ['empty gun', { gun: { mag: 0, reserve: 0 } }], ['1.3 m', { distance: 1.3 }]] as const) {
+      expect(rig(o).think().buttons & interact, name).toBe(0)
+    }
+    const held = rig()
+    held.bot.input.buttons = interact
+    expect(held.think().buttons & interact, 'the previous frame held it').toBe(0)
+    const near = rig({ distance: 1.3 }).think()
+    const none = rig({ none: true }).think()
+    expect([near.moveX, near.moveZ, near.yaw]).toEqual([none.moveX, none.moveZ, none.yaw])
+  })
+})

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { Building } from '../map/map'
 import { longshore } from '../map/longshore'
 import { ridgeline } from '../map/ridgeline'
+import { sandgate } from '../map/sandgate'
 import { arena, botWorld, sim } from '../testing/helpers'
 import { createActor } from './state'
 import { floorOf, radarModel } from './selectors'
@@ -191,5 +192,18 @@ describe('guard flag of the radar (BL-96 guard ring)', () => {
     expect(radarModel(w.state, ridgeline, 1)!.blips.filter((b) => b.guard)).toHaveLength(4)
     w.state.bots.find((a) => a.guardSlot === 2)!.pos = [5000, 0, 5000] // far from the player: out of range, no blip
     expect(radarModel(w.state, ridgeline, 1)!.blips.filter((b) => b.guard)).toHaveLength(3)
+  })
+  it('with floorTop the radar draws houses only: no raised floor, no cover on one, no roof and no header (BL-209)', () => {
+    const drawn = (boxes: typeof sandgate.boxes) => {
+      const map = { ...sandgate, boxes }
+      const { state } = sim(map)
+      state.player.weapon = 'longwatch' // 80 m
+      state.player.pos = [45, 1.2, 40]
+      return radarModel(state, map, 1)!.walls.length
+    }
+    const houses = sandgate.boxes.filter((b) => b.min[1] === 0 && b.max[1] === 6)
+    expect(drawn(houses)).toBe(houses.length)
+    expect(drawn(sandgate.boxes.filter((b) => !houses.includes(b)))).toBe(0)
+    expect(sandgate.boxes.some((b) => b.min[1] === 2.4 && b.max[1] === 3.5)).toBe(true) // cover on the high floor, a wall without the field
   })
 })

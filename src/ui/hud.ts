@@ -1,24 +1,31 @@
 // In-game HUD as a plain HTML/CSS overlay (BL-25 to BL-27, BL-29). It reads state through selectors and reacts
 // to sim events for one-shot effects; it never writes the sim (BL-R4).
+import { type Economy, formatMoney, rewardOf } from '../economy'
 import type { MapData, Vec3 } from '../map/map'
-import { actorName, clockText, crosshairGap, fuseCountdown, mapBoxModel, radarModel, resultOf, scopeShown, type MapBoxModel, type RadarModel } from '../sim/selectors'
+import { actorName, buyOpen, clockText, crosshairGap, fuseCountdown, gunInReach, inSmoke, mapBoxModel, radarModel, resultOf, scopeShown, type MapBoxModel, type RadarModel } from '../sim/selectors'
 import type { Actor, SimEvent, SimState } from '../sim/state'
 import { BIG_BLAST, FX } from '../render/fxflag'
 import { segmentClear } from '../sim/raycast'
 import { GUARD_RING, RAKER_DOT } from '../render/tokens'
 import { MOTION } from '../render/motion'
-import { ARMOUR, BODY, FEEDBACK, GUN_NAMES, GRENADES, HEALTH, HEALTH_BAR, HUD, KILL_FEED, TICK_RATE } from '../sim/tuning'
+import { ARMOUR, BODY, FEEDBACK, GUN_NAMES, GRENADES, HEALTH, HEALTH_BAR, HUD, KILL_FEED, ROUNDS, SMOKE, TICK_RATE } from '../sim/tuning'
 
 const GUARD_RING_CSS = `#${GUARD_RING.color.toString(16).padStart(6, '0')}`
 
 export interface Hud {
   root: HTMLElement
   /** Call once per rendered frame with the events of the ticks since the last call and the frame time in ms. */
-  update(state: SimState, events: SimEvent[], dtMs: number): void
+  update(state: SimState, events: SimEvent[], dtMs: number, watch?: number | null): void
   /** Shows or hides the scoreboard (BL-47). */
   setScoreboard(open: boolean): void
   /** The sound status word (BL-112): 'starting', 'on', 'blocked' or 'muted', shown small and always. Passed in by main.ts (the HUD imports no audio). */
   setSound(status: string): void
+}
+
+/** What the HUD may be given besides the map (BL-193 rule 9, BL-194): the session for the money readout and the popup, and the buy panel of the end screen. With none, neither exists. */
+export interface HudOptions {
+  session?: Economy | null
+  endPanel?: { root: HTMLElement; sync(note?: { enter?: boolean; lost?: string[] }): void } | null
 }
 
 interface Arc {
@@ -35,7 +42,9 @@ export const BLAST_FLASH = { peak: 0.9, riseMs: 100, fadeMs: 800 }
 /** The flash's envelope 0..1 at `ms` after it started: a linear rise, then a linear fade. */
 /** BL-183: the grenade countdown under the crosshair: offset from the centre, type sizes (the last second is bigger as well as red) and the red. */
 export const FUSE_HUD = { offsetPx: 40, normalPx: 26, redPx: 32, red: '#ff4a3a' }
-const blastEnvelope = (ms: number): number => (ms < BLAST_FLASH.riseMs ? ms / BLAST_FLASH.riseMs : Math.max(0, 1 - (ms - BLAST_FLASH.riseMs) / BLAST_FLASH.fadeMs))
+/** BL-194: the money readout above the health bar and the `+$300` popup above the crosshair; `enabled: false` hides both. */
+export const MONEY_HUD = { enabled: true, left: 32, bottom: 56, readoutPx: 20, popupOffsetPx: 96, popupPx: 24, popupSec: 1.2, colour: '#ffd24a' }
+const blastEnvelope =(ms: number): number => (ms < BLAST_FLASH.riseMs ? ms / BLAST_FLASH.riseMs : Math.max(0, 1 - (ms - BLAST_FLASH.riseMs) / BLAST_FLASH.fadeMs))
 
 const RESULT_TEXT ={ win: 'Victory', loss: 'Defeat', draw: 'Draw' } as const
 
@@ -62,11 +71,15 @@ export function arcAngle(player: { pos: Vec3; aimYaw: number }, source: Vec3): n
   return (((Math.atan2(right, forward) * 180) / Math.PI) % 360 + 360) % 360
 }
 
-export function createHud(doc: Document, map: MapData, parent: HTMLElement = doc.body, onContinue: () => void = () => {}): Hud {
+export function createHud(doc: Document, map: MapData, parent: HTMLElement = doc.body, onContinue: () => void = () => {}, options: HudOptions = {}): Hud {
+  const session = options.session ?? null
+  const endPanel = options.endPanel ?? null
   const root = doc.createElement('div')
   root.dataset.test = 'hud'
   root.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:5;font:700 28px system-ui,sans-serif;color:#f2f2f2'
   parent.appendChild(root)
+  // BL-201 rule 7: the inside of a cloud, the first child so every readout stays above it
+  const smokeVeil = el(doc, root, 'smoke-veil', 'inset:0;display:none;background:radial-gradient(circle at 30% 40%,#e8e8e8,transparent 45%),radial-gradient(circle at 70% 65%,#151515,transparent 50%),radial-gradient(circle at 65% 20%,#cfcfcf,transparent 40%),radial-gradient(circle at 20% 80%,#222,transparent 45%),#7d7d7d')
 
   const crosshair = el(doc, root, 'crosshair', 'left:50%;top:50%;width:0;height:0')
   const ticks = (['left', 'right', 'top', 'bottom'] as const).map((side) => {
@@ -92,6 +105,14 @@ export function createHud(doc: Document, map: MapData, parent: HTMLElement = doc
   const armourBar = el(doc, armour, 'armour-bar', `left:0;top:0;height:100%;width:100%;background:${HUD.armourBar}`)
   const armourValue = el(doc, armour, 'armour-value', 'left:30px;top:-2px;font-size:20px;text-shadow:0 0 4px #000', '100')
   const helmetIcon = el(doc, armour, 'helmet-icon', 'left:6px;top:4px;width:16px;height:10px;border-radius:8px 8px 0 0;border:2px solid #f2f2f2;border-bottom-width:3px;box-sizing:content-box')
+  // BL-194: the money readout (read-only, in a match) just above the health bar, and the popup of a paying kill; both stay in the tree and are display none when not shown.
+  const money = el(doc, root, 'money', `left:${MONEY_HUD.left}px;bottom:${MONEY_HUD.bottom}px;font-size:${MONEY_HUD.readoutPx}px;font-weight:bold;color:${MONEY_HUD.colour};text-shadow:0 0 4px #000;white-space:nowrap;pointer-events:none;display:none`)
+  const moneyPopup = el(doc, root, 'money-popup', `left:50%;top:calc(50% - ${MONEY_HUD.popupOffsetPx}px);transform:translateX(-50%);font-size:${MONEY_HUD.popupPx}px;font-weight:bold;color:${MONEY_HUD.colour};text-shadow:0 0 4px #000;white-space:nowrap;pointer-events:none;display:none`)
+  let popupMs = 0
+  let popupTotal = 0
+  const lost: string[] = [] // names of the bought guns the player lost since the last end screen (BL-194 rule 5)
+  let lostNow: string[] = [] // the ones lost in the last death only: what the respawn toast names
+  let wasEnded = false
   const sound = el(doc, root, 'sound-status', 'right:12px;top:8px;font-size:12px;font-weight:400;opacity:0.7;text-shadow:0 0 3px #000', 'Sound starting')
   // The ammo line reads "mag / reserve" (BL-122): two spans, the reserve turns red at 0 (class `reserve-empty`).
   const ammo = el(doc, root, 'ammo', 'right:32px;bottom:24px;text-shadow:0 0 4px #000')
@@ -112,9 +133,12 @@ export function createHud(doc: Document, map: MapData, parent: HTMLElement = doc
   const ammoToast = el(doc, root, 'ammo-toast', 'right:32px;bottom:92px;font-size:20px;color:#ffd24a;text-shadow:0 0 4px #000;display:none', '+ ammo')
   // BL-63: "grenades N/20" above the ammo toast; the count drops at the press (BL-55 rule 3); class `grenades-empty` at 0.
   const grenades = el(doc, root, 'grenades', 'right:32px;bottom:126px;font-size:16px;white-space:nowrap;text-shadow:0 0 4px #000', `grenades ${GRENADES.start}/${GRENADES.start}`)
+  const smokes = el(doc, root, 'smokes', 'right:32px;bottom:148px;font-size:16px;white-space:nowrap;text-shadow:0 0 4px #000', `smoke ${SMOKE.start}/${SMOKE.start}`) // BL-201 rule 8
   // BL-183: seconds left on the player's own grenade, armed or flying; after scope and grenades so it paints above the scope.
   const fuseCount = el(doc, root, 'fuse-count', `left:50%;top:calc(50% + ${FUSE_HUD.offsetPx}px);transform:translateX(-50%);font-size:${FUSE_HUD.normalPx}px;font-weight:bold;color:#f2f2f2;text-shadow:0 0 4px #000;white-space:nowrap;display:none`)
   fuseCount.style.pointerEvents = 'none'
+  // BL-208: under the crosshair, below the grenade countdown, while E would take a gun
+  const gunPrompt = el(doc, root, 'gun-prompt', 'left:50%;top:calc(50% + 88px);transform:translateX(-50%);font-size:18px;white-space:nowrap;text-shadow:0 0 4px #000;display:none')
   let fuseLook = 'normal' // the look last written to the number (the element starts in the normal one)
   let toastMs = 0
   // Three slot labels above the ammo line (BL-90); `slot-active` marks the gun in hand.
@@ -135,6 +159,9 @@ export function createHud(doc: Document, map: MapData, parent: HTMLElement = doc
   const bar = el(doc, root, 'match-bar', 'left:50%;top:12px;transform:translateX(-50%);text-align:center;text-shadow:0 0 4px #000')
   const score = el(doc, bar, 'score', 'position:static;font-size:30px')
   const timer = el(doc, bar, 'timer', 'position:static;font-size:22px')
+  // BL-214, BL-215, BL-217: the round line under the clock, and the name of the watched teammate; empty elsewhere
+  const roundLine = el(doc, bar, 'round-info', 'position:static;font-size:16px;white-space:nowrap')
+  const watching = el(doc, root, 'watching', 'left:50%;bottom:96px;transform:translateX(-50%);font-size:20px;white-space:nowrap;text-shadow:0 0 4px #000;display:none')
   // Map box (BL-95) and radar (BL-96): 2D canvases painted from the pure models; the nodes stay when hidden.
   const canvas = (test: string, css: string, w: number, h: number): HTMLCanvasElement => {
     const c = doc.createElement('canvas')
@@ -151,13 +178,16 @@ export function createHud(doc: Document, map: MapData, parent: HTMLElement = doc
   const feed = el(doc, root, 'kill-feed', 'right:24px;top:12px;font-size:18px;text-align:right;text-shadow:0 0 3px #000')
 
   const board = el(doc, root, 'screen-scoreboard', 'left:50%;top:4%;transform:translateX(-50%);min-width:520px;max-width:96vw;padding:10px 16px;display:none;background:rgba(10,12,14,0.8);font-size:14px;box-sizing:border-box;max-height:90vh;overflow-y:auto') // two columns (team A left, team B right) with compact rows, so all 45 rows show without a scroll: the pointer is locked while Tab is held, so a scroll could not be reached (BL-134 rule 4, fix-2)
-  const end = el(doc, root, 'screen-end', 'inset:0;display:none;flex-direction:column;align-items:center;justify-content:center;gap:16px;background:rgba(10,12,14,0.8);pointer-events:auto')
-  const endResult = el(doc, end, 'end-result', 'position:static;font-size:56px')
-  const endScore = el(doc, end, 'end-score', 'position:static;font-size:32px')
+  // With the buy section (BL-193 rule 7) the screen is one column of 536 px: the result 44 px, the score 26 px, the panel, Continue 44 px, gaps of 10 px; it scrolls as a safety.
+  const buyEnd = endPanel !== null
+  const end = el(doc, root, 'screen-end', `inset:0;display:none;flex-direction:column;align-items:center;justify-content:${buyEnd ? 'safe center;overflow-y:auto' : 'center'};gap:${buyEnd ? 10 : 16}px;background:rgba(10,12,14,0.8);pointer-events:auto`)
+  const endResult = el(doc, end, 'end-result', buyEnd ? 'position:static;font-size:44px;line-height:44px' : 'position:static;font-size:56px')
+  const endScore = el(doc, end, 'end-score', buyEnd ? 'position:static;font-size:26px;line-height:26px' : 'position:static;font-size:32px')
+  if (endPanel) end.appendChild(endPanel.root)
   const endContinue = doc.createElement('button')
   endContinue.dataset.test = 'end-continue'
   endContinue.textContent = 'Continue'
-  endContinue.style.cssText = 'font:600 22px system-ui,sans-serif;padding:8px 28px;cursor:pointer'
+  endContinue.style.cssText = `font:600 22px system-ui,sans-serif;padding:8px 28px;cursor:pointer${buyEnd ? ';box-sizing:border-box;height:44px;flex:none' : ''}`
   endContinue.addEventListener('click', () => onContinue())
   end.appendChild(endContinue)
 
@@ -452,6 +482,29 @@ export function createHud(doc: Document, map: MapData, parent: HTMLElement = doc
     else if (ev.type === 'hit' && ev.actorId === me && ev.targetId !== undefined && ev.targetId !== me) showMarker('hit')
     else if (ev.type === 'kill' && ev.actorId === me && ev.targetId !== me) showMarker('kill')
     if (ev.type === 'kill') addKillLine(ev, state)
+    if (session) {
+      const reward = rewardOf(ev, state) // the same rule the session counts with (BL-190 rule 4)
+      if (reward > 0) {
+        popupTotal = popupMs > 0 ? popupTotal + reward : reward
+        popupMs = MONEY_HUD.popupSec * 1000
+      }
+      if (ev.type === 'kill' && ev.targetId === me) {
+        // the dead player's loadout still holds the bought guns until the respawn re-equips (BL-194 rule 5)
+        const l = state.player.ownLoadout ?? state.player.loadout // a taken gun is never named (BL-207 rule 7)
+        lostNow = []
+        for (const gun of l ? [l.primary, l.secondary] : []) {
+          const name = gun && gun !== 'p10' ? GUN_NAMES[gun] : undefined
+          if (!name) continue
+          lostNow.push(name)
+          if (!lost.includes(name)) lost.push(name)
+        }
+      }
+      if (ev.type === 'spawn' && ev.actorId === me && lostNow.length > 0) {
+        toastMs = 1200
+        ammoToast.textContent = `${lostNow.join(' and ')} lost`
+        lostNow = []
+      }
+    }
     if ((ev.type === 'pickup' || ev.type === 'refill') && ev.actorId === me) {
       toastMs = 1200
       ammoToast.textContent = ev.type === 'pickup' ? `+${Math.max(0, ...(ev.gained ?? [0]))} ammo` : 'ammo restored' // BL-132: the largest gain of the three guns (500); BL-133
@@ -499,13 +552,24 @@ export function createHud(doc: Document, map: MapData, parent: HTMLElement = doc
       boardOpen = open
       board.style.display = open ? 'block' : 'none'
     },
-    update(state, events, dtMs) {
+    update(state, events, dtMs, watch = null) {
       arcKeys.clear()
-      if (state.tick < lastBlastTick) blastPeak = 0 // a new match: no white-out left over from the old one (fix-2, review 2 render NIT 4)
+      if (state.tick < lastBlastTick) {
+        blastPeak = 0 // a new match: no white-out left over from the old one (fix-2, review 2 render NIT 4)
+        lost.length = 0 // nor lost guns, when the match was restarted with no end screen (BL-194 rule 5)
+        lostNow = []
+      }
       lastBlastTick = state.tick
       for (const ev of events) onEvent(ev, state)
-      score.textContent = `${state.score.A} – ${state.score.B}`
+      const round = state.round
+      const points = round?.wins ?? state.score // BL-214 rule 6: round wins on a round match
+      score.textContent = `${points.A} – ${points.B}`
       timer.textContent = clockText(state.timeLeft)
+      roundLine.textContent = !round
+        ? ''
+        : [round.freeze > 0 ? `Freeze ${Math.ceil(round.freeze / TICK_RATE)}` : `Round ${round.n}, first to ${ROUNDS.wins}`, buyOpen(state, map) ? 'Buy open (B)' : ''].filter(Boolean).join(' · ')
+      watching.textContent = watch === null ? '' : `Watching ${actorName(state, watch)}`
+      watching.style.display = watch === null ? 'none' : 'block'
       const feedLife = KILL_FEED.life * 1000
       for (let i = lines.length - 1; i >= 0; i--) {
         const line = lines[i]!
@@ -519,10 +583,29 @@ export function createHud(doc: Document, map: MapData, parent: HTMLElement = doc
       const ended = state.phase === 'ended'
       end.style.display = ended ? 'flex' : 'none'
       if (ended) {
-        const result = resultOf(state.score)
+        const result = resultOf(points)
         end.dataset.result = result
         endResult.textContent = RESULT_TEXT[result]
-        endScore.textContent = `${state.score.A} – ${state.score.B}`
+        endScore.textContent = `${points.A} – ${points.B}`
+      }
+      // BL-193 rule 9: checkMatchEnd sets `ended` inside step, where no onChange runs, so the end panel is synced here: once on each first ended update, with the guns lost
+      if (ended && !wasEnded) {
+        endPanel?.sync({ enter: true, lost: [...lost] })
+        lost.length = 0
+      }
+      wasEnded = ended
+      if (state.phase === 'menu' || state.phase === 'loadout') {
+        lost.length = 0
+        lostNow = []
+      }
+      if (session) {
+        // BL-194: read-only in a match; the buy screens show the money themselves
+        money.textContent = formatMoney(session.money)
+        money.style.display = MONEY_HUD.enabled && (state.phase === 'live' || state.phase === 'paused') ? 'block' : 'none'
+      }
+      if (round) {
+        money.textContent = formatMoney(round.money)
+        money.style.display = state.phase === 'live' || state.phase === 'paused' ? 'block' : 'none'
       }
       updateHealth(state.player, dtMs)
       updateArmour(state.player)
@@ -536,9 +619,9 @@ export function createHud(doc: Document, map: MapData, parent: HTMLElement = doc
         paintMapbox(state, boxModel)
         if (radarData) paintRadar(radarData, state.player.team)
       }
-      const scoped = scopeShown(state, state.player.id)
+      const scoped = scopeShown(state, watch ?? state.player.id)
       scope.style.display = scoped ? 'block' : 'none'
-      crosshair.style.display = scoped ? 'none' : 'block'
+      crosshair.style.display = scoped || watch !== null ? 'none' : 'block' // a spectator aims nothing
       const gap = crosshairGap(state)
       crosshair.dataset.gap = String(gap)
       for (const { side, e } of ticks) {
@@ -557,6 +640,12 @@ export function createHud(doc: Document, map: MapData, parent: HTMLElement = doc
       ammoRefill.style.display = waiting ? 'block' : 'none'
       grenades.textContent = `grenades ${state.player.grenades}/${GRENADES.start}`
       grenades.classList.toggle('grenades-empty', state.player.grenades === 0)
+      smokes.textContent = `smoke ${state.player.smokes}/${SMOKE.start}`
+      const watched = state.bots.find((b) => b.id === watch)
+      smokeVeil.style.display = inSmoke(watched ? { ...state, player: watched } : state) ? 'block' : 'none' // BL-201 rule 7: nothing is seen from inside a cloud
+      const near = gunInReach(state, state.player)
+      gunPrompt.textContent = near ? `E: take ${GUN_NAMES[near.weapon]}` : ''
+      gunPrompt.style.display = near ? 'block' : 'none'
       const fuse = fuseCountdown(state)
       const display = fuse ? 'block' : 'none'
       if (fuseCount.style.display !== display) fuseCount.style.display = display
@@ -588,6 +677,10 @@ export function createHud(doc: Document, map: MapData, parent: HTMLElement = doc
       blastFlash.dataset.peak = String(blastPeak)
       toastMs = Math.max(0, toastMs - dtMs)
       ammoToast.style.display = toastMs > 0 ? 'block' : 'none'
+      popupMs = Math.max(0, popupMs - dtMs)
+      const popup = MONEY_HUD.enabled && popupMs > 0
+      moneyPopup.style.display = popup ? 'block' : 'none'
+      moneyPopup.textContent = popup ? `+${formatMoney(popupTotal)}` : ''
       if (flash) {
         flash.classList.toggle('on', flashMs > 0)
         flash.style.opacity = flashMs > 0 ? '1' : '0'

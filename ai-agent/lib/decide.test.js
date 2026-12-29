@@ -167,6 +167,9 @@ describe('decide with no enemy in sight', () => {
     expect(reload({ weapon: 'p10', mag: 4 })).toBe(false)
     expect(reload({ mag: 11, attachment: 'extmag' })).toBe(true) // an Extended mag on slot 1: a quarter of 45 is 11.25
     expect(reload({ mag: 11, attachment: 'extmag', slot: 2 })).toBe(false) // it belongs to the primary only
+    const own = { primary: 'kestrel', primary2: 'hornet', secondary: 'p10' }
+    expect(reload({ mag: 11, attachment: 'extmag', ownLoadout: own }), 'the own primary after a take elsewhere').toBe(true)
+    expect(reload({ mag: 11, attachment: 'extmag', ownLoadout: { ...own, primary: 'harrier' } }), 'a taken gun in slot 1 has no Extended mag (BL-207 rule 6)').toBe(false)
     expect(reload({ mag: 0, reserve: [0, 96, 36] }), 'reserve 0').toBe(false)
     expect(reload({ mag: 0, reserve: [0, 96, 36] }, [bot(2, [0, 0, -12])]), 'reserve 0 in a fight').toBe(false)
     expect(reload({ mag: 5, reloading: true }), 'reloading').toBe(false)
@@ -253,7 +256,7 @@ describe('decide in general', () => {
   })
   it('every input sets every button it uses, so act() never leaves one held by accident', () => {
     const { input } = decide(view(player(), []), newMemory(1), nav)
-    expect(Object.keys(input.buttons).sort()).toEqual(['ads', 'crouch', 'fire', 'jump', 'reload', 'sprintToggle', 'weapon1', 'weapon2', 'weapon3'])
+    expect(Object.keys(input.buttons).sort()).toEqual(['ads', 'crouch', 'fire', 'interact', 'jump', 'reload', 'sprintToggle', 'weapon1', 'weapon2', 'weapon3'])
   })
   it('the robot never presses the grenade key (BL-141): no `grenade` button in any input, whatever it sees', () => {
     // This passes today because decide.js never names a grenade button (the button name `grenade` is the one of state.ts BUTTONS); it guards a future edit, not the present code.
@@ -436,4 +439,35 @@ describe('the robot and the ammo crates (BL-132 rule 11)', () => {
   it('without pickups in the view the robot behaves as before', () => {
     expect(decide(view(low(), []), newMemory(1), nav).input.moveZ).toBe(1)
   })
+})
+
+describe('the robot and the dropped guns (BL-208 rule 5)', () => {
+  const nav = buildNav(map())
+  const foe = [bot(2, [0, 0, -12])]
+  const gun = (over = {}) => ({ id: 1, weapon: 'ak47', mag: 30, reserve: 90, pos: [1, 0, 0], dropTick: 1, ...over })
+  const press = (p, guns, bots = [], mem = newMemory(1)) => decide({ player: p, bots, guns }, mem, nav).input.buttons
+  const keys = (b) => [b.weapon1, b.weapon2, b.weapon3, b.reload]
+  it('the robot presses interact for a gun with more rounds when its reserve is at most a quarter, and not otherwise; with a dry gun too it presses interact and no weapon key and no reload, in a fight as out of one', () => {
+    const low = (over = {}) => player({ mag: 5, reserve: [22, 96, 36], ...over })
+    expect(press(low(), [gun()]).interact).toBe(true)
+    expect(press(low(), [gun()]).reload).toBe(false)
+    expect(press(low({ reserve: [23, 96, 36] }), [gun()]).interact).toBe(false)
+    expect(press(low(), [gun({ mag: 5, reserve: 22 })]).interact).toBe(false) // no more rounds than in hand
+    expect(press(low(), [gun({ pos: [1.3, 0, 0] })]).interact).toBe(false)
+    expect(press(low({ switchLock: 4 }), [gun()]).interact).toBe(false)
+    expect(press(low(), [gun({ mag: 1, reserve: 0 }), gun({ id: 2, pos: [1.1, 0, 0] })]).interact).toBe(false) // E would take the nearest, which has less
+    for (const bots of [[], foe]) {
+      const dry = player({ mag: 0, reserve: [0, 96, 36], mags: [0, 30, 12] })
+      const b = press(dry, [gun()], bots)
+      expect([b.interact, ...keys(b)]).toEqual([true, false, false, false, false])
+    }
+    const mem = newMemory(1)
+    expect([press(low(), [gun()], [], mem).interact, press(low(), [gun()], [], mem).interact]).toEqual([true, false]) // never two in a row
+  })
+})
+
+it('in a round freeze the robot presses nothing and keeps no stuck trail (BL-215)', () => {
+  const mem = newMemory(1)
+  const { input } = decide({ player: { alive: true, yaw: 1, pitch: 0 }, round: { freeze: 5 } }, mem, {})
+  expect([input.moveX, input.moveZ, Object.values(input.buttons).some(Boolean), mem.trail.length]).toEqual([0, 0, false, 0])
 })

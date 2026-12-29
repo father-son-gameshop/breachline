@@ -12,6 +12,7 @@ const SIM_KEYS: [string, ButtonName][] = [
   ['Space', 'jump'],
   ['KeyR', 'reload'],
   ['KeyG', 'grenade'],
+  ['KeyH', 'smoke'],
   ['Digit1', 'weapon1'],
   ['Digit2', 'weapon2'],
   ['Digit3', 'weapon3'],
@@ -41,7 +42,12 @@ describe('input to InputFrame (BL-11, BL-R1)', () => {
     expect(new Set(used).size).toBe(Object.keys(BUTTONS).length) // every bit has exactly one key
   })
   it('the bit table in C5 matches the keys of §5', () => {
-    expect(BUTTONS).toEqual({ fire: 0, ads: 1, sprintToggle: 2, crouch: 3, jump: 4, reload: 5, grenade: 6, weapon1: 7, weapon2: 8, reward3: 9, reward4: 10, reward5: 11, weapon3: 12 })
+    expect(BUTTONS).toEqual({ fire: 0, ads: 1, sprintToggle: 2, crouch: 3, jump: 4, reload: 5, grenade: 6, weapon1: 7, weapon2: 8, reward3: 9, reward4: 10, reward5: 11, weapon3: 12, smoke: 13, interact: 14 })
+  })
+  it('KeyE sets the interact bit', () => {
+    const i = new InputState()
+    i.setKey('KeyE', true)
+    expect(i.sample(1).buttons).toBe(buttonMask('interact'))
   })
   it('keys 3, 4, 5, 6 map to weapon3, reward3, reward4, reward5 (bits 12, 9, 10, 11)', () => {
     expect(KEY_BUTTONS.Digit3).toBe('weapon3')
@@ -121,7 +127,7 @@ describe('input to InputFrame (BL-11, BL-R1)', () => {
   })
   it('input.ts is the only place that turns key and mouse events into an InputFrame', () => {
     const offenders = filesUnder('src')
-      .filter((f) => !isTest(f) && !/src\/input\.ts$/.test(f))
+      .filter((f) => !isTest(f) && !/src\/input\.ts$/.test(f) && !/src\/ui\/buy\.ts$/.test(f)) // buy.ts moves the focus between the buy rows with the arrow keys (BL-193 rule 6); it makes no frame
       .filter((f) => /['"](keydown|keyup|mousedown|mouseup|mousemove|wheel)['"]/.test(stripComments(read(f))))
     expect(offenders.map(rel)).toEqual([])
   })
@@ -140,6 +146,17 @@ describe('Tab scoreboard key (BL-11, BL-47)', () => {
     expect(press(win, 'keydown', 'Tab').defaultPrevented).toBe(true)
     press(win, 'keyup', 'Tab')
     expect(calls).toEqual([true, false])
+  })
+  it('attachScoreboardKey with canOpen false: a Tab keydown is not defaultPrevented and calls nothing; with canOpen true as today; a keyup calls setOpen(false) in both cases (BL-193 rule 6)', () => {
+    for (const can of [false, true]) {
+      const win = new EventTarget()
+      const calls: boolean[] = []
+      attachScoreboardKey(win as Window, (open) => calls.push(open), () => can)
+      expect(press(win, 'keydown', 'Tab').defaultPrevented, `canOpen ${can}`).toBe(can)
+      expect(calls, `canOpen ${can}`).toEqual(can ? [true] : [])
+      press(win, 'keyup', 'Tab')
+      expect(calls, `canOpen ${can}`).toEqual(can ? [true, false] : [false])
+    }
   })
   it('other keys do nothing, and detaching stops it', () => {
     const win = new EventTarget()

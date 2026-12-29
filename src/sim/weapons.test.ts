@@ -1887,3 +1887,16 @@ describe('the reload time of every gun is unchanged by the rack on every reload 
     expect(n).toBe(2 * 16 + 2 * 2)
   })
 })
+
+describe('a pistol-only loadout (BL-192 rule 6)', () => {
+  it('with a pistol-only loadout, pressing weapon2 and weapon3 changes nothing (slot 0, weapon p10, no switchLock)', () => {
+    const s = sim(arena())
+    const p = s.state.player
+    equip(p, 'p10', null)
+    for (const key of ['weapon2', 'weapon3'] as const) {
+      s.tick(1, { buttons: [key] })
+      s.tick(1, {})
+      expect([p.slot, p.weapon, p.switchLock], key).toEqual([0, 'p10', 0])
+    }
+  })
+})

@@ -40,6 +40,12 @@ describe('the robot command line', () => {
     expect(parseArgs(['--map', 'longshore', '--mode', 'control']).mode).toBe('control') // other maps are unchanged
     expect(parseArgs(['--matrix']).modes).toEqual(['tdm', 'control'])
   })
+  it('--map sandgate takes --per-side 1 to 5, 600 seconds by default, and --mode control and --matrix as on Longshore (BL-212, C14)', () => {
+    expect(parseArgs(['--map', 'sandgate']).seconds).toBe(600)
+    expect(parseArgs(['--map', 'sandgate', '--mode', 'control']).mode).toBe('control')
+    expect(parseArgs(['--map', 'sandgate', '--matrix']).modes).toEqual(['tdm', 'control'])
+    expect(() => parseArgs(['--map', 'sandgate', '--per-side', '6'])).toThrow('from 1 to 5 on sandgate')
+  })
   it('--per-side 8 with --map ridgeline is accepted and the run line carries perSide 8 and seconds; without --per-side the line carries the map size (fix-2, review 2 robot SHOULD 2)', () => {
     const a = parseArgs(['--map', 'ridgeline', '--per-side', '8', '--seconds', '120'])
     expect(a.perSide).toBe(8)
@@ -65,5 +71,24 @@ describe('the robot command line', () => {
   it('an unknown argument and an unknown map still throw', () => {
     expect(() => parseArgs(['--nope'])).toThrow('unknown argument --nope')
     expect(() => parseArgs(['--map', 'nowhere'])).toThrow('unknown map')
+  })
+})
+
+describe('the economy flags (BL-195 rules 4 and 7)', () => {
+  it('--economy, --money 5000 and --economy-buy-after parse; money defaults to 20000 and the two flags to false', () => {
+    const d = parseArgs([])
+    expect([d.economy, d.money, d.economyBuyAfter]).toEqual([false, 20000, false])
+    const a = parseArgs(['--economy', '--money', '5000', '--economy-buy-after'])
+    expect([a.economy, a.money, a.economyBuyAfter]).toEqual([true, 5000, true])
+    expect(parseArgs(['--economy', '--primary', 'ak47']).primary).toBe('ak47')
+    expect(() => parseArgs(['--money', '100000'])).toThrow('--money must be')
+    expect(() => parseArgs(['--money', '-1'])).toThrow('--money must be')
+  })
+  it('--economy with --primary2 or --secondary throws the explained error; without --economy --primary2 still parses; an unknown flag still throws', () => {
+    const msg = '--primary2 and --secondary pick free guns and cannot be used with --economy (use --primary for the gun to buy)'
+    expect(() => parseArgs(['--economy', '--primary2', 'hornet'])).toThrow(msg)
+    expect(() => parseArgs(['--economy', '--secondary', 'deagle'])).toThrow(msg)
+    expect(parseArgs(['--primary2', 'hornet']).primary2).toBe('hornet')
+    expect(() => parseArgs(['--nonsense'])).toThrow('unknown argument --nonsense')
   })
 })

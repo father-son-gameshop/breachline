@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { foundry } from '../map/foundry'
 import { longshore } from '../map/longshore'
 import { ridgeline } from '../map/ridgeline'
+import { sandgate } from '../map/sandgate'
 import { saltworks } from '../map/saltworks'
 import { crosshairGap, mapBoxModel, radarModel } from '../sim/selectors'
 import { createActor, createState, equip, type SimEvent, type SimState } from '../sim/state'
@@ -12,7 +13,8 @@ import { arena, botWorld, sim } from '../testing/helpers'
 import { FX } from '../render/fx'
 import { GUARD_RING } from '../render/tokens'
 import { cancelArmedGrenade } from '../sim/grenades'
-import { arcAngle, createHud, FUSE_HUD, type Hud } from './hud'
+import { createEconomy, type Economy, memoryStorage } from '../economy'
+import { arcAngle, createHud, FUSE_HUD, MONEY_HUD, type Hud, type HudOptions } from './hud'
 
 let state: SimState
 let hud: Hud
@@ -925,6 +927,13 @@ describe('map box and radar (BL-95, BL-96)', () => {
     expect(rects[2]![2]).toBeCloseTo(30 * k, 6)
     for (const [, , w, h] of rects) expect(Math.min(w!, h!)).toBeGreaterThanOrEqual(1)
   })
+  it('the Sandgate map box stays 240 x 180 and the 90 x 80 m map fills 202.5 x 180 from the top left (BL-212)', () => {
+    const [ground, all] = baseRects(wallMap(sandgate.bounds, [[0, 0, 90, 79]]))
+    expect(ground).toEqual([0, 0, 240, 180])
+    expect(all!.slice(0, 2)).toEqual([0, 0])
+    expect(all![2]).toBeCloseTo(202.5, 6)
+    expect(all![3]).toBeCloseTo((79 * 180) / 80, 6)
+  })
   it('on Longshore and Saltworks a 0.3 m wall (0.6 px) is now drawn 1 px wide, and a box of one pixel or more is drawn at its exact size', () => {
     for (const map of [saltworks, longshore]) {
       const b = map.bounds
@@ -1520,5 +1529,209 @@ describe('the top-down map of Foundry is not covered by the roof (BL-185 rule 2)
       const whole = m.boxes.filter((b) => b.min[0] <= m.bounds.min[0] && b.min[2] <= m.bounds.min[2] && b.max[0] >= m.bounds.max[0] && b.max[2] >= m.bounds.max[2])
       expect(whole, m.id).toEqual([])
     }
+  })
+})
+
+describe('the money readout and the +$300 popup (BL-194)', () => {
+  let eco: Economy
+  const make = (money = 1650, endPanel: HudOptions['endPanel'] = null): void => {
+    document.body.innerHTML = ''
+    eco = createEconomy(memoryStorage())
+    eco.money = money
+    state.phase = 'live'
+    hud = createHud(document, saltworks, document.body, () => {}, { session: eco, endPanel })
+  }
+  const kill = (over: Partial<SimEvent> = {}): SimEvent => ({ type: 'kill', tick: 1, actorId: ME, targetId: 2, weapon: 'kestrel', ...over })
+  const shown = (test: string): boolean => q(test).style.display !== 'none'
+
+  afterEach(() => {
+    MONEY_HUD.enabled = true
+  })
+
+  it('MONEY_HUD is pinned; without a session money and money-popup are display none; with a session of money 1650 and phase live money reads $1,650 and is shown', () => {
+    expect(MONEY_HUD).toEqual({ enabled: true, left: 32, bottom: 56, readoutPx: 20, popupOffsetPx: 96, popupPx: 24, popupSec: 1.2, colour: '#ffd24a' })
+    hud.update(state, [kill()], 16) // the plain HUD of the file's beforeEach: no session
+    expect([shown('money'), shown('money-popup')]).toEqual([false, false])
+    make(1650)
+    hud.update(state, [], 16)
+    expect(q('money').textContent).toBe('$1,650')
+    expect(shown('money')).toBe(true)
+    expect(q('money').style.left).toBe('32px')
+    expect(q('money').style.bottom).toBe('56px')
+    expect(q('money').style.fontSize).toBe('20px')
+  })
+
+  it('in phases menu, loadout and ended the money readout is display none (the text kept); paused shows it', () => {
+    make(1650)
+    for (const [phase, on] of [['menu', false], ['loadout', false], ['ended', false], ['paused', true], ['live', true]] as const) {
+      state.phase = phase
+      hud.update(state, [], 16)
+      expect(shown('money'), phase).toBe(on)
+      expect(q('money').textContent, phase).toBe('$1,650')
+    }
+  })
+
+  it('a kill of the player on a team B bot makes money-popup show +$300 and 1.2 s of updates later hide it; two paying kills 0.5 s apart show +$600; a kill by actorId 2, a kill with no actorId, a kill of the player and an animal_down show nothing', () => {
+    make()
+    hud.update(state, [kill()], 16)
+    expect([shown('money-popup'), q('money-popup').textContent]).toEqual([true, '+$300'])
+    hud.update(state, [], 1200)
+    expect([shown('money-popup'), q('money-popup').textContent]).toEqual([false, ''])
+    hud.update(state, [kill()], 16)
+    hud.update(state, [], 484) // 0.5 s after the first
+    expect(shown('money-popup')).toBe(true)
+    hud.update(state, [kill({ tick: 40 })], 16)
+    expect(q('money-popup').textContent).toBe('+$600')
+    hud.update(state, [], 1200)
+    expect(shown('money-popup')).toBe(false)
+    hud.update(state, [kill({ actorId: 2, targetId: 3 }), kill({ actorId: undefined, weapon: 'link' }), kill({ actorId: 2, targetId: ME }), { type: 'animal_down', tick: 1, actorId: ME, targetId: 2 }], 16)
+    expect([shown('money-popup'), q('money-popup').textContent]).toEqual([false, ''])
+  })
+
+  it('with MONEY_HUD.enabled false neither element is shown after a paying kill', () => {
+    make()
+    MONEY_HUD.enabled = false
+    hud.update(state, [kill()], 16)
+    expect([shown('money'), shown('money-popup')]).toEqual([false, false])
+  })
+
+  it('money and money-popup are children of the HUD root after scope and after health, with no pointer events', () => {
+    make()
+    const order = [...q('hud').children].map((e) => (e as HTMLElement).dataset.test)
+    for (const test of ['money', 'money-popup']) {
+      expect(order.indexOf(test), test).toBeGreaterThan(order.indexOf('scope'))
+      expect(order.indexOf(test), test).toBeGreaterThan(order.indexOf('health'))
+      expect(q(test).style.pointerEvents, test).toBe('none')
+    }
+  })
+
+  it('the loss toast: a kill of the player shows nothing yet; his spawn event makes ammo-toast read `AK-47 and Glock-18 lost` for 1.2 s; with { ak47, p10 } it reads `AK-47 lost`; with a pistol-only loadout, a spawn of actorId 2 and with no session nothing is shown', () => {
+    make()
+    state.player.loadout = { primary: 'ak47', primary2: null, secondary: 'glock18' }
+    hud.update(state, [kill({ actorId: 2, targetId: ME })], 16)
+    expect(shown('ammo-toast')).toBe(false)
+    hud.update(state, [{ type: 'spawn', tick: 200, actorId: 2 }], 16)
+    expect(shown('ammo-toast')).toBe(false)
+    hud.update(state, [{ type: 'spawn', tick: 200, actorId: ME }], 16)
+    expect([shown('ammo-toast'), q('ammo-toast').textContent]).toEqual([true, 'AK-47 and Glock-18 lost'])
+    hud.update(state, [], 1200)
+    expect(shown('ammo-toast')).toBe(false)
+    make()
+    state.player.loadout = { primary: 'ak47', primary2: null, secondary: 'p10' }
+    hud.update(state, [kill({ actorId: 2, targetId: ME }), { type: 'spawn', tick: 200, actorId: ME }], 16)
+    expect(q('ammo-toast').textContent).toBe('AK-47 lost')
+    make()
+    state.player.loadout = { primary: 'p10', primary2: null, secondary: null }
+    hud.update(state, [kill({ actorId: 2, targetId: ME }), { type: 'spawn', tick: 200, actorId: ME }], 16)
+    expect(shown('ammo-toast')).toBe(false)
+    document.body.innerHTML = ''
+    hud = createHud(document, saltworks)
+    state.player.loadout = { primary: 'ak47', primary2: null, secondary: 'glock18' }
+    hud.update(state, [kill({ actorId: 2, targetId: ME }), { type: 'spawn', tick: 200, actorId: ME }], 16)
+    expect(shown('ammo-toast')).toBe(false)
+  })
+
+  it('a second death with only the P-10 shows no toast at the second respawn, and the end panel still gets the gun of the first death', () => {
+    const endPanel = { root: document.createElement('div'), sync: vi.fn() }
+    make(0, endPanel)
+    state.player.loadout = { primary: 'ak47', primary2: null, secondary: 'p10' }
+    hud.update(state, [kill({ actorId: 2, targetId: ME }), { type: 'spawn', tick: 200, actorId: ME }], 16)
+    expect(q('ammo-toast').textContent).toBe('AK-47 lost')
+    hud.update(state, [], 1200)
+    state.player.loadout = { primary: 'p10', primary2: null, secondary: null }
+    hud.update(state, [kill({ actorId: 2, targetId: ME }), { type: 'spawn', tick: 400, actorId: ME }], 16)
+    expect(shown('ammo-toast')).toBe(false)
+    state.phase = 'ended'
+    hud.update(state, [], 16)
+    expect(endPanel.sync).toHaveBeenLastCalledWith({ enter: true, lost: ['AK-47'] })
+  })
+
+  it('a new match (state.tick goes back) with no end screen empties the lost guns: no toast at a spawn and the end panel gets lost []', () => {
+    const endPanel = { root: document.createElement('div'), sync: vi.fn() }
+    make(0, endPanel)
+    state.player.loadout = { primary: 'ak47', primary2: null, secondary: 'p10' }
+    state.tick = 500
+    hud.update(state, [kill({ actorId: 2, targetId: ME })], 16)
+    state.tick = 0
+    hud.update(state, [{ type: 'spawn', tick: 0, actorId: ME }], 16)
+    expect(shown('ammo-toast')).toBe(false)
+    state.phase = 'ended'
+    hud.update(state, [], 16)
+    expect(endPanel.sync).toHaveBeenLastCalledWith({ enter: true, lost: [] })
+  })
+
+  it('the end panel gets the lost guns: a death and the match end in one update call sync once with { enter: true, lost: [AK-47, Desert Eagle] }; a match that ends with no death calls it with lost []; the list is empty again after the first ended update and whenever the phase is menu or loadout', () => {
+    const endPanel = { root: document.createElement('div'), sync: vi.fn() }
+    make(0, endPanel)
+    state.player.loadout = { primary: 'ak47', primary2: null, secondary: 'deagle' }
+    state.phase = 'ended'
+    hud.update(state, [kill({ actorId: 2, targetId: ME })], 16)
+    expect(endPanel.sync).toHaveBeenCalledTimes(1)
+    expect(endPanel.sync).toHaveBeenLastCalledWith({ enter: true, lost: ['AK-47', 'Desert Eagle'] })
+    hud.update(state, [], 16)
+    expect(endPanel.sync).toHaveBeenCalledTimes(1)
+    state.phase = 'live'
+    hud.update(state, [], 16)
+    state.phase = 'ended'
+    hud.update(state, [], 16)
+    expect(endPanel.sync).toHaveBeenCalledTimes(2)
+    expect(endPanel.sync).toHaveBeenLastCalledWith({ enter: true, lost: [] }) // emptied by the first ended update
+    state.phase = 'live'
+    hud.update(state, [kill({ actorId: 2, targetId: ME })], 16)
+    state.phase = 'menu'
+    hud.update(state, [], 16)
+    state.phase = 'ended'
+    hud.update(state, [], 16)
+    expect(endPanel.sync).toHaveBeenLastCalledWith({ enter: true, lost: [] }) // emptied by the menu phase
+  })
+
+  it('the end screen with a buy section uses the 44 px result and 26 px score lines and the panel sits between the score and Continue', () => {
+    const endPanel = { root: document.createElement('div'), sync: vi.fn() }
+    make(0, endPanel)
+    expect([q('end-result').style.fontSize, q('end-result').style.lineHeight, q('end-score').style.fontSize, q('end-score').style.lineHeight]).toEqual(['44px', '44px', '26px', '26px'])
+    expect([...q('screen-end').children]).toEqual([q('end-result'), q('end-score'), endPanel.root, q('end-continue')])
+  })
+
+  it('with a pistol-only loadout slot-1 reads `1 P-10` and slot-2 and slot-3 are empty; with { ak47, null, glock18 } slot-1 reads `1 AK-47`, slot-2 is empty and slot-3 reads `3 Glock-18`', () => {
+    equip(state.player, 'p10', null)
+    hud.update(state, [], 16)
+    expect([1, 2, 3].map((n) => q(`slot-${n}`).textContent)).toEqual(['1 P-10', '', ''])
+    equip(state.player, 'ak47', 'glock18')
+    hud.update(state, [], 16)
+    expect([1, 2, 3].map((n) => q(`slot-${n}`).textContent)).toEqual(['1 AK-47', '', '3 Glock-18'])
+  })
+})
+
+describe('gun prompt and the lost line (BL-208 rule 3, BL-207 rule 7)', () => {
+  const lying = (z: number) => ({ id: 1, weapon: 'ak47', mag: 1, reserve: 1, pos: [0, 0, z] as [number, number, number], dropTick: 0 })
+  const prompt = (): [string, boolean] => {
+    hud.update(state, [], 16)
+    return [q('gun-prompt').textContent!, q('gun-prompt').style.display !== 'none']
+  }
+  it('gun-prompt reads "E: take AK-47" for the gun E would take and is hidden with none in reach, in the switch lock, when dead and outside live', () => {
+    state.phase = 'live'
+    state.player.pos = [0, 0, 0]
+    expect(prompt()).toEqual(['', false])
+    state.guns = [lying(1)]
+    expect(prompt()).toEqual(['E: take AK-47', true])
+    state.guns = [lying(1.3)]
+    expect(prompt()[1]).toBe(false)
+    state.guns = [lying(1)]
+    state.player.switchLock = 3
+    expect(prompt()[1]).toBe(false)
+    state.player.switchLock = 0
+    state.player.alive = false
+    expect(prompt()[1]).toBe(false)
+    state.player.alive = true
+    state.phase = 'paused'
+    expect(prompt()[1]).toBe(false)
+  })
+  it('after a take and a death the lost line names the bought gun and not the taken one', () => {
+    document.body.innerHTML = ''
+    hud = createHud(document, saltworks, document.body, () => {}, { session: createEconomy(memoryStorage()) })
+    state.player.ownLoadout = { primary: 'ak47', primary2: null, secondary: 'p10' }
+    state.player.loadout = { primary: 'awp', primary2: null, secondary: 'p10' }
+    hud.update(state, [{ type: 'kill', tick: 1, actorId: 2, targetId: 1, weapon: 'kestrel' }, { type: 'spawn', tick: 200, actorId: 1 }], 16)
+    expect(q('ammo-toast').textContent).toBe('AK-47 lost')
   })
 })

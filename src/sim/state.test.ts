@@ -3,11 +3,12 @@ import { foundry } from '../map/foundry'
 import { longshore } from '../map/longshore'
 import { ridgeline } from '../map/ridgeline'
 import { saltworks } from '../map/saltworks'
+import { sandgate } from '../map/sandgate'
 import { arena, botWorld } from '../testing/helpers'
 import { createBotBrains } from './bots'
 import { actorName } from './selectors'
 import { GUNS } from './tuning'
-import { type SimState, addedGuards, allActors, bodyguardsOf, createState, emptyFrame, equip, random, teamCount, teamSize } from './state'
+import { type SimState, addedGuards, allActors, bodyguardsOf, createState, emptyFrame, equip, random, slotGun, teamCount, teamSize } from './state'
 import { step } from './step'
 import { buttonMask } from './state'
 
@@ -141,6 +142,17 @@ describe('pickups in state (BL-132, C7)', () => {
   })
 })
 
+describe('dropped guns in state (BL-207, C7)', () => {
+  it('guns is [] and nextGunId 1 at createState, and a state with dropped guns survives a JSON round trip', () => {
+    const s = createState(saltworks, { mode: 'tdm', difficulty: 'regular', seed: 5 })
+    expect([s.guns, s.nextGunId, s.player.ownLoadout]).toEqual([[], 1, null])
+    s.guns.push({ id: 1, weapon: 'ak47', mag: 3, reserve: 40, pos: [1.5, 0, -2], dropTick: 3 })
+    s.nextGunId = 2
+    expect(JSON.parse(JSON.stringify(s))).toEqual(s)
+    expect(plainProblems(s)).toEqual([])
+  })
+})
+
 describe('missile in state (BL-83, BL-R5, BL-R6)', () => {
   it('a missile in state survives a JSON round trip and has no function or class instance', () => {
     const s = createState(saltworks, { mode: 'tdm', difficulty: 'regular', seed: 5 })
@@ -210,14 +222,42 @@ describe('team size by map (BL-94)', () => {
     expect([teamCount(foundry, 'A'), teamCount(foundry, 'B')]).toEqual([25, 20])
     expect([bodyguardsOf(foundry), addedGuards(foundry)]).toEqual([5, 5])
   })
+  it('teamSize and teamCount are 5 on Sandgate (BL-210), and a match on it starts with 10 actors and no bodyguard', () => {
+    expect([teamSize(sandgate), teamCount(sandgate, 'A'), teamCount(sandgate, 'B'), bodyguardsOf(sandgate)]).toEqual([5, 5, 5, 0])
+    const { state } = botWorld(sandgate, { bodyguard: { primary: 'kestrel', secondary: 'p10' } })
+    expect(1 + state.bots.length).toBe(10)
+    expect(state.bodyguards).toBeNull()
+    expect(state.bots.filter((b) => b.guardSlot !== null)).toHaveLength(0)
+  })
   it('bodyguardsOf(map) is 5 on Ridgeline and 1 on Saltworks and Longshore, and addedGuards(map) is 5, 0 and 0 (BL-142)', () => {
     expect([bodyguardsOf(ridgeline), bodyguardsOf(saltworks), bodyguardsOf(longshore)]).toEqual([5, 1, 1])
     expect([addedGuards(ridgeline), addedGuards(saltworks), addedGuards(longshore)]).toEqual([5, 0, 0])
   })
   it('every map has at least teamCount(map, "A") spawns of team A and teamCount(map, "B") of team B (BL-146)', () => {
-    for (const map of [saltworks, longshore, ridgeline, foundry]) {
+    for (const map of [saltworks, longshore, ridgeline, foundry, sandgate]) {
       expect(map.spawns.filter((s) => s.team === 'A').length, map.id).toBeGreaterThanOrEqual(teamCount(map, 'A'))
       expect(map.spawns.filter((s) => s.team === 'B').length, map.id).toBeGreaterThanOrEqual(teamCount(map, 'B'))
     }
+  })
+})
+
+describe('the pistol-only start and respawnLoadout (BL-192 rule 6)', () => {
+  const opts = { mode: 'tdm', difficulty: 'regular', seed: 1 } as const
+  it('createState with loadout { p10, null, null }: weapon p10, slots 2 and 3 empty, mags [0, 0, 0], reserve [36, 0, 0]; an absent secondary still gives p10 and the default loadout is unchanged', () => {
+    const p = createState(arena(), { ...opts, loadout: { primary: 'p10', primary2: null, secondary: null } }).player
+    expect(p.weapon).toBe('p10')
+    expect(p.loadout).toEqual({ primary: 'p10', primary2: null, secondary: null })
+    expect([slotGun(p, 1), slotGun(p, 2)]).toEqual([null, null])
+    expect(p.mag).toBe(GUNS.p10!.mag)
+    expect(p.mags).toEqual([0, 0, 0])
+    expect(p.reserve).toEqual([36, 0, 0])
+    expect(createState(arena(), { ...opts, loadout: { primary: 'ak47' } as never }).player.loadout).toEqual({ primary: 'ak47', primary2: 'hornet', secondary: 'p10' })
+    expect(createState(arena(), opts).player.loadout).toEqual({ primary: 'kestrel', primary2: 'hornet', secondary: 'p10' })
+  })
+  it('respawnLoadout survives a JSON round trip, and a state made without it has respawnLoadout null', () => {
+    const s = createState(arena(), { ...opts, respawnLoadout: { primary: 'p10', primary2: null, secondary: null } })
+    expect(s.respawnLoadout).toEqual({ primary: 'p10', primary2: null, secondary: null })
+    expect(JSON.parse(JSON.stringify(s))).toEqual(s)
+    expect(createState(arena(), opts).respawnLoadout).toBeNull()
   })
 })

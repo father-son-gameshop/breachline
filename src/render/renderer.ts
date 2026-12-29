@@ -15,8 +15,9 @@ import { createFuseNumber } from './fusenumber'
 import { createFx, fitPlayerFlash, FX } from './fx'
 import { gunClassOf } from './guns'
 import { createFootfall } from './motion'
-import { createPickupViews } from './pickups'
+import { createGunViews, createPickupViews } from './pickups'
 import { buildScene, followCamera, precompileScene } from './scene'
+import { createSmoke } from './smoke'
 import { figureEnvironment } from './surface'
 import { createViewGun } from './viewgun'
 import { FIGURE_DETAIL, type FigureDetail, figureDetailList, WORLD, type WorldTextures, worldSky, worldTextureList, worldTexturesComplete } from './world'
@@ -24,7 +25,7 @@ import { FIGURE_DETAIL, type FigureDetail, figureDetailList, WORLD, type WorldTe
 export interface Renderer {
   canvas: HTMLCanvasElement
   /** Draws one frame. `events` are those since the last frame (bullet holes, camera kick); `dtSeconds` is the frame time. */
-  render(state: SimState, events: SimEvent[], dtSeconds: number): void
+  render(state: SimState, events: SimEvent[], dtSeconds: number, watch?: number | null): void
   resize(): void
   /** The first floor contacts of the bolt casings since the last call (BL-163); `main.ts` hands each to the sound. */
   casingBounces(): Bounce[]
@@ -54,12 +55,16 @@ export function createRenderer(container: HTMLElement, map: MapData, settings: S
   scene.add(actors.group)
   const pickups = createPickupViews(envMap, detail) // BL-132: the ammo crates, drawn with the figures' material program
   scene.add(pickups.group)
+  const guns = createGunViews(envMap, detail) // BL-208: the dropped guns, the figures' material program
+  scene.add(guns.group)
   const animals = createAnimalViews(envMap, detail) // BL-137 rule 4: the five animals of Ridgeline, the figures' material program, no new compile
   scene.add(animals.group)
   const fx = createFx({ muzzle: (id, out) => actors.muzzleWorld(id, out), boxes: map.boxes })
   scene.add(fx.group)
   const fuse = createFuseNumber() // BL-55 rule 11 (e): the countdown over the player's own flying grenade, its own group; its one sheet texture is in the upload set
   scene.add(fuse.group)
+  const smoke = createSmoke() // BL-201: its one mesh is compiled with the rest, then hidden
+  scene.add(smoke.group)
   const casings = createCasings({ boxes: map.boxes, groundY: map.bounds.min[1] }) // BL-163: the brass of the bolt snipers, its own pool; invisible (0 draw calls) until one is thrown
   scene.add(casings.group)
   const uploads = new Set<THREE.Texture>([...(worldTexturesComplete(textures) && WORLD.enabled ? [...worldTextureList(textures), ...(contactTexture ? [contactTexture] : []), ...(decalAtlas ? [decalAtlas] : [])] : []), ...(detail ? figureDetailList(detail) : []), ...actors.uploads, ...decals.uploads, ...fx.uploads, ...fuse.uploads])
@@ -79,12 +84,16 @@ export function createRenderer(container: HTMLElement, map: MapData, settings: S
     const fresh = figureEnvironment(renderer, true, sky)
     actors.setEnvMap(fresh)
     pickups.setEnvMap(fresh)
+    guns.setEnvMap(fresh)
     animals.setEnvMap(fresh)
     viewGun.setEnvMap(fresh)
     uploadTextures() // the textures lived in the lost context too: upload them before the precompile, so the first live frame uploads nothing
     fuse.group.children.forEach((o) => (o.visible = true)) // the number's program is built here too, as at the first build
+    const hidden = smoke.group.children.filter((o) => !o.visible)
+    hidden.forEach((o) => (o.visible = true))
     standIns = precompileScene(renderer, scene, camera, fresh, standIns, detail) // new stand-ins with the new map, so no program compiles during play after a restore (BL-104)
     fuse.group.children.forEach((o) => (o.visible = false))
+    hidden.forEach((o) => (o.visible = false))
   })
   camera.add(viewGun.object)
   camera.add(fx.playerFlash) // the player's muzzle flash: two crossed additive quads at the gun's muzzle in camera space (BL-113)
@@ -110,26 +119,32 @@ export function createRenderer(container: HTMLElement, map: MapData, settings: S
   standIns = precompileScene(renderer, scene, camera, envMap, [], detail)
   fx.playerFlash.visible = false
   fuse.group.children.forEach((o) => (o.visible = false)) // visible for the precompile only
+  smoke.group.children.forEach((o) => (o.visible = false))
   return {
     canvas: renderer.domElement,
-    render(state, events, dtSeconds) {
+    render(state, events, dtSeconds, watch = null) {
+      // BL-217: a dead player sees through the watched teammate's eyes, with his gun; nothing of it is written back
+      const watched = watch === null ? undefined : state.bots.find((b) => b.id === watch)
+      const seen = watched ? { ...state, player: watched } : state
       decals.onEvents(events)
       decals.update(dtSeconds)
-      actors.update(state, dtSeconds, events)
-      pickups.update(state, dtSeconds)
+      actors.update(state, dtSeconds, events, watched?.id)
+      pickups.update(seen, dtSeconds)
+      guns.update(state)
       animals.update(state, dtSeconds, events)
       effects.update(state, events, dtSeconds)
-      feel?.update(state, events, dtSeconds)
-      viewGun.update(state, dtSeconds, events)
+      smoke.update(state)
+      feel?.update(seen, events, dtSeconds)
+      viewGun.update(seen, dtSeconds, events)
       fx.update(state, events, dtSeconds)
       if (FX.enabled) {
-        fitPlayerFlash(fx.playerFlash, viewGun.object.visible, adsZoom(state, state.player.id))
+        fitPlayerFlash(fx.playerFlash, viewGun.object.visible, adsZoom(seen, seen.player.id))
         viewGun.muzzleCamera(fx.playerFlash.position)
         viewGun.pulse(fx.playerFlash.visible ? 1 : 0)
       }
-      onKickEvents(kick, events, state.player.id, settings.reducedShake)
+      onKickEvents(kick, events, seen.player.id, settings.reducedShake)
       decayKick(kick, dtSeconds)
-      const z = adsZoom(state, state.player.id)
+      const z = adsZoom(seen, seen.player.id)
       const r = feel?.fovRiseDeg ?? 0
       if (z !== zoom || r !== rise) {
         zoom = z
@@ -137,13 +152,13 @@ export function createRenderer(container: HTMLElement, map: MapData, settings: S
         applyFov()
       }
       fuse.update(state, camera) // after applyFov: it rescales with the camera's zoom
-      applyCamera(camera, cameraPose(state.player, kick.pitch, feel ?? undefined))
+      applyCamera(camera, cameraPose(seen.player, kick.pitch, feel ?? undefined))
       followCamera(scene, camera)
       camera.updateMatrixWorld() // applyCamera and followCamera do not; the port of the casing is taken to the world through it (BL-163)
-      ejectCasing({ viewGun, camera, casings, state, cls: gunClassOf(state.player.weapon) })
+      ejectCasing({ viewGun, camera, casings, state: seen, cls: gunClassOf(seen.player.weapon) })
       casings.update(state, dtSeconds)
       clock += dtSeconds
-      shadowWindow?.update(state.player.pos, clock, renderer.shadowMap) // Ridgeline: the sun's shadow follows the player (BL-137 rule 6)
+      shadowWindow?.update(seen.player.pos, clock, renderer.shadowMap) // Ridgeline: the sun's shadow follows the player (BL-137 rule 6)
       renderer.render(scene, camera)
     },
     resize,

@@ -77,7 +77,7 @@ export function ttkByGun(lines) {
  * "Within" is the largest distance between any two samples of the window, so a strafing bot is not stuck. The player is not
  * counted, and a bot in ENGAGE or RETREAT within COVER_HOLD_RADIUS (3D, BL-94) of a cover point at the window's last sample is holding a firing position,
  * and a bot whose state line says `hold` at any sample of the window (an upstairs bot in its 20 s window hold, BL-94) is holding too,
- * and a bot in GUARD (or bodyguard 5 in ENGAGE, BL-143) within GUARD_LEASH (3D) of the player at that sample is held by him (BL-91); an ORBIT bot is counted like any bot.
+ * a window that touches a round's freeze (BL-215) is not counted, and a bot in GUARD (or bodyguard 5 in ENGAGE, BL-143) within GUARD_LEASH (3D) of the player at that sample is held by him (BL-91); an ORBIT bot is counted like any bot.
  */
 export function stuckActors(lines, map) {
   const covers = map?.coverPoints ?? []
@@ -87,7 +87,7 @@ export function stuckActors(lines, map) {
     if (l.type !== 'state') continue
     for (const a of l.actors) {
       if (!byActor.has(a.id)) byActor.set(a.id, [])
-      byActor.get(a.id).push({ tick: l.tick, pos: a.pos, alive: a.alive, state: a.state, hold: a.hold, guardSlot: a.guardSlot, lead: l.player?.pos })
+      byActor.get(a.id).push({ tick: l.tick, pos: a.pos, alive: a.alive, state: a.state, hold: a.hold, guardSlot: a.guardSlot, lead: l.player?.pos, frozen: l.round?.freeze === true })
     }
   }
   const inCover = (s) => ((s.state === 'ENGAGE' || s.state === 'RETREAT') && covers.some((c) => dist(s.pos, c.pos) <= COVER_HOLD_RADIUS))
@@ -101,7 +101,7 @@ export function stuckActors(lines, map) {
       const j = samples.findIndex((s, k) => k > i && s.tick - samples[i].tick >= STUCK_TICKS)
       if (j < 0) break
       const window = samples.slice(i, j + 1)
-      if (window.every((s) => s.alive && s.state !== 'SEEK') && extent(window) < STUCK_METRES && !window.some((s) => s.hold === true) && !inCover(window[window.length - 1]) && !guarding(window[window.length - 1])) stuck.add(id)
+      if (window.every((s) => s.alive && s.state !== 'SEEK' && !s.frozen) && extent(window) < STUCK_METRES && !window.some((s) => s.hold === true) && !inCover(window[window.length - 1]) && !guarding(window[window.length - 1])) stuck.add(id)
     }
   }
   return [...stuck]

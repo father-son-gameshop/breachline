@@ -10,6 +10,7 @@
     "test": "vitest run",
     "test:browser": "BREACHLINE_BROWSER_TESTS=1 vitest run",
     "test:sight": "BREACHLINE_SIGHTLINE=1 vitest run src/map/map.test.ts -t foundry",
+    "test:jam": "BREACHLINE_JAM=1 vitest run src/map/jam.test.ts",
     "test:perf": "BREACHLINE_PERF=1 vitest run src/sim/perf.test.ts src/render/render.test.ts src/map/map.test.ts ai-agent/lib/decide.test.js"
   },
   "devDependencies": {

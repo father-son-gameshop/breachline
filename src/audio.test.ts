@@ -1,7 +1,7 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { AUDIO, AUDIO_URLS, CUE_RECORDED, FUSE_TICK, RECORDED_RAMP, SHOT_SOUND, VARIATION, createAudio, cueVariation, leadIn, seaGain, thumpDelay, type Audio, type Voice } from './audio'
+import { AUDIO, AUDIO_URLS, CUE_RECORDED, FUSE_TICK, RECORDED_RAMP, SHOT_SOUND, SYNTH_UNDER, VARIATION, createAudio, cueVariation, leadIn, seaGain, startPoint, strokes, thumpDelay, type Audio, type CueRow, type Slice, type Voice } from './audio'
 import { createGame, debugState, startMatch, stepTicks, takeEvents } from './game'
 import { longshore } from './map/longshore'
 import type { MapData } from './map/map'
@@ -179,6 +179,15 @@ const bot = (s: SimState, id: number, pos: [number, number, number], team: 'A' |
   return a
 }
 const shot = (o: Partial<SimEvent> = {}): SimEvent => ({ type: 'shot', tick: 1, actorId: 2, pos: [50, 1.65, 10], weapon: 'kestrel', suppressed: false, ...o })
+it('a spectator hears from the watched teammate, not from his own body (BL-217)', async () => {
+  const { ctx, audio } = await boot()
+  const s = world()
+  bot(s, 2, [10, 0, 20], 'A')
+  audio.update(s, [], 1 / 60, 2)
+  expect([ctx.listener.positionX.value, ctx.listener.positionZ.value]).toEqual([10, 20])
+  audio.update(s, [])
+  expect([ctx.listener.positionX.value, ctx.listener.positionZ.value]).toEqual([50, 50])
+})
 const voicesOf = (a: Audio, kind: string): Voice[] => a.voices.filter((v) => v.kind === kind)
 const stopped = (v: Voice): boolean => (v.src as unknown as FakeSource).stopped
 const activeVoices = (a: Audio, now: number): Voice[] => a.voices.filter((v) => v.end > now && !stopped(v) && !v.cancelled && v.pos !== null)
@@ -241,11 +250,11 @@ function varied(seed: number) {
   return v
 }
 /** The amplitudes of a modal layer's partials at a seed (BL-167): `level x share x (level_k x p_k) / sum`, written out here a second time. */
-function modalAmps(l: Layer, seed: number): number[] {
+function modalAmps(l: Layer, seed: number, under = 1): number[] {
   const V = varied(seed)
   const w = l.partials!.map(([, level], k) => level * V.partial(k))
   const total = w.reduce((a, b) => a + b, 0)
-  return w.map((x) => (V.level * l.share * x) / total)
+  return w.map((x) => (V.level * l.share * under * x) / total)
 }
 /** The gain calls a modal partial must make: the points of `modalEnvelope` from `t0`, the first a set and the rest ramps. */
 const modalCalls = (amp: number, tau: number, strikes: [number, number][] | undefined, t0: number): [string, number, number][] =>
@@ -281,16 +290,16 @@ function expectNoClick(v: Voice, label: string): { layers: number; midClip: numb
   sources.forEach((src, i) => {
     const calls = layerGain(asSrc(src)).gain.calls
     const recorded = v.recorded && i === sources.length - 1
-    const row = recorded ? CUE_RECORDED[v.kind as CueName]! : undefined
+    const from = recorded ? asSrc(src).offset! : undefined
     const where = `${label} ${v.kind} source ${i}`
-    if (!row || row.from > 0) {
+    if (from === undefined || from > 0) {
       expect(calls[0]![0], where).toBe('set')
       expect(calls[0]![1], where).toBe(0)
       const peak = Math.max(...calls.map((c) => c[1]))
       const first = calls.find((c) => c[1] >= peak - 1e-12)!
       expect(first[2] - calls[0]![2], `${where} peak`).toBeGreaterThanOrEqual(ATTACK - 1e-9)
     }
-    if (row && row.from > 0) midClip++
+    if (from !== undefined && from > 0) midClip++
     const last = calls[calls.length - 1]!
     expect(last[0], `${where} ends on a ramp`).toBe('ramp')
     expect(last[1], `${where} ends at 0`).toBe(0)
@@ -386,6 +395,13 @@ const allRuns = (): Promise<Run[]> =>
     return out
   })())
 
+/** The slice a row really plays on the fake's buffers (every file present, loud from its first sample): a new recording's `from` and `delay` come from the clip (BL-200). */
+const sliceOf = (cls: GunClass, kind: CueName): Slice => {
+  const row: CueRow = CUE_RECORDED[kind]![cls]!
+  return 'stand' in row ? { ...row.stand, gain: row.gain, ...startPoint(loudBuffer() as unknown as AudioBuffer, row, CUE_RECIPES[kind].hit), file: row.file as Slice['file'] } : row
+}
+const underOf = (v: Voice): number => (v.recorded ? SYNTH_UNDER : 1)
+
 afterEach(() => {
   AUDIO.enabled = true
   vi.restoreAllMocks()
@@ -419,14 +435,14 @@ describe('sound (BL-112)', () => {
     expect(b.ctx).toBe(fake)
   })
 
-  it('preload() asks the stub loader for each of the 54 URLs once and decodes none; startAudio() then decodes all 54 with the fake context; a shot event before the decode ended starts no voice and raises audio.skipped by 1 with no console.warn, one after it starts a voice', async () => {
+  it('preload() asks the stub loader for each of the 64 URLs once and decodes none; startAudio() then decodes all 64 with the fake context; a shot event before the decode ended starts no voice and raises audio.skipped by 1 with no console.warn, one after it starts a voice', async () => {
     const urls: string[] = []
     const ctx = makeCtx()
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     const audio = createAudio({ ctx, loader: loaderOk(urls), map: arena() })
     await audio.preload()
-    expect(urls).toHaveLength(54)
-    expect(new Set(urls).size).toBe(54)
+    expect(urls).toHaveLength(64)
+    expect(new Set(urls).size).toBe(64)
     expect(urls).toEqual(AUDIO_URLS)
     expect(ctx.decoded).toBe(0)
     const started = audio.startAudio() // the graph is built at once, the decoding takes a moment
@@ -437,7 +453,7 @@ describe('sound (BL-112)', () => {
     expect(audio.skipped).toBe(1)
     expect(warn).not.toHaveBeenCalled()
     await started
-    expect(ctx.decoded).toBe(54)
+    expect(ctx.decoded).toBe(64)
     audio.update(s, [shot({ tick: 2 })], 1 / 60)
     expect(audio.voices.length).toBeGreaterThan(0)
     expect(audio.skipped).toBe(1)
@@ -765,7 +781,7 @@ describe('sound (BL-112)', () => {
     expect(low.end - low.at).toBeCloseTo(0.3, 6)
     audio.update(s, [{ type: 'animal_up', tick: 3, targetId: 2, pos }], 1 / 60)
     expect(audio.voices).toHaveLength(n + 1) // silent
-    expect(AUDIO_URLS).toHaveLength(54) // no new file
+    expect(AUDIO_URLS).toHaveLength(64) // no new file
   })
 
   it('a scratch event on a soldier starts the impact voice at its pos and no new audio file exists', async () => {
@@ -776,7 +792,7 @@ describe('sound (BL-112)', () => {
     expect(audio.voices).toHaveLength(1)
     expect(audio.voices[0]!.kind).toBe('impact_punch_medium')
     expect(audio.voices[0]!.pos).toEqual(pos)
-    expect(AUDIO_URLS).toHaveLength(54)
+    expect(AUDIO_URLS).toHaveLength(64)
   })
 
   it('bullet crack: an enemy shot whose line passes the player at 1.9 m starts the crack voice, panned to the side of the pass (the sign of the pan is the side), one passing at 2.1 m or that hits the player does not', async () => {
@@ -1085,6 +1101,18 @@ describe('sound (BL-112)', () => {
     expect(v).toMatchObject({ file: 'mag_in', rate: 1, gain: 0.8, pos: [50, 0, 49] })
   })
 
+  it("a gun_pickup of the player starts one mag_in voice; a bot's starts none", async () => {
+    const { audio } = await boot()
+    const s = world()
+    bot(s, 2, [50, 0, 30])
+    audio.update(s, [{ type: 'gun_pickup', tick: 1, actorId: 2, weapon: 'ak47', pos: [50, 0, 30] }], 1 / 60)
+    expect(voicesOf(audio, 'pickup')).toHaveLength(0)
+    audio.update(s, [{ type: 'gun_pickup', tick: 2, actorId: 1, weapon: 'ak47', pos: [50, 0, 49] }], 1 / 60)
+    const [v, ...rest] = voicesOf(audio, 'pickup')
+    expect(rest).toHaveLength(0)
+    expect(v).toMatchObject({ file: 'mag_in', rate: 1, gain: 0.8, pos: [50, 0, 49] })
+  })
+
   it('a refill event of the player starts one mag_in voice at the player (BL-133); another actor\'s refill starts none', async () => {
     const { audio } = await boot()
     const s = world()
@@ -1137,7 +1165,7 @@ describe('sound (BL-112)', () => {
     const audio = createAudio({ ctx, loader: (u) => (u === bad ? Promise.reject(new Error('404')) : Promise.resolve(new ArrayBuffer(8))), map: arena() })
     await expect(audio.startAudio()).resolves.toBeUndefined()
     expect(warn).toHaveBeenCalledTimes(1)
-    expect(ctx.decoded).toBe(53)
+    expect(ctx.decoded).toBe(63)
     const s = world()
     bot(s, 2, [50, 0, 10])
     audio.update(s, [shot({ pos: [50, 1.65, 20] }), shot({ tick: 2, weapon: 'hornet', pos: [50, 1.65, 20] })], 1 / 60)
@@ -1190,16 +1218,17 @@ describe('sound (BL-112)', () => {
     expect(voicesOf(audio, 'click')).toHaveLength(1)
   })
 
-  it('every URL names a file under audio/ and the 54 are unique (9 recordings and 45 clips in 9 groups of 5)', () => {
-    expect(AUDIO_URLS).toHaveLength(54)
+  it('every URL names a file under audio/ and the 64 are unique (19 recordings and 45 clips in 9 groups of 5)', () => {
+    expect(AUDIO_URLS).toHaveLength(64)
     expect(AUDIO_URLS.filter((u) => u.startsWith('audio/kenney/'))).toHaveLength(45)
-    expect(AUDIO_URLS.filter((u) => !u.includes('/kenney/'))).toHaveLength(9)
+    expect(AUDIO_URLS.filter((u) => !u.includes('/kenney/'))).toHaveLength(19)
     expect(AUDIO_URLS.every((u) => /^audio\/(kenney\/)?[a-z_0-9]+\.ogg$/.test(u))).toBe(true)
   })
 })
 
-/** The 45 Kenney clips the owner has not dropped in yet. This list may only shrink: delete a name here when its file arrives; the test fails for a listed file that is present and for an unlisted file that is missing. */
+/** The ten handling recordings (BL-199) and the 45 Kenney clips the owner has not dropped in yet. This list may only shrink: delete a name here when its file arrives; the test fails for a listed file that is present and for an unlisted file that is missing. */
 const KNOWN_MISSING = [
+  'audio/slide_a.ogg', 'audio/slide_b.ogg', 'audio/slide_c.ogg', 'audio/mag_in_b.ogg', 'audio/mag_in_c.ogg', 'audio/mag_in_d.ogg', 'audio/hammer_a.ogg', 'audio/hammer_b.ogg', 'audio/decock_a.ogg', 'audio/decock_b.ogg',
   'audio/kenney/footstep_concrete_000.ogg', 'audio/kenney/footstep_concrete_001.ogg', 'audio/kenney/footstep_concrete_002.ogg', 'audio/kenney/footstep_concrete_003.ogg', 'audio/kenney/footstep_concrete_004.ogg',
   'audio/kenney/footstep_wood_000.ogg', 'audio/kenney/footstep_wood_001.ogg', 'audio/kenney/footstep_wood_002.ogg', 'audio/kenney/footstep_wood_003.ogg', 'audio/kenney/footstep_wood_004.ogg',
   'audio/kenney/footstep_grass_000.ogg', 'audio/kenney/footstep_grass_001.ogg', 'audio/kenney/footstep_grass_002.ogg', 'audio/kenney/footstep_grass_003.ogg', 'audio/kenney/footstep_grass_004.ogg',
@@ -1211,11 +1240,14 @@ const KNOWN_MISSING = [
   'audio/kenney/impact_plate_light_000.ogg', 'audio/kenney/impact_plate_light_001.ogg', 'audio/kenney/impact_plate_light_002.ogg', 'audio/kenney/impact_plate_light_003.ogg', 'audio/kenney/impact_plate_light_004.ogg',
 ]
 
+/** The ten new handling recordings (BL-199), a fixed list: the tests that play "the new files are missing" reject these, so they still hold after a file is dropped in and leaves KNOWN_MISSING. */
+const NEW_TEN = ['slide_a', 'slide_b', 'slide_c', 'mag_in_b', 'mag_in_c', 'mag_in_d', 'hammer_a', 'hammer_b', 'decock_a', 'decock_b'].map((n) => `audio/${n}.ogg`)
+
 describe('the audio files on disk (BL-112, regression of the "no gun sound" report)', () => {
   const pub = (u: string): string => fileURLToPath(new URL(`../public/${u}`, import.meta.url))
 
-  it('every file the audio tables name exists under public/ and starts with OggS, except the KNOWN_MISSING Kenney clips, which must still be absent (the list only shrinks)', () => {
-    expect(KNOWN_MISSING.length).toBeLessThanOrEqual(45)
+  it('every file the audio tables name exists under public/ and starts with OggS, except the KNOWN_MISSING files, which must still be absent (the list only shrinks)', () => {
+    expect(KNOWN_MISSING.length).toBeLessThanOrEqual(55)
     expect(new Set(KNOWN_MISSING).size).toBe(KNOWN_MISSING.length)
     for (const u of KNOWN_MISSING) expect(AUDIO_URLS, `${u} is not a file the loader asks for`).toContain(u)
     for (const u of AUDIO_URLS) {
@@ -1453,8 +1485,8 @@ describe('sources start once and the default loader skips a missing file (BL-112
     const audio = createAudio({ ctx, map: arena() })
     await audio.startAudio()
     expect(warn).toHaveBeenCalledTimes(1) // 45 clips, the bolt and the casing: one warning
-    expect(String(warn.mock.calls[0]![0])).toContain('47 of 54')
-    expect(ctx.decoded).toBe(7) // the 7 real recordings are decoded
+    expect(String(warn.mock.calls[0]![0])).toContain('47 of 64')
+    expect(ctx.decoded).toBe(17) // the other 17 recordings are decoded
   })
 })
 
@@ -1808,7 +1840,7 @@ describe('reload sounds (BL-153, BL-156, BL-157)', () => {
       expect(n.startedAt).toBe(v.at)
       expect(n.stops).toEqual([v.end])
     }
-    expect(v.end - v.at).toBeCloseTo(Math.max(recipeDur(CUE_RECIPES.mag_in), CUE_RECORDED.mag_in!.fade), 9) // the longest layer, or the recorded layer's own fade (BL-168)
+    expect(v.end - v.at).toBeCloseTo(Math.max(recipeDur(CUE_RECIPES.mag_in), sliceOf('rifle', 'mag_in').fade), 9) // the longest layer, or the recorded layer's delay and fade (BL-168, BL-200)
     expect(v.file).toBeUndefined()
     // a cancel
     const now = p.ctx.currentTime
@@ -2023,7 +2055,7 @@ describe('reload sounds (BL-153, BL-156, BL-157)', () => {
         want += layerCount
         if (fired.has(v)) wantReleased += layerCount
         for (const n of [v.src, ...v.extra]) {
-          expect(asSrc(n).startedAt, `${r.cls} ${v.kind}`).toBe(v.at)
+          expect(asSrc(n).startedAt, `${r.cls} ${v.kind}`).toBeCloseTo(v.at + (v.recorded && n === v.extra.at(-1) ? sliceOf(r.cls, kind0).delay : 0), 9) // BL-200: only the recorded layer may be held back
           expect(asSrc(n).stops.length).toBeGreaterThanOrEqual(1)
           started++
           if (fired.has(v)) {
@@ -2040,7 +2072,7 @@ describe('reload sounds (BL-153, BL-156, BL-157)', () => {
           expect(calls.filter((c) => c[0] === 'ramp' && c[1] > 0), `${r.cls} ${v.kind} layer ${i}`).toHaveLength(l.pulses.peaks.length)
           // pulse k starts at layer start + k x len + the gaps before it, rises in 1 ms to peaks[k] x share x the level draw and falls linearly to 0 at its end
           let from = v.at + (l.at ?? 0)
-          const level = varied(v.seed!).level
+          const level = varied(v.seed!).level * underOf(v)
           l.pulses.peaks.forEach((peak, k) => {
             expect(calls[3 * k]![2]).toBeCloseTo(from, 9)
             expect(calls[3 * k + 1]).toEqual(['ramp', expect.closeTo(peak * l.share * level, 9), expect.closeTo(from + 0.001, 9)])
@@ -2082,11 +2114,11 @@ describe('reload sounds (BL-153, BL-156, BL-157)', () => {
           const first = layers.slice(0, i).reduce((n, [x]) => n + nSrc(x), 0)
           const srcs = sources.slice(first, first + nSrc(l))
           if (i < CUE_RECIPES[kind].layers.length) expect(layerSources(v, i), `${r.cls} ${kind} ${i}`).toEqual(srcs)
-          const share = l.share * V.level
+          const share = l.share * V.level * underOf(v)
           const t0 = v.at + (l.at ?? 0)
           const end = v.at + layerEnd(l)
           if (l.src === 'modal') {
-            const amps = modalAmps(l, v.seed!)
+            const amps = modalAmps(l, v.seed!, underOf(v))
             srcs.forEach((src, k) => {
               expect(src.type).toBe('sine')
               expectCalls(src.frequency.calls, [['set', l.partials![k]![0] * mult, t0]], `${r.cls} ${kind} ${i} partial ${k} frequency`) // one set, no ramp
@@ -2125,66 +2157,81 @@ describe('reload sounds (BL-153, BL-156, BL-157)', () => {
     expect(layersChecked).toBeGreaterThan(300)
   })
 
-  it("BL-168: the recorded layer: mag_out and mag_in of the seven magazine classes, rack_back of the rifle, smg, marksman and stamped, slide_fwd of the pistol and heavypistol and bolt_back of the boltsniper have one (buffer 'mag_in' or 'bolt', rate within 3 percent of the row), nothing else has one (the pistols' rack_back is synth-only, none for the lmg, shotgun, sniper and launcher), Voice.recorded reads it, the layer starts at leadIn plus the row's from, its gain and fade are the row's (read from the fake's gain calls: it holds its gain and ramps to 0 over the last min(0.03, fade) s, and a layer with a from above 0 starts at gain 0 and reaches its gain in ATTACK), every row has from, fade and gain (there is no default), AUDIO.reload has no recordedLayer key, the voice dur is the longest of the synth layers and the recorded fade, and a not yet decoded buffer is skipped without api.skipped", async () => {
-    const MAG7: GunClass[] = ['rifle', 'smg', 'marksman', 'stamped', 'pistol', 'heavypistol', 'boltsniper']
-    const want = (cls: GunClass, kind: string): { file: string; rate: number } | undefined => {
-      if (MAG7.includes(cls) && kind === 'mag_out') return { file: 'mag_in', rate: 0.9 }
-      if (MAG7.includes(cls) && kind === 'mag_in') return { file: 'mag_in', rate: 1 }
-      if (['rifle', 'smg', 'marksman', 'stamped'].includes(cls) && kind === 'rack_back') return { file: 'bolt', rate: 1 }
-      if (['pistol', 'heavypistol'].includes(cls) && kind === 'slide_fwd') return { file: 'bolt', rate: 1 }
-      if (cls === 'boltsniper' && kind === 'bolt_back') return { file: 'bolt', rate: 1 }
-      return undefined
+  it("BL-200: for every class and every cue of its lists and of its bolt cycle the recorded layer is the table's file and rate (within the 3 percent variation), and no other cue has one; mag_out and mag_in of a class use different files", async () => {
+    // the table of the spec: `file @rate`; a trailing +2 is the file's second stroke
+    const TABLE: Partial<Record<GunClass, Partial<Record<CueName, string>>>> = {
+      rifle: { mag_release: 'decock_a 1', mag_out: 'mag_in_b .8', mag_hook: 'hammer_a 1.2', mag_in: 'mag_in 1', rack_back: 'bolt 1', rack_fwd: 'bolt 1' },
+      stamped: { mag_release: 'decock_b .9', mag_out: 'mag_in_b .7', mag_hook: 'hammer_b 1', mag_in: 'mag_in_c .9', rack_back: 'slide_c .85', rack_fwd: 'slide_c .85 +2' },
+      marksman: { mag_release: 'decock_b 1', mag_out: 'mag_in .75', mag_hook: 'hammer_a 1', mag_in: 'mag_in_c 1', rack_back: 'slide_b .9', rack_fwd: 'slide_b .9 +2' },
+      smg: { mag_release: 'decock_a 1.15', mag_out: 'mag_in .95', mag_in: 'mag_in_b 1.1', rack_back: 'slide_a 1.1', rack_fwd: 'slide_a 1.1 +2' },
+      pistol: { mag_release: 'decock_a 1.25', mag_out: 'mag_in 1.15', mag_in: 'mag_in_b 1.2', rack_back: 'slide_a 1', slide_fwd: 'slide_a 1 +2' },
+      heavypistol: { mag_release: 'decock_b .85', mag_out: 'mag_in_c .9', mag_in: 'mag_in_d 1', rack_back: 'slide_b .85', slide_fwd: 'slide_b .85 +2' },
+      boltsniper: { mag_release: 'decock_b .8', mag_out: 'mag_in_b .75', mag_in: 'mag_in_d .8', bolt_lift: 'hammer_a .8', bolt_back: 'bolt .85', bolt_fwd: 'slide_c .8', bolt_lock: 'decock_b 1' },
+      sniper: { bolt_lift: 'hammer_a 1', bolt_back: 'slide_b .9', bolt_fwd: 'slide_b .9 +2', bolt_lock: 'decock_a .9', round_in: 'mag_in_b 1.15' },
+      lmg: { cover_latch: 'decock_a .8', cover_open: 'hammer_b .7', box_release: 'decock_b .75', box_seat: 'mag_in_d .75', cover_slam: 'hammer_a .65', rack_back: 'bolt .75', rack_fwd: 'slide_c .75' },
+      launcher: { rocket_seat: 'mag_in_d .65', hammer_cock: 'hammer_b .9' },
     }
-    expect(Object.keys(CUE_RECORDED).sort()).toEqual(['bolt_back', 'mag_in', 'mag_out', 'rack_back', 'slide_fwd'])
-    // every row has the three required fields (no default) and the spec's starting values; AUDIO.reload has lost the key they replace
-    for (const [kind, row] of Object.entries(CUE_RECORDED)) {
-      for (const k of ['from', 'fade', 'gain'] as const) expect(Number.isFinite(row[k]), `${kind} ${k}`).toBe(true)
-      expect(row.from, kind).toBeGreaterThanOrEqual(0)
-      expect(row.fade, kind).toBeGreaterThan(0)
-      expect(row.gain, kind).toBeGreaterThan(0)
-    }
-    expect(Object.entries(CUE_RECORDED).map(([k, r]) => [k, r.from, r.fade, r.gain, r.rate])).toEqual([
-      ['mag_out', 0, 0.045, 0.6, 0.9],
-      ['mag_in', 0.045, 0.14, 0.45, 1], // build 5b: gain 0.7 to 0.45 (the click must not be the loudest event of the cue, BL-170 peak band and wall)
-      ['rack_back', 0, 0.095, 0.8, 1], // build 5b: fade 0.12 to 0.095 (the clip's rear stop at 110 ms is a second hit, BL-171)
-      ['slide_fwd', 0, 0.095, 0.8, 1],
-      ['bolt_back', 0, 0.12, 0.8, 1],
-    ])
-    expect('recordedLayer' in AUDIO.reload).toBe(false)
-    expect(RECORDED_RAMP).toBe(0.03)
-    let withLayer = 0
-    let midClip = 0
-    for (const r of await allRuns()) {
-      for (const v of r.voices) {
-        const w = want(r.cls, v.kind)
-        if (!w) {
-          expect(v.recorded, `${r.cls} ${r.empty} ${v.kind}`).toBeUndefined()
-          continue
-        }
-        const row = CUE_RECORDED[v.kind as CueName]!
-        const V = varied(v.seed!)
-        expect(v.recorded!.file, `${r.cls} ${r.empty} ${v.kind}`).toBe(w.file)
-        expect(Math.abs(v.recorded!.rate / w.rate - 1), `${r.cls} ${v.kind} rate`).toBeLessThanOrEqual(VARIATION.rate + 1e-9) // within 3 percent of the row
-        expect(v.recorded!.rate).toBeCloseTo(row.rate * V.rate, 12)
-        withLayer++
-        const layersEnd = Math.max(...[...CUE_RECIPES[v.kind as CueName].layers, ...(CLASS_EXTRA[r.cls]?.[v.kind as CueName] ?? [])].map(layerEnd))
-        expect(v.end - v.at).toBeCloseTo(Math.max(layersEnd, row.fade), 9) // the longest of the synth layers and the recorded fade
-        const rec = asSrc(v.extra.at(-1))
-        expect(rec.playbackRate.value).toBe(v.recorded!.rate)
-        expect(rec.offset).toBeCloseTo(row.from, 9) // the fake's file is loud from its first sample: leadIn is 0, so the offset is the row's from
-        const g = row.gain * V.level
-        const ramp = Math.min(RECORDED_RAMP, row.fade)
-        const calls = layerGain(rec).gain.calls
-        const at = v.at
-        const want4: [string, number, number][] = row.from > 0 ? [['set', 0, at], ['ramp', g, at + ATTACK]] : [['set', g, at]]
-        expectCalls(calls, [...want4, ['set', g, at + row.fade - ramp], ['ramp', 0, at + row.fade]], `${r.cls} ${v.kind}`) // holds its gain, then falls to 0 over the last min(0.03, fade) s
-        if (row.from > 0) midClip++
-        expect(v.gain * g).toBeCloseTo(0.6 * CUE_TONE[r.cls].gain * (row.gain * V.level), 9) // the effective level is the product
+    const got: Partial<Record<GunClass, Partial<Record<CueName, string>>>> = {}
+    for (const [kind, byClass] of Object.entries(CUE_RECORDED)) {
+      for (const [cls, row] of Object.entries(byClass!)) {
+        ;(got[cls as GunClass] ??= {})[kind as CueName] = `${row!.file} ${String(row!.rate).replace(/^0/, '')}${('stand' in row! && row.stroke === 2) || (row!.file === 'bolt' && kind === 'rack_fwd') ? ' +2' : ''}`
       }
     }
-    // Amended 2026-12-20 (rack round 2), RR13: the rack kinds play in both variants now: 4 racks, 2 slides and the AWP's bolt, each twice (it was 4 + 2 + 1, empty only)
-    expect(withLayer).toBe(7 * 2 + 7 * 2 + 4 * 2 + 2 * 2 + 2) // 42: mag_out and mag_in of 7 classes in both variants, plus the rack kinds in both
-    expect(midClip).toBe(7 * 2) // mag_in starts mid-clip (from 0.045 s) in both variants of the seven classes
+    // the rifle's forward stroke is bolt+2 in the table: it is a measured slice, so it carries `from`, not a stroke number
+    got.rifle!.rack_fwd = got.rifle!.rack_fwd!.replace(' +2', '')
+    expect(CUE_RECORDED.rack_fwd!.rifle).toMatchObject({ file: 'bolt', from: expect.closeTo(0.317, 3) })
+    expect(got).toEqual(TABLE)
+    for (const cls of Object.keys(TABLE) as GunClass[]) {
+      const [out, inn] = [CUE_RECORDED.mag_out?.[cls], CUE_RECORDED.mag_in?.[cls]]
+      if (!out || !inn) continue
+      expect(out.file, cls).not.toBe(inn.file)
+      // and while the new files are missing: the stand-ins of the two cues differ in file too
+      expect(('stand' in out ? out.stand : out).file, `${cls} stand-in`).not.toBe(('stand' in inn ? inn.stand : inn).file)
+    }
+    // what really plays: every reload of every class, and the two bolt cycles
+    const voices = (await allRuns()).flatMap((r) => r.voices.map((v) => [r.cls, v] as const))
+    let n = 0
+    for (const [cls, v] of voices) {
+      const want = TABLE[cls]?.[v.kind as CueName]
+      if (!want) {
+        expect(v.recorded, `${cls} ${v.kind}`).toBeUndefined()
+        continue
+      }
+      const slice = sliceOf(cls, v.kind as CueName)
+      expect(v.recorded!.file, `${cls} ${v.kind}`).toBe(want.split(' ')[0])
+      expect(v.recorded!.rate).toBeCloseTo(slice.rate * varied(v.seed!).rate, 12)
+      n++
+    }
+    expect(n).toBeGreaterThan(80)
+  })
+
+  it("BL-168: the recorded layer: Voice.recorded reads it, the source starts at the cue's start plus the row's delay at leadIn plus the row's from, the gain calls start there too (it holds its gain and ramps to 0 over the last min(0.03, fade) s, and a layer with a from above 0 starts at gain 0 and reaches its gain in ATTACK), the voice dur is the longest of the synth layers and delay plus fade, AUDIO.reload has no recordedLayer key, and a not yet decoded buffer is skipped without api.skipped", async () => {
+    expect('recordedLayer' in AUDIO.reload).toBe(false)
+    expect(RECORDED_RAMP).toBe(0.03)
+    let midClip = 0
+    let delayed = 0
+    for (const r of await allRuns()) {
+      for (const v of r.voices) {
+        if (!v.recorded) continue
+        const row = sliceOf(r.cls, v.kind as CueName)
+        const V = varied(v.seed!)
+        const layersEnd = Math.max(...[...CUE_RECIPES[v.kind as CueName].layers, ...(CLASS_EXTRA[r.cls]?.[v.kind as CueName] ?? [])].map(layerEnd))
+        expect(v.end - v.at).toBeCloseTo(Math.max(layersEnd, row.delay + row.fade), 9)
+        const rec = asSrc(v.extra.at(-1))
+        const at = v.at + row.delay
+        expect(rec.startedAt).toBeCloseTo(at, 9)
+        expect(rec.playbackRate.value).toBe(v.recorded.rate)
+        expect(rec.offset).toBeCloseTo(row.from, 9) // the fake's file is loud from its first sample: leadIn is 0
+        const g = row.gain * V.level
+        const ramp = Math.min(RECORDED_RAMP, row.fade)
+        const want4: [string, number, number][] = row.from > 0 ? [['set', 0, at], ['ramp', g, at + ATTACK]] : [['set', g, at]]
+        expectCalls(layerGain(rec).gain.calls, [...want4, ['set', g, at + row.fade - ramp], ['ramp', 0, at + row.fade]], `${r.cls} ${v.kind}`)
+        if (row.from > 0) midClip++
+        if (row.delay > 0) delayed++
+      }
+    }
+    expect(midClip).toBeGreaterThan(0)
+    expect(delayed).toBeGreaterThan(0)
     // the clip's own leading silence is skipped (leadIn), as for any recording, and the row's from is added to it
     const ctx = makeCtx()
     ctx.decodeAudioData = () => Promise.resolve(loudBuffer(0.5, 2) as unknown as AudioBuffer)
@@ -2195,14 +2242,12 @@ describe('reload sounds (BL-153, BL-156, BL-157)', () => {
     s.player.mag = 1
     reloadStart(audio, s, s.player)
     for (let i = 0; i < 90; i++) reloadTick({ ctx, audio }, s, s.player)
-    const out = cuesOf(audio).find((v) => v.kind === 'mag_out')!
-    expect(asSrc(out.extra.at(-1)).offset).toBeCloseTo(0.48 + CUE_RECORDED.mag_out!.from, 9)
     const min = cuesOf(audio).find((v) => v.kind === 'mag_in')!
-    expect(asSrc(min.extra.at(-1)).offset).toBeCloseTo(0.48 + CUE_RECORDED.mag_in!.from, 9)
-    // a buffer that is not decoded yet: the synthesised layers play, nothing is counted or logged
+    expect(asSrc(min.extra.at(-1)).offset).toBeCloseTo(0.48 + sliceOf('rifle', 'mag_in').from, 9)
+    // buffers that are not decoded: the synthesised layers play at full level, nothing is counted or logged beyond the load failure
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     const c2 = makeCtx()
-    const a2 = createAudio({ ctx: c2, loader: (u) => (u === 'audio/mag_in.ogg' ? Promise.reject(new Error('404')) : Promise.resolve(new ArrayBuffer(8))), map: arena() })
+    const a2 = createAudio({ ctx: c2, loader: (u) => (/audio\/(mag_in|bolt)/.test(u) || /(slide|hammer|decock)_/.test(u) ? Promise.reject(new Error('404')) : Promise.resolve(new ArrayBuffer(8))), map: arena() })
     await a2.startAudio()
     expect(warn).toHaveBeenCalledTimes(1) // the load failure, once
     const s2 = world()
@@ -2217,41 +2262,125 @@ describe('reload sounds (BL-153, BL-156, BL-157)', () => {
     expect(warn).toHaveBeenCalledTimes(1)
   })
 
-  it("BL-168: the trims: the recorded layers of rack_back, slide_fwd and bolt_back last at most 0.12 s, so no part of the clip past 130 ms plays (0.12 s of the clock at the largest rate, 1.03, plays 123.6 ms of the clip; its closing clack at 320 ms never does), mag_out's lasts at most 0.045 s, and mag_in's from of 0.045 s puts the clip's main click (73 ms) at 28 ms (within 0.01 s) of the cue start", async () => {
-    // What this proves is the arithmetic of the data, not the sound: the buffer offset is leadIn plus from, and the clip's own main click (0.073 s into the trimmed clip, a constant of the study) minus from is 0.028 s
-    const CLIP_MAIN_CLICK = 0.073
-    const top = 1 + VARIATION.rate
-    for (const k of ['rack_back', 'slide_fwd', 'bolt_back'] as const) {
-      const row = CUE_RECORDED[k]!
-      expect(row.fade, k).toBeLessThanOrEqual(0.12)
-      expect(row.from + row.fade * row.rate * top, `${k} the last clip second that plays`).toBeLessThanOrEqual(0.13)
+  it('every one of the 12 handling recordings (mag_in, bolt and the ten) is used by at least one row, and every row\'s file is in AUDIO_URLS', () => {
+    const rows = Object.values(CUE_RECORDED).flatMap((byClass) => Object.values(byClass!) as CueRow[])
+    const files = new Set(rows.map((r) => r.file))
+    expect([...files].sort()).toEqual(['bolt', 'decock_a', 'decock_b', 'hammer_a', 'hammer_b', 'mag_in', 'mag_in_b', 'mag_in_c', 'mag_in_d', 'slide_a', 'slide_b', 'slide_c'])
+    for (const r of rows) {
+      expect(AUDIO_URLS).toContain(`audio/${r.file}.ogg`)
+      if ('stand' in r) expect(['mag_in', 'bolt'], `${r.file} stand-in`).toContain(r.stand.file) // a stand-in is a file that is there
     }
-    expect(CUE_RECORDED.mag_out!.fade).toBeLessThanOrEqual(0.045)
-    expect(CUE_RECORDED.mag_out!.from).toBe(0)
-    const mi = CUE_RECORDED.mag_in!
-    expect(CLIP_MAIN_CLICK - mi.from).toBeCloseTo(0.028, 9)
-    expect(Math.abs((CLIP_MAIN_CLICK - mi.from) / mi.rate - 0.028)).toBeLessThan(0.01)
-    // the offset a voice really gets: the fake file's leadIn (a quiet start of 0.1 s gives 0.08 s) plus the row's from
-    const ctx = makeCtx()
-    ctx.decodeAudioData = () => Promise.resolve(loudBuffer(0.1, 2) as unknown as AudioBuffer)
-    const audio = createAudio({ ctx, loader: loaderOk(), map: arena() })
-    await audio.startAudio()
-    const s = world()
-    equip(s.player, 'kestrel', 'p10')
-    s.player.mag = 1
-    reloadStart(audio, s, s.player)
-    for (let i = 0; i < 90; i++) reloadTick({ ctx, audio }, s, s.player)
-    const v = cuesOf(audio).find((x) => x.kind === 'mag_in')!
-    const off = asSrc(v.extra.at(-1)).offset!
-    expect(off).toBeCloseTo(0.08 + mi.from, 9)
-    expect(CLIP_MAIN_CLICK + 0.08 - off).toBeCloseTo(0.028, 9) // the main click is 28 ms after the start of the played slice
   })
 
-  it('the audio file list stays the 54 URLs and no file is added under public/audio', () => {
-    expect(AUDIO_URLS).toHaveLength(54)
+  it('BL-200: with the ten new files rejected every class plays each recorded cue with its stand-in (file, from, start), and with a new file there the new file plays', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const standing = new Set<string>()
+    for (const cls of Object.keys(CLASS_GUN) as GunClass[]) {
+      for (const empty of [true, false]) {
+        const ctx = makeCtx()
+        const audio = createAudio({ ctx, loader: (u) => (NEW_TEN.includes(u) ? Promise.reject(new Error('404')) : Promise.resolve(new ArrayBuffer(8))), map: arena() })
+        await audio.startAudio()
+        const s = world()
+        const gun = CLASS_GUN[cls]
+        equip(s.player, gun, 'p10')
+        s.player.mag = empty ? 0 : Math.max(1, GUNS[gun]!.mag - 3)
+        reloadStart(audio, s, s.player)
+        reloadRun({ ctx, audio }, s, s.player)
+        for (const v of cuesOf(audio)) {
+          const row = CUE_RECORDED[v.kind as CueName]?.[cls]
+          if (!row) continue
+          const want = 'stand' in row ? row.stand : row
+          const where = `${cls} ${v.kind}`
+          const rec = asSrc(v.extra.at(-1))
+          expect(v.recorded?.file, where).toBe(want.file)
+          expect(rec.offset, where).toBeCloseTo(want.from, 9)
+          expect(rec.startedAt, where).toBeCloseTo(v.at + want.delay, 9)
+          if ('stand' in row) standing.add(where)
+        }
+      }
+    }
+    const all = Object.entries(CUE_RECORDED).flatMap(([kind, byClass]) => (Object.entries(byClass!) as [GunClass, CueRow][]).filter(([, row]) => 'stand' in row).map(([cls]) => `${cls} ${kind}`))
+    expect([...standing].sort(), 'every new row was heard').toEqual(all.sort())
+    // the same cue with every file there plays the new one
+    const there = await playerReload('ak47', 0)
+    expect(cuesOf(there.audio).find((x) => x.kind === 'rack_back')!.recorded!.file).toBe('slide_c')
+  })
+
+  it('BL-200: the stroke rule: a stroke starts at 0.3 of the file peak after 40 ms under 0.1, the start point puts it on the hit (a delay where the clip cannot), a second stroke never reaches back into the first, the fade ends before the next stroke, and a one-stroke clip plays 12 percent faster', () => {
+    const data = new Float32Array(8000)
+    for (const [at, amp] of [[0.1, 1], [0.12, 0.8], [0.3, 0.5], [0.5, 0.05]] as const) data.fill(amp, Math.round(at * 8000), Math.round(at * 8000) + 40)
+    const clip = (d: Float32Array): AudioBuffer => ({ duration: 1, sampleRate: 8000, numberOfChannels: 1, getChannelData: () => d }) as unknown as AudioBuffer
+    const s = strokes(clip(data)) // leadIn is 0.1 - 0.02 = 0.08 s
+    expect(s).toHaveLength(2) // 0.12 s is inside the first stroke's 40 ms, 0.05 is under 0.3
+    expect(s[0]).toBeCloseTo(0.02, 6)
+    expect(s[1]).toBeCloseTo(0.22, 6)
+    const first = startPoint(clip(data), { rate: 1, stroke: 1, fade: 0.3 }, 0.06)
+    expect(first).toMatchObject({ rate: 1, from: 0 })
+    expect(first.delay).toBeCloseTo(0.04, 6)
+    expect(first.fade).toBeCloseTo(0.22, 6) // ends at the next stroke
+    const second = startPoint(clip(data), { rate: 1, stroke: 2, fade: 0.12 }, 0.12)
+    expect(second.from).toBeCloseTo(0.18, 6) // not hit x rate = 0.12 back
+    expect(second.delay).toBeCloseTo(0.08, 6)
+    const one = new Float32Array(8000)
+    one.fill(1, 800, 840)
+    expect(startPoint(clip(one), { rate: 1, stroke: 2, fade: 0.12 }, 0).rate).toBeCloseTo(1.12, 9)
+  })
+
+  it('a cue with a decoded recording plays its synth layers at 0.35 of their share, one without at 1', async () => {
+    expect(SYNTH_UNDER).toBe(0.35)
+    const peakOf = (v: Voice): number => Math.max(...layerGain(layerSources(v, 0)[0]!).gain.calls.map((c) => c[1])) / varied(v.seed!).level
+    const p = await playerReload('kestrel', 1)
+    const withRec = cuesOf(p.audio).find((v) => v.kind === 'mag_in')!
+    const without = cuesOf(p.audio).find((v) => v.kind === 'mag_seat')!
+    expect(peakOf(withRec)).toBeCloseTo(CUE_RECIPES.mag_in.layers[0]!.share * 0.35, 9)
+    expect(peakOf(without)).toBeCloseTo(CUE_RECIPES.mag_seat.layers[0]!.share, 9)
+  })
+
+  it('with every new file missing the reload of each class still starts all its cues and createAudio throws nothing', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    for (const cls of Object.keys(CLASS_GUN) as GunClass[]) {
+      const ctx = makeCtx()
+      const audio = createAudio({ ctx, loader: (u) => (NEW_TEN.includes(u) ? Promise.reject(new Error('404')) : Promise.resolve(new ArrayBuffer(8))), map: arena() })
+      await audio.startAudio()
+      const s = world()
+      equip(s.player, CLASS_GUN[cls], 'p10')
+      s.player.mag = 0
+      reloadStart(audio, s, s.player)
+      reloadRun({ ctx, audio }, s, s.player)
+      const full = (await allRuns()).find((r) => r.cls === cls && r.empty)!
+      expect(cuesOf(audio).map((v) => v.kind), cls).toEqual(full.voices.map((v) => v.kind))
+      expect(cuesOf(audio).map((v) => !!v.recorded), `${cls}: a stand-in wherever a recording belongs`).toEqual(full.voices.map((v) => !!v.recorded))
+    }
+    expect(warn).toHaveBeenCalledTimes(11) // one load warning for each audio
+  })
+
+  it('BL-200: the trims: every row and stand-in has from and delay at least 0, fade 0.06 to 0.20 and rate 0.6 to 1.25', () => {
+    let n = 0
+    for (const [kind, byClass] of Object.entries(CUE_RECORDED)) {
+      for (const [cls, row] of Object.entries(byClass!) as [GunClass, CueRow][]) {
+        for (const r of 'stand' in row ? [row, row.stand] : [row]) {
+          const where = `${cls} ${kind} ${r.file}`
+          if ('from' in r) {
+            expect(r.from, where).toBeGreaterThanOrEqual(0)
+            expect(r.delay, where).toBeGreaterThanOrEqual(0)
+          }
+          expect(r.fade, where).toBeGreaterThanOrEqual(0.06)
+          expect(r.fade, where).toBeLessThanOrEqual(0.2)
+          expect(r.rate, where).toBeGreaterThanOrEqual(0.6)
+          expect(r.rate, where).toBeLessThanOrEqual(1.25)
+          expect(r.gain, where).toBeGreaterThan(0)
+          n++
+        }
+      }
+    }
+    expect(n).toBeGreaterThan(90)
+  })
+
+  it('the audio file list is the 64 URLs and public/audio holds no file but the recordings that are there', () => {
+    expect(AUDIO_URLS).toHaveLength(64)
     const dir = fileURLToPath(new URL('../public/audio/', import.meta.url))
     const onDisk = readdirSync(dir, { recursive: true, withFileTypes: true }).filter((e) => e.isFile() && e.name.endsWith('.ogg')).map((e) => e.name)
-    expect(onDisk.sort()).toEqual(AUDIO_URLS.filter((u) => !u.includes('kenney')).map((u) => u.replace('audio/', '')).sort()) // the nine recordings; the Kenney clips are not dropped in yet
+    expect(onDisk.sort()).toEqual(AUDIO_URLS.filter((u) => !KNOWN_MISSING.includes(u)).map((u) => u.replace('audio/', '')).sort())
     expect(readdirSync(dir, { recursive: true, withFileTypes: true }).filter((e) => e.isFile() && !e.name.endsWith('.ogg')).map((e) => e.name)).toEqual(['CREDITS.md'])
   })
 })
@@ -2281,6 +2410,17 @@ describe('the sounds of the shot cycle (BL-164)', () => {
     endVoices(h.audio, h.ctx.currentTime)
   }
   const cycleVoices = (a: Audio): Voice[] => a.voices.filter((v) => KINDS.includes(v.kind))
+
+  it('a take of a bolt gun of the same id mid-bolt drops the queued bolt cues', async () => {
+    const h = await started('awp')
+    for (let i = 0; i < 10; i++) tick(h) // past the first cue
+    const before = cycleVoices(h.audio).length
+    tick(h, [{ type: 'gun_pickup', tick: h.s.tick, actorId: 1, weapon: 'awp', pos: [50, 0, 49] }])
+    for (let i = 0; i < boltWindow('awp'); i++) tick(h)
+    expect(before).toBeGreaterThan(0)
+    expect(before).toBeLessThan(KINDS.length)
+    expect(cycleVoices(h.audio)).toHaveLength(before)
+  })
 
   it('BOLT.cues for both guns equal the contact times of the table minus the recipe hits (0.0763, 0.1917, 0.5407, 0.6673 s and 0.0775, 0.2200, 0.5900, 0.7280 s, within 0.001 s), are ascending and inside the window, and the recipe hits written in bolt.ts are those of CUE_RECIPES', () => {
     const table: Record<string, number[]> = { longwatch: [0.0763, 0.1917, 0.5407, 0.6673], awp: [0.0775, 0.22, 0.59, 0.728] }
@@ -2340,9 +2480,9 @@ describe('the sounds of the shot cycle (BL-164)', () => {
       if (gun === 'awp') {
         // Amended 2026-12-20 (reload sounds), BL-168, BL-169: the rate is the row's times a seeded draw within 3 percent
         expect(voices[1]!.recorded!.file).toBe('bolt')
-        expect(Math.abs(voices[1]!.recorded!.rate - 1)).toBeLessThanOrEqual(VARIATION.rate + 1e-9)
+        expect(Math.abs(voices[1]!.recorded!.rate / 0.85 - 1)).toBeLessThanOrEqual(VARIATION.rate + 1e-9) // BL-200
       }
-      else expect(voices.every((v) => v.recorded === undefined)).toBe(true)
+      else expect(voices.map((v) => v.recorded?.file)).toEqual(['hammer_a', 'slide_b', 'slide_b', 'decock_a']) // BL-200
     }
     expect(n).toBe(8)
     // the owner is the player: a per-actor cancel of the player stops them (a bot's shot has none at all)
@@ -2680,11 +2820,11 @@ describe('the reload sound engine (BL-166 to BL-169)', () => {
         expect(n.stops).toEqual([v.end])
       }
       expect(layerEnd(MODAL6)).toBeCloseTo(0.05 + MODAL_TAIL * 0.03, 12) // at + the last strike + MODAL_TAIL x the longest tau
-      expect(v.end - v.at).toBeCloseTo(Math.max(recipeDur(mag), CUE_RECORDED.mag_in!.fade), 9)
+      expect(v.end - v.at).toBeCloseTo(Math.max(recipeDur(mag), sliceOf('rifle', 'mag_in').fade), 9)
       const V = varied(v.seed!)
       const srcs = layerSources(v, 1)
       expect(srcs).toHaveLength(6)
-      const amps = modalAmps(MODAL6, v.seed!)
+      const amps = modalAmps(MODAL6, v.seed!, SYNTH_UNDER)
       const gains = srcs.map((n) => layerGain(n))
       expect(new Set(gains).size, 'each partial has its own gain node').toBe(6)
       srcs.forEach((n, k) => {
@@ -2693,7 +2833,7 @@ describe('the reload sound engine (BL-166 to BL-169)', () => {
         expectCalls(n.frequency.calls, [['set', MODAL6.partials![k]![0] * CUE_TONE.rifle.f * V.pitch, v.at]], `partial ${k}`)
         expectCalls(gains[k]!.gain.calls, modalCalls(amps[k]!, MODAL6.partials![k]![2], MODAL6.strikes, v.at), `partial ${k} gain`)
       })
-      expect(firstPeaks(srcs).reduce((a, b) => a + b, 0)).toBeCloseTo(MODAL6.share * V.level, 9) // the partials add up to the layer's share times the level draw
+      expect(firstPeaks(srcs).reduce((a, b) => a + b, 0)).toBeCloseTo(MODAL6.share * SYNTH_UNDER * V.level, 9) // the partials add up to the layer's share times SYNTH_UNDER and the level draw
       // a cancel fades the out gain over 10 ms and stops every source, partials included
       const now = p.ctx.currentTime
       p.s.player.slot = 1
@@ -2716,7 +2856,7 @@ describe('the reload sound engine (BL-166 to BL-169)', () => {
     }
     for (const r of await allRuns()) for (const v of r.voices) add(v, `${r.cls} ${r.empty}`)
     expect(layers).toBeGreaterThan(300)
-    expect(midClip, 'the recorded mag_in of seven classes in both variants starts mid-clip').toBe(14)
+    expect(midClip, 'mid-clip in both variants: the rifle\'s mag_in and rack_fwd, the mag_out of the marksman, smg and pistol').toBe(10)
     // the casing's tink, for the classes that fire it, and the six-partial stand-in in a cue and in the tink (the real recipes were read above)
     const tink = async (): Promise<void> => {
       for (const cls of ['sniper', 'boltsniper', 'rifle'] as const) {
@@ -2837,8 +2977,8 @@ describe('the reload sound engine (BL-166 to BL-169)', () => {
         const v = k.voices.find((x) => x.kind === 'mag_in')!
         const V = varied(v.seed!)
         const sum = firstPeaks(layerSources(v, 1)).reduce((a, b) => a + b, 0)
-        expect(sum, `tick ${t0}`).toBeCloseTo(MODAL6.share * V.level, 9)
-        expect(sum).toBeLessThanOrEqual(MODAL6.share * V.level + 1e-9)
+        expect(sum, `tick ${t0}`).toBeCloseTo(MODAL6.share * SYNTH_UNDER * V.level, 9)
+        expect(sum).toBeLessThanOrEqual(MODAL6.share * SYNTH_UNDER * V.level + 1e-9)
         levels.add(Math.round(V.level * 1e6))
       }
       expect(levels.size).toBeGreaterThan(20)
@@ -2871,13 +3011,13 @@ describe('the reload sound engine (BL-166 to BL-169)', () => {
       for (const x of [a, b]) {
         expect(x.v.gain, "the voice's own gain is untouched").toBeCloseTo(AUDIO.reload.baseGain * CUE_TONE.rifle.gain * cueGain, 12)
         expect(Math.abs(x.v.recorded!.rate - 1)).toBeLessThanOrEqual(0.03 + 1e-9)
-        expect(x.v.recorded!.rate).toBeCloseTo(CUE_RECORDED.mag_in!.rate * x.V.rate, 12)
+        expect(x.v.recorded!.rate).toBeCloseTo(sliceOf('rifle', 'mag_in').rate * x.V.rate, 12)
         const f0 = mag.layers[0]!
         const first = layerSources(x.v, 0)[0]!.frequency.calls[0]![1]
         const base = (Array.isArray(f0.f) ? f0.f[0] : f0.f!) * CUE_TONE.rifle.f
         expect(Math.abs(first / base - 1)).toBeLessThanOrEqual(0.03 + 1e-9)
         layerSources(x.v, 1).forEach((n, k) => expect(Math.abs(n.frequency.calls[0]![1] / (MODAL6.partials![k]![0] * CUE_TONE.rifle.f) - 1)).toBeLessThanOrEqual(0.03 + 1e-9))
-        mag.layers.forEach((l, i) => expect(Math.abs(dB(peak(x.v, i) / l.share)), `layer ${i} peak within 1.5 dB of its share`).toBeLessThanOrEqual(1.5 + 1e-9))
+        mag.layers.forEach((l, i) => expect(Math.abs(dB(peak(x.v, i) / (l.share * SYNTH_UNDER))), `layer ${i} peak within 1.5 dB of its share (under a recording)`).toBeLessThanOrEqual(1.5 + 1e-9))
       }
       // the draws differ between the seeds, in each place
       expect(layerSources(a.v, 0)[0]!.frequency.calls[0]![1]).not.toBe(layerSources(b.v, 0)[0]!.frequency.calls[0]![1])

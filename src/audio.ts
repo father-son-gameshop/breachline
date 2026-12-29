@@ -1,4 +1,4 @@
-// Sound (BL-112): Web Audio with 54 CC0 recordings and synthesis. Reads state and events; never writes state (H2, H3). `createAudio({ ctx, loader })` is the
+// Sound (BL-112): Web Audio with 64 CC0 recordings and synthesis. Reads state and events; never writes state (H2, H3). `createAudio({ ctx, loader })` is the
 // seam: a test passes a fake context and a stub loader. No AudioContext exists before `startAudio()` (the Start click, a user gesture). Every number marked
 // "proposed" in the spec is in `AUDIO`; the owner judges how it sounds at PLAYTEST. The only file with AudioContext, decodeAudioData and the audio URLs.
 import type { MapData, Vec3 } from './map/map'
@@ -45,10 +45,12 @@ export const AUDIO = {
   reload: { lookAhead: 0.12, overdue: 0.1, range: 25, baseGain: 0.6, cancelFade: 0.01 },
 }
 
-const BIG = ['shot_rifle', 'shot_smg', 'shot_pistol', 'shot_shotgun', 'blast_near', 'blast_far', 'mag_in', 'bolt', 'casing'] as const
+/** BL-199: ten gun-handling recordings the owner downloads by hand. Until a file is there, its rows of `CUE_RECORDED` play their stand-in. */
+const HANDLING = ['slide_a', 'slide_b', 'slide_c', 'mag_in_b', 'mag_in_c', 'mag_in_d', 'hammer_a', 'hammer_b', 'decock_a', 'decock_b'] as const
+const BIG = ['shot_rifle', 'shot_smg', 'shot_pistol', 'shot_shotgun', 'blast_near', 'blast_far', 'mag_in', 'bolt', 'casing', ...HANDLING] as const
 const KENNEY = ['footstep_concrete', 'footstep_wood', 'footstep_grass', 'impact_metal_light', 'impact_mining', 'impact_wood_light', 'impact_soft_medium', 'impact_punch_medium', 'impact_plate_light'] as const
 export type SoundName = (typeof BIG)[number] | `${(typeof KENNEY)[number]}_00${0 | 1 | 2 | 3 | 4}`
-/** The 54 files: 9 recordings of BigSoundBank and 45 Kenney clips (relative to the page, like the textures). */
+/** The 64 files: 19 recordings of BigSoundBank and 45 Kenney clips (relative to the page, like the textures). */
 export const AUDIO_URLS: string[] = [...BIG.map((n) => `audio/${n}.ogg`), ...KENNEY.flatMap((n) => [0, 1, 2, 3, 4].map((i) => `audio/kenney/${n}_00${i}.ogg`))]
 
 /** One class, one (file, playbackRate, gain) triple (range 0.8 to 1.1 proposed); the launcher has no file (synth whoosh). */
@@ -66,19 +68,100 @@ export const SHOT_SOUND: Record<GunClass, { file: (typeof BIG)[number] | null; r
   boltsniper: { file: 'shot_rifle', rate: 0.82, gain: 1.1 }, // BL-112, BL-131: the AWP, its own triple (the sniper's rate is 0.8)
 }
 type CueName = keyof typeof CUE_RECIPES
-const MAG_CLASSES: GunClass[] = ['rifle', 'smg', 'marksman', 'stamped', 'pistol', 'heavypistol', 'boltsniper']
+/** A slice of `mag_in.ogg` or `bolt.ogg`, its numbers measured (BL-168, BL-200): `from` seconds into the lead-trimmed clip (clip seconds); `delay` and `fade` on the audio clock. */
+export interface Slice { file: 'mag_in' | 'bolt'; rate: number; from: number; delay: number; fade: number; gain: number }
+/** A row of one of the ten new recordings: `from` and `delay` come from the decoded clip (`startPoint`); `stand` plays while the file is absent or cannot be decoded. */
+export interface Take { file: (typeof HANDLING)[number]; rate: number; stroke: 1 | 2; fade: number; gain: number; stand: Slice }
+export type CueRow = Slice | Take
+
+// BL-200: the three strokes of the two old clips are the mag_in click (0.072 s), the bolt's rear stroke (0.024 s) and its closing clack (0.319 s)
+const mi = (rate: number, from: number, fade: number, gain: number, delay = 0): Slice => ({ file: 'mag_in', rate, from, delay, fade, gain })
+const bo = (rate: number, from: number, fade: number, gain: number, delay = 0): Slice => ({ file: 'bolt', rate, from, delay, fade, gain })
+const take = (file: Take['file'], rate: number, fade: number, gain: number, stand: Slice, stroke: 1 | 2 = 1): Take => ({ file, rate, stroke, fade, gain, stand })
+
 /**
- * BL-156 (Q4): the recorded `mag_in` and `bolt` clips stay as ONE extra source inside these cues, at this playback rate. The bolt layer sits in the cue that is the class's
- * rack (in both lists of its class, so the clip plays on every reload: an empty start and a partial one), so the pistols, the heavypistol and the bolt rifle keep today's bolt sound. The pistols' own `rack_back` is synth-only (D2). The lmg, shotgun, sniper and launcher have none.
+ * BL-200: the recording inside a reload or bolt cue, by cue kind and gun class: ONE extra source beside the synth layers. A kind or class with no row is synth only.
  */
-export const CUE_RECORDED: Partial<Record<CueName, { classes: GunClass[]; file: 'mag_in' | 'bolt'; rate: number; from: number; fade: number; gain: number }>> = {
-  // BL-168: `from` seconds into the lead-trimmed clip (clip seconds), `fade` the layer's length on the audio clock, `gain` its own gain; all three required, no default
-  mag_out: { classes: MAG_CLASSES, file: 'mag_in', rate: 0.9, from: 0, fade: 0.045, gain: 0.6 },
-  mag_in: { classes: MAG_CLASSES, file: 'mag_in', rate: 1.0, from: 0.045, fade: 0.14, gain: 0.45 },
-  rack_back: { classes: ['rifle', 'smg', 'marksman', 'stamped'], file: 'bolt', rate: 1.0, from: 0, fade: 0.095, gain: 0.8 },
-  slide_fwd: { classes: ['pistol', 'heavypistol'], file: 'bolt', rate: 1.0, from: 0, fade: 0.095, gain: 0.8 },
-  bolt_back: { classes: ['boltsniper'], file: 'bolt', rate: 1.0, from: 0, fade: 0.12, gain: 0.8 },
+export const CUE_RECORDED: Partial<Record<CueName, Partial<Record<GunClass, CueRow>>>> = {
+  mag_release: {
+    rifle: take('decock_a', 1.0, 0.06, 0.28, bo(1.0, 0.023, 0.06, 1.03)),
+    stamped: take('decock_b', 0.9, 0.06, 0.28, bo(0.9, 0.023, 0.06, 1.26)),
+    marksman: take('decock_b', 1.0, 0.06, 0.28, bo(1.05, 0.023, 0.06, 0.96)),
+    smg: take('decock_a', 1.15, 0.06, 0.28, bo(1.15, 0.023, 0.06, 0.85)),
+    pistol: take('decock_a', 1.25, 0.06, 0.28, bo(1.25, 0.023, 0.06, 0.78)),
+    heavypistol: take('decock_b', 0.85, 0.06, 0.28, bo(0.85, 0.023, 0.06, 1.37)),
+    boltsniper: take('decock_b', 0.8, 0.06, 0.28, bo(0.8, 0.023, 0.06, 1.37)),
+  },
+  mag_out: {
+    rifle: take('mag_in_b', 0.8, 0.14, 0.31, bo(0.7, 0.298, 0.14, 0.5)),
+    stamped: take('mag_in_b', 0.7, 0.14, 0.31, bo(0.62, 0.3, 0.14, 0.5)),
+    marksman: mi(0.75, 0.049, 0.14, 0.22),
+    smg: mi(0.95, 0.043, 0.14, 0.22),
+    pistol: mi(1.15, 0.037, 0.14, 0.22),
+    heavypistol: take('mag_in_c', 0.9, 0.14, 0.31, bo(0.75, 0.296, 0.14, 0.5)),
+    boltsniper: take('mag_in_b', 0.75, 0.14, 0.31, bo(0.65, 0.299, 0.14, 0.5)),
+  },
+  mag_hook: {
+    rifle: take('hammer_a', 1.2, 0.08, 0.18, mi(1.25, 0.071, 0.06, 0.13)),
+    stamped: take('hammer_b', 1.0, 0.08, 0.18, mi(1.12, 0.071, 0.06, 0.13)),
+    marksman: take('hammer_a', 1.0, 0.08, 0.18, mi(1.18, 0.071, 0.06, 0.13)),
+  },
+  mag_in: {
+    rifle: mi(1.0, 0.069, 0.2, 0.42),
+    stamped: take('mag_in_c', 0.9, 0.2, 0.59, mi(0.85, 0.07, 0.2, 0.42)),
+    marksman: take('mag_in_c', 1.0, 0.2, 0.59, bo(0.75, 0.317, 0.2, 0.95)),
+    smg: take('mag_in_b', 1.1, 0.2, 0.59, bo(0.95, 0.317, 0.2, 0.95)),
+    pistol: take('mag_in_b', 1.2, 0.2, 0.59, bo(1.05, 0.316, 0.2, 0.95)),
+    heavypistol: take('mag_in_d', 1.0, 0.2, 0.59, mi(0.78, 0.07, 0.2, 0.42)),
+    boltsniper: take('mag_in_d', 0.8, 0.2, 0.59, mi(0.7, 0.07, 0.2, 0.42)),
+  },
+  rack_back: {
+    rifle: bo(1.0, 0, 0.14, 0.69, 0.036),
+    stamped: take('slide_c', 0.85, 0.14, 0.4, bo(0.85, 0, 0.14, 1.12, 0.032)),
+    marksman: take('slide_b', 0.9, 0.14, 0.4, bo(0.9, 0, 0.14, 0.99, 0.034)),
+    smg: take('slide_a', 1.1, 0.14, 0.4, bo(1.1, 0, 0.14, 0.69, 0.038)),
+    pistol: take('slide_a', 1.0, 0.14, 0.28, bo(1.2, 0, 0.14, 0.49, 0.04)),
+    heavypistol: take('slide_b', 0.85, 0.14, 0.28, bo(0.8, 0, 0.14, 0.78, 0.03)),
+    lmg: bo(0.75, 0, 0.14, 0.78, 0.028),
+  },
+  rack_fwd: {
+    rifle: bo(1.0, 0.317, 0.12, 0.9),
+    stamped: take('slide_c', 0.85, 0.12, 0.56, bo(0.85, 0.317, 0.12, 0.9), 2),
+    marksman: take('slide_b', 0.9, 0.12, 0.56, bo(0.9, 0.317, 0.12, 0.9), 2),
+    smg: take('slide_a', 1.1, 0.12, 0.56, bo(1.15, 0.316, 0.12, 0.9), 2),
+    lmg: take('slide_c', 0.75, 0.12, 0.56, bo(0.75, 0.317, 0.12, 0.9)),
+  },
+  slide_fwd: {
+    pistol: take('slide_a', 1.0, 0.12, 0.5, bo(1.2, 0.317, 0.12, 0.8), 2),
+    heavypistol: take('slide_b', 0.85, 0.12, 0.5, bo(0.82, 0.318, 0.12, 0.8), 2),
+  },
+  bolt_lift: {
+    boltsniper: take('hammer_a', 0.8, 0.08, 0.28, bo(1.1, 0.021, 0.08, 0.78)),
+    sniper: take('hammer_a', 1.0, 0.08, 0.28, bo(1.2, 0.021, 0.08, 0.78)),
+  },
+  bolt_back: {
+    boltsniper: bo(0.85, 0, 0.14, 1.26, 0.092),
+    sniper: take('slide_b', 0.9, 0.14, 0.44, bo(0.95, 0, 0.14, 0.84, 0.095)),
+  },
+  bolt_fwd: {
+    boltsniper: take('slide_c', 0.8, 0.12, 0.56, bo(0.8, 0.317, 0.12, 0.9)),
+    sniper: take('slide_b', 0.9, 0.12, 0.56, bo(0.95, 0.317, 0.12, 0.9), 2),
+  },
+  bolt_lock: {
+    boltsniper: take('decock_b', 1.0, 0.08, 0.28, mi(1.2, 0.071, 0.08, 0.2)),
+    sniper: take('decock_a', 0.9, 0.08, 0.28, mi(1.25, 0.071, 0.08, 0.2)),
+  },
+  round_in: { sniper: take('mag_in_b', 1.15, 0.2, 0.2, mi(1.15, 0.071, 0.2, 0.14)) },
+  cover_latch: { lmg: take('decock_a', 0.8, 0.08, 0.28, mi(1.25, 0.071, 0.08, 0.2)) },
+  cover_open: { lmg: take('hammer_b', 0.7, 0.16, 0.44, bo(0.65, 0, 0.16, 1.23, 0.033)) },
+  box_release: { lmg: take('decock_b', 0.75, 0.08, 0.28, bo(1.25, 0.023, 0.08, 0.78)) },
+  box_seat: { lmg: take('mag_in_d', 0.75, 0.16, 0.56, mi(0.65, 0.07, 0.16, 0.4)) },
+  cover_slam: { lmg: take('hammer_a', 0.65, 0.16, 0.56, bo(0.65, 0.318, 0.16, 0.9)) },
+  rocket_seat: { launcher: take('mag_in_d', 0.65, 0.16, 0.56, mi(0.6, 0.07, 0.16, 0.4)) },
+  hammer_cock: { launcher: take('hammer_b', 0.9, 0.12, 0.28, bo(0.9, 0.023, 0.12, 0.55)) },
 }
+/** Where a row's recording is decoded it leads, and every synth layer of the cue (the class extras too) plays at this much of its share (BL-200). */
+export const SYNTH_UNDER = 0.35
 /** The recorded layer falls linearly to 0 over the last this many seconds of its `fade` (BL-168). */
 export const RECORDED_RAMP = 0.03
 
@@ -161,6 +244,50 @@ export function leadIn(buf: AudioBuffer): number {
   return lead
 }
 
+const strokeCache = new WeakMap<AudioBuffer, number[]>()
+/**
+ * BL-200: where each stroke of a clip starts, in seconds of the lead-trimmed clip: the first sample at 0.3 of the file's peak after at least 40 ms below 0.1 of it (the start of
+ * the clip counts as quiet). Cached per buffer.
+ */
+export function strokes(buf: AudioBuffer): number[] {
+  let out = strokeCache.get(buf)
+  if (!out) {
+    out = []
+    const d = buf.getChannelData(0) // every recording is mono (BL-199)
+    let peak = 0
+    for (const x of d) peak = Math.max(peak, Math.abs(x))
+    const first = Math.round(leadIn(buf) * buf.sampleRate)
+    let quiet = 0
+    let armed = true
+    for (let i = first; i < d.length; i++) {
+      const x = Math.abs(d[i]!)
+      if (armed && peak > 0 && x >= 0.3 * peak) {
+        out.push((i - first) / buf.sampleRate)
+        armed = false
+      }
+      quiet = x < 0.1 * peak ? quiet + 1 : 0
+      if (quiet >= 0.04 * buf.sampleRate) armed = true
+    }
+    strokeCache.set(buf, out)
+  }
+  return out
+}
+
+/**
+ * BL-200: the slice of a new recording that puts its stroke on the cue's `hit`. A second stroke never takes `from` back into the first; a clip with one stroke plays it 12 percent
+ * faster instead. `fade` ends before the next stroke.
+ */
+export function startPoint(buf: AudioBuffer, take: Pick<Take, 'rate' | 'stroke' | 'fade'>, hit: number): Pick<Slice, 'rate' | 'from' | 'delay' | 'fade'> {
+  const s = strokes(buf)
+  const second = take.stroke === 2 && s.length > 1
+  const rate = take.stroke === 2 && !second ? take.rate * 1.12 : take.rate
+  const i = second ? 1 : 0
+  const onset = s[i] ?? 0
+  const from = Math.max(0, onset - hit * rate, second ? onset - 0.04 : 0)
+  const next = s[i + 1]
+  return { rate, from, delay: Math.max(0, hit - (onset - from) / rate), fade: next === undefined ? take.fade : Math.min(take.fade, (next - from) / rate) }
+}
+
 export interface AudioOptions {
   ctx?: AudioContext
   loader?: (url: string) => Promise<ArrayBuffer>
@@ -169,12 +296,13 @@ export interface AudioOptions {
 }
 
 export interface Audio {
-  /** Fetches the 54 files as ArrayBuffers; decodes nothing (no context yet). Never throws; one console.warn when a file fails. */
+  /** Fetches the 64 files as ArrayBuffers; decodes nothing (no context yet). Never throws; one console.warn when a file fails. */
   preload(): Promise<void>
   /** In the Start click: creates (or takes) the context, resumes it, builds the graph and decodes the fetched files. */
   startAudio(): Promise<void>
   /** Once per frame after `takeEvents`, with the same events and the game state. */
-  update(state: SimState, events: SimEvent[], dtSec?: number): void
+  /** `watch` (BL-217): the teammate a dead player watches; the ears are then at his eyes. */
+  update(state: SimState, events: SimEvent[], dtSec?: number, watch?: number | null): void
   /** A UI tick (any phase). */
   uiTick(): void
   /** BL-164: the tink of a bolt casing's first floor contact at `pos`; `cls` and `spin` are those recorded at the ejection. Silent unless the context runs and the clips are decoded. */
@@ -374,6 +502,8 @@ export function createAudio(opts: AudioOptions = {}): Audio {
     src: AudioScheduledSourceNode
     extra?: AudioScheduledSourceNode[]
     offsets?: Map<AudioScheduledSourceNode, number>
+    /** Seconds after the voice's start at which a source of `offsets` starts (the recorded layer's `delay`, BL-200). */
+    delays?: Map<AudioScheduledSourceNode, number>
     recorded?: { file: string; rate: number }
     seed?: number
     nodes?: AudioNode[]
@@ -480,7 +610,7 @@ export function createAudio(opts: AudioOptions = {}): Audio {
       for (const n of [src, ...extra]) {
         const offset = made.offsets?.get(n)
         if (offset === undefined) n.start(at)
-        else (n as AudioBufferSourceNode).start(at, offset)
+        else (n as AudioBufferSourceNode).start(at + (made.delays?.get(n) ?? 0), offset)
         n.stop(at + dur)
       }
     } else (src as AudioBufferSourceNode).start(at, lead) // a recording ends by itself
@@ -582,15 +712,23 @@ export function createAudio(opts: AudioOptions = {}): Audio {
     const pitched = tone.f * vary.pitch // the class tone and the pitch draw move every synthesised frequency; the class extras carry final numbers
     const layers = [...recipe.layers.map((layer, i): [Layer, number, AudioNode] => [layer, pitched, kind && cut?.bypass[kind] === i + 1 ? out : sink]), ...(kind ? CLASS_EXTRA[cls]?.[kind] ?? [] : []).map((layer): [Layer, number, AudioNode] => [layer, 1, sink])]
     const sources: AudioScheduledSourceNode[] = []
-    const rec = kind ? CUE_RECORDED[kind] : undefined
-    const buf = rec?.classes.includes(cls) ? buffer(rec.file) : null // a clip that is not decoded yet is skipped: the synthesised layers play
+    // a clip that is not decoded (yet, or its file is not there) is skipped: the stand-in of a new recording plays, or else the synthesised layers alone at full level
+    let row: CueRow | undefined = kind ? CUE_RECORDED[kind]?.[cls] : undefined
+    let buf = row ? buffer(row.file) : null
+    if (row && 'stand' in row) {
+      if (buf) row = { ...row, ...startPoint(buf, row, recipe.hit) }
+      else buf = buffer((row = row.stand).file)
+    }
+    const rec = buf ? (row as Slice) : undefined // a new recording's row has its `from` and `delay` by now
+    const under = rec ? SYNTH_UNDER : 1
     // the cue's length first: every source stops at `at + dur`, so a noise layer must start early enough for its buffer to last that long (a shorter buffer would end the voice, and disconnect it, mid-envelope)
-    const dur = Math.max(...layers.map(([l]) => layerEnd(l)), rec && buf ? rec.fade : 0)
+    const dur = Math.max(...layers.map(([l]) => layerEnd(l)), rec ? rec.delay + rec.fade : 0)
     const offsets = new Map<AudioScheduledSourceNode, number>()
+    const delays = new Map<AudioScheduledSourceNode, number>()
     for (const [l, mult, to] of layers) {
       const at = t + (l.at ?? 0)
       const end = t + layerEnd(l)
-      const share = l.share * vary.level // the level draw is a pure gain on every layer
+      const share = l.share * under * vary.level // the level draw is a pure gain on every layer
       if (l.src === 'modal') {
         // BL-167: one sine and one gain node per partial; the partial draws are applied before the amplitudes are divided by their sum, so the layer's coherent peak is its share
         const ps = l.partials!
@@ -657,7 +795,7 @@ export function createAudio(opts: AudioOptions = {}): Audio {
       nodes.push(e)
     }
     let recorded: { file: string; rate: number } | undefined
-    if (rec && buf) {
+    if (rec) {
       const rate = rec.rate * vary.rate
       const g = rec.gain * vary.level
       const ramp = Math.min(RECORDED_RAMP, rec.fade)
@@ -665,18 +803,20 @@ export function createAudio(opts: AudioOptions = {}): Audio {
       b.buffer = buf
       b.playbackRate.value = rate
       const e = c.createGain()
-      e.gain.setValueAtTime(rec.from > 0 ? 0 : g, t) // a clip cut in mid-sound rises over ATTACK instead of stepping
-      if (rec.from > 0) e.gain.linearRampToValueAtTime(g, t + ATTACK)
-      e.gain.setValueAtTime(g, t + rec.fade - ramp)
-      e.gain.linearRampToValueAtTime(0, t + rec.fade)
+      const t0 = t + rec.delay
+      e.gain.setValueAtTime(rec.from > 0 ? 0 : g, t0) // a clip cut in mid-sound rises over ATTACK instead of stepping
+      if (rec.from > 0) e.gain.linearRampToValueAtTime(g, t0 + ATTACK)
+      e.gain.setValueAtTime(g, t0 + rec.fade - ramp)
+      e.gain.linearRampToValueAtTime(0, t0 + rec.fade)
       b.connect(e)
       e.connect(sink)
-      offsets.set(b, leadIn(buf) + rec.from)
+      offsets.set(b, leadIn(buf!) + rec.from)
+      delays.set(b, rec.delay)
       sources.push(b)
       nodes.push(e)
       recorded = { file: rec.file, rate }
     }
-    return { dur, src: sources[0]!, extra: sources.slice(1), offsets, recorded, seed, nodes }
+    return { dur, src: sources[0]!, extra: sources.slice(1), offsets, delays, recorded, seed, nodes }
   }
 
   // ---- helpers over the state --------------------------------------------------------------------------------------------------
@@ -1044,6 +1184,11 @@ export function createAudio(opts: AudioOptions = {}): Audio {
       case 'pickup': // BL-132, BL-112: the magazine-seated sound at the crate, only for the player's pickup
         if (ev.actorId === me.id && ev.pos) start({ kind: 'pickup', file: 'mag_in', pos: ev.pos, rate: 1.0, gain: 0.8 })
         return
+      case 'gun_pickup': // BL-208: the player's take drops the old gun's queued bolt cues and sounds as a crate does; a bot's take is silent
+        if (ev.actorId !== me.id || !ev.pos) return
+        dropBolt(me.id)
+        start({ kind: 'pickup', file: 'mag_in', pos: ev.pos, rate: 1.0, gain: 0.8 })
+        return
       case 'refill': // BL-133: the free refill of the player's dry gun reuses the pickup sound, heard at the player (the event has no position)
         if (ev.actorId === me.id) start({ kind: 'pickup', file: 'mag_in', pos: me.pos, rate: 1.0, gain: 0.8 })
         return
@@ -1060,7 +1205,7 @@ export function createAudio(opts: AudioOptions = {}): Audio {
     }
   }
 
-  const update = (state: SimState, events: SimEvent[], dtSec = 1 / 60): void => {
+  const update = (state: SimState, events: SimEvent[], dtSec = 1 / 60, watch: number | null = null): void => {
     if (!AUDIO.enabled || !g || !ctx) return
     const me = state.player
     const gr = g
@@ -1070,9 +1215,10 @@ export function createAudio(opts: AudioOptions = {}): Audio {
       return
     }
     gr.master.gain.value = settings.volume / 100
-    lastPos.eye = eyeOf(me)
+    const ear = state.bots.find((b) => b.id === watch) ?? me
+    lastPos.eye = eyeOf(ear)
     const l = c.listener
-    const f = forwardOf(me.aimYaw, me.aimPitch)
+    const f = forwardOf(ear.aimYaw, ear.aimPitch)
     l.positionX.value = lastPos.eye[0]
     l.positionY.value = lastPos.eye[1]
     l.positionZ.value = lastPos.eye[2]

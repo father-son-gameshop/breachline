@@ -198,6 +198,8 @@ export const FEEDBACK = {
 
 /** Frag grenade (BL-55 rule 10): about 7 times the Petrel's blast radius (50 m against 7 m), 50 times its damage; `fuse` in seconds, `throwSpeed` and `restSpeed` in m/s, `gravity` in m/s2, `bounce` the share of speed kept. The 0.5 m throw start and the 0.1 m back-off from a face are the Petrel's `MISSILE.muzzle` and `MISSILE.backOff`. */
 export const FRAG = { damageNear: 10000, damageFar: 0, radius: 50, fuse: 2.5, selfRadius: 30, throwSpeed: 60, gravity: 20, bounce: 0.4, restSpeed: 0.5 } as const
+/** Smoke grenade (BL-201): `start` a game, `fuse` and `duration` in seconds, `radius` of the cloud and `lift` of its centre above the grenade in metres. Flight and bounce are the frag's. */
+export const SMOKE = { start: 30, fuse: 1.5, throwSpeed: 25, radius: 4, lift: 1.5, duration: 18 } as const
 /** Grenades a player gets in a game (BL-55 rule 2); nothing gives more. */
 export const GRENADES = { start: 20 } as const
 /** Petrel missile (BL-83, BL-84): speed in m/s, fuse in ticks, muzzle distance in front of the eye, blast back-off along the path, owner's share of blast damage. */
@@ -257,6 +259,7 @@ export const BOT = {
   snapHeight: 0.9, // height of the sight line used by the waypoint snap rule (C8): an actor's or a waypoint's mid-body
   stuckTicks: 20, // ticks without moving before a bot jumps, re-plans and flips its strafe
   sidestepTicks: 30, // ticks after that a bot turns its walk direction a quarter turn to the right (BL-33)
+  giveWayDist: 1.2, // on a map with rounds a stuck bot gives way to a teammate this close with a lower id (BL-211)
   guardLeash: 12, // the bodyguard fights only within this many metres of the player and heads back when farther (BL-91)
   guardThreatTime: 4, // seconds a hit on the player makes his shooter the bodyguard's threat (BL-101)
   guardWatchDeg: 135, // while the player stands still he looks this many degrees off the player's yaw, to the back (BL-101)
@@ -297,6 +300,9 @@ export const GRID = { cell: 10 } as const
 /** Ammo crates dropped by enemy bots (BL-132): pickup reach in metres (3D), life in ticks (30 s), most crates at once. */
 export const PICKUPS = { radius: 1.2, lifeTicks: 1800, max: 8 } as const
 
+/** Guns dropped by dead soldiers (BL-207): reach of E in metres (3D), life in ticks (30 s), most guns at once. */
+export const GUN_DROPS = { radius: 1.2, lifeTicks: 1800, max: 16 } as const
+
 /** Player ammo rules of 2026-12-18 (BL-133, BL-132): a gun with no round at all is refilled after `refillSeconds`; a crate adds `crateRounds` to the reserve of every gun, up to `reserveCeiling` rounds. */
 export const AMMO = { refillSeconds: 20, reserveCeiling: 1000, crateRounds: 500 } as const
 
@@ -332,3 +338,34 @@ export const STREAKS = {
 
 // DESIGN.md section 11
 export const XP = { kill: 100, headshot: 25, assist: 50, win: 500, loss: 200, streak: 50, perLevel: 1000, maxLevel: 20 } as const
+
+/** Approved by the owner 2026-12-25 (BL-191): one literal, every number needs his word to change; a test recomputes it from GUNS. */
+export const PRICES: Record<string, number> = {
+  p10: 0,
+  glock18: 1650,
+  breaker12: 1850,
+  xm1014: 2050,
+  p90: 2400,
+  hornet: 2650,
+  wren: 2850,
+  awp: 3600,
+  longwatch: 3650,
+  deagle: 3850,
+  aug: 3950,
+  kestrel: 4100,
+  harrier: 4250,
+  gannet: 4300,
+  m249: 4600,
+  ak47: 6650,
+  hailstone: 14500,
+  petrel: 14500,
+}
+
+/** Rounds on a `rounds` map (BL-214 to BL-216). Times in seconds, money in dollars, `buyRange` in metres from an own spawn pad. */
+export const ROUNDS = {
+  wins: 8, time: 105, pause: 3, freeze: 10, buy: 15, buyRange: 8,
+  start: 800, kill: 300, win: 3250, loss: 1400, lossStep: 500, lossMax: 2900, max: 16000,
+} as const
+
+/** The pistols: they go in the pistol slot of the buy menu (BL-191). */
+export const PISTOLS: readonly string[] = ['p10', 'glock18', 'deagle']

@@ -2,7 +2,8 @@
 //   node ai-agent/agent.js [--map saltworks|longshore] --mode tdm --difficulty regular --seed 1 --log ai-agent/logs/run1.jsonl   (default map longshore)
 //   node ai-agent/agent.js --matrix [--modes tdm,control] [--log ai-agent/logs]   (six runs, seeds 1 to 6)
 //   node ai-agent/agent.js --map ridgeline --per-side N --seconds S   (BL-141: N ordinary fighters a side, 1 to teamSize(map); S sim seconds, default 300 on Ridgeline, below 600 the run is partial)
-//   loadout picks: --primary <id> --primary2 <id> --secondary <p10|glock18|deagle> (clicked on the loadout screen before the match)
+//   loadout picks: --primary <id> --primary2 <id> --secondary <p10|glock18|deagle> (clicked on the loadout screen before the match; the page runs with `&economy=off`, free guns)
+//   --economy [--money N] [--primary <id>] [--economy-buy-after]   (BL-195: play the gun economy: a seeded save of N dollars (default 20000), buy a gun on the buy screen, then Start; --primary names the gun to buy)
 // It plays through window.__game: start, setRealtime(false), then act(decision) + step(6) until phase `ended`.
 // No model and no paid calls: the decisions come from lib/decide.js, so the same seed repeats.
 import { execFileSync } from 'node:child_process'
@@ -12,6 +13,7 @@ import { fileURLToPath } from 'node:url'
 import { chromium } from 'playwright'
 import { decide, newMemory } from './lib/decide.js'
 import { parseArgs } from './lib/args.js'
+import { boughtOutcome, chooseBuy, FOR_SALE, PRICES } from './lib/buy.js'
 import { buildNav, segmentClear } from './lib/geom.js'
 import { endFields, isPartial, runLine } from './lib/endfields.js'
 import { TEAM_SIZES, loadMap } from './lib/maps.js'
@@ -21,6 +23,7 @@ const URL = process.env.BREACHLINE_URL ?? 'http://localhost:5180'
 const TICKS_PER_DECISION = 6
 const STATE_EVERY = 60
 const MAX_DECISIONS = 8000 // 10:00 is 6000 decisions; more than that means the match did not end
+const MAX_ROUND_DECISIONS = 40000 // 15 rounds of 10 + 105 + 3 s are 17700 decisions; drawn rounds add to them
 const here = dirname(fileURLToPath(import.meta.url))
 const root = resolve(here, '..')
 
@@ -43,6 +46,8 @@ async function serverUp() {
 
 /** One match. Returns the end line. Throws when the match does not end. */
 async function playMatch(browser, opts, logPath, nav) {
+  const rounds = loadMap(opts.map).rounds === true // BL-214: no screen before the match, and a match is many rounds long
+  if (rounds && (opts.economy || opts.primary || opts.primary2 || opts.secondary)) throw new Error(`${opts.map} has no screen before the match: --economy and the gun picks do not apply`)
   mkdirSync(dirname(resolve(logPath)), { recursive: true })
   writeFileSync(logPath, '')
   const tickOf = { value: 0 }
@@ -69,9 +74,29 @@ async function playMatch(browser, opts, logPath, nav) {
     if (level) write({ type: 'console', tick: tickOf.value, level, text: m.text() })
   })
   page.on('pageerror', (e) => write({ type: 'console', tick: tickOf.value, level: 'error', text: `uncaught: ${e.message}` }))
-  await page.goto(`${URL}/?map=${opts.map}`) // no other query parameter: `__game.start` below starts the match (a start parameter here would start one too)
+  // `economy=off` (a dev-only test hook, BL-195 rule 3) keeps the free guns of every flag below; --economy plays the real economy on a seeded save instead
+  if (opts.economy) await page.addInitScript(([key, save]) => window.localStorage.setItem(key, save), ['breachline.economy.v1', JSON.stringify({ v: 1, money: opts.money, main: null, side: null })])
+  await page.goto(`${URL}/?map=${opts.map}${opts.economy ? '' : '&economy=off'}`) // no start parameter: `__game.start` below starts the match (a start parameter here would start one too)
   await page.waitForFunction(() => window.__game !== undefined, null, { timeout: 15000 })
-  if (opts.primary || opts.primary2 || opts.secondary || opts.shots) {
+  const moneyOn = async (test) => Number((await page.textContent(`[data-test="${test}"]`)).replace(/[$,]/g, ''))
+  let bought = null
+  if (opts.economy) {
+    // The buy screen (BL-195 rule 4): read the money, buy what chooseBuy picks (or the --primary gun when affordable), then Start; `__game.start` below is a SECOND start that replaces this one.
+    await page.click('[data-test="start-overlay"]')
+    await page.waitForSelector('[data-test="screen-loadout"]', { state: 'visible', timeout: 5000 })
+    await shot('buy-screen', 200)
+    if (opts.primary && !FOR_SALE.some((g) => g.id === opts.primary)) throw new Error(`--primary ${opts.primary} is not for sale (a for-sale gun id, not p10)`) // a bad id would make page.click wait 30 s
+    const before = await moneyOn('buy-money')
+    bought =opts.primary ? (PRICES[opts.primary] <= before ? opts.primary : null) : chooseBuy(before, { main: null, side: null }, PRICES)
+    if (bought) {
+      await page.click(`[data-test="buy-${bought}"]`)
+      const message = await page.textContent('[data-test="buy-message"]')
+      feature(0, 'buy', { gun: bought, price: PRICES[bought], moneyBefore: before, moneyAfter: await moneyOn('buy-money'), message })
+      if (!message.startsWith('Bought')) throw new Error(`the buy of ${bought} was refused: ${message}`)
+      await shot(`buy-${bought}`, 200)
+    } else feature(0, 'buy', { gun: null, moneyBefore: before })
+    await page.click('[data-test="loadout-start"]')
+  } else if (!rounds && (opts.primary || opts.primary2 || opts.secondary || opts.shots)) {
     // The loadout screen: click through it as a player would; `__game.start` below then starts the match with the pick.
     await page.click('[data-test="start-overlay"]')
     await page.waitForSelector('[data-test="screen-loadout"]', { state: 'visible', timeout: 5000 })
@@ -225,7 +250,7 @@ async function playMatch(browser, opts, logPath, nav) {
     }
   }
 
-  while (view.phase === 'live' && decisions < MAX_DECISIONS && !(partialRun && view.tick >= opts.seconds * 60)) {
+  while (view.phase === 'live' && decisions < (rounds ? MAX_ROUND_DECISIONS : MAX_DECISIONS) && !(partialRun && view.tick >= opts.seconds * 60)) {
     const { input, names } = decide(view, mem, decideNav)
     for (const name of names) {
       if (usedActions.has(name)) continue
@@ -290,8 +315,21 @@ async function playMatch(browser, opts, logPath, nav) {
     }))
     matchEnd = [...view.events].reverse().find((e) => e.type === 'match_end')
     write({ type: 'screen', tick: view.tick, name: 'screen-end', shown: endText.shown, result: endText.result, score: endText.score })
+    if (opts.economy) await shot('end-buy', 200)
   }
-  const end = endFields({ decisionMs, tick: view.tick, score: view.score, matchEnd, seconds: opts.seconds, perSide })
+  if (opts.economy) {
+    // what the match did to the session: the bought gun kept or lost (a death clears it) and the money (BL-195 rule 4 (c))
+    const eco = await page.evaluate(() => window.__game.economy())
+    feature(view.tick, 'economy-end', { ...eco, bought, ...boughtOutcome(bought, eco) })
+    if (opts.economyBuyAfter && view.phase === 'ended') {
+      const gun = chooseBuy(eco.money, eco, PRICES)
+      if (gun) {
+        await page.click(`[data-test="endbuy-${gun}"]`)
+        feature(view.tick, 'buy-after', { gun, price: PRICES[gun], moneyBefore: eco.money, message: await page.textContent('[data-test="endbuy-message"]') })
+      }
+    }
+  }
+  const end = endFields({ decisionMs, tick: view.tick, score: view.round?.wins ?? view.score, matchEnd, seconds: opts.seconds, perSide })
   write(end)
   await page.close()
   return end

@@ -221,6 +221,8 @@ Lines of the v2 text that stay are listed first. Every changed or new line start
 ### BL-100 First-person gun per class (finer detail)
 P1 · Building; the 2026-12-17 amendment Building (BL-118, BL-130, BL-131: the first-person models of the new classes) (commits f02f32b, phase 6 of the real-soldiers task: the first-person guns, hands and material, built, and 31a6f3f: the slimmer polymer stock, the right glove seen, the six classes moved right; code review 1 fix f27d16f: the shotgun's rib and rear sight are drawn; code review 2 fixes c5c5ca6 (specs) and 6801611 (code): the rail-teeth rule; round-3 code review 1 fixes ddbaf28 (hands and kit typed), 28d1d28 (unused ported code deleted), d2ba89e (the first-person glove default is `VIEW_TOKENS.glove`) and a7c0fb9 (test titles say what they assert); text changed 2026-12-08; History: v2 text Building, commits 5527381, 6402f83, 2e2de56, 9d3379b, 372f3e5; the launcher counts as done only after the owner's yes, given 2026-12-09; the 2026-12-09 amendments, round 3, are Building: commits 7d3cfbb, 5767519, d0e2102); the 2026-12-10 amendment (BL-114, marked "Deleted 2026-12-10" below) is Proposed; the 2026-12-19 reload-pass amendment (5 to 7 meshes, BL-155) is Building (commits 226669f, 9ce6c63, e9fed70) · Owner decisions 2026-12-06 (a model per class with gloved hands, 3 meshes; Amended 2026-12-19 (reload pass, review round 2): 5 to 7, BL-155) and the direction of 2026-12-08; owner decision 2026-12-08, after seeing the pictures, in the owner's words "Fix both, then show again (Recommended)": a slimmer, darker first-person rifle stock with the right glove visible (this requirement), and bigger team marks (BL-98); BL-13, BL-57, BL-79, BL-81, BL-88, BL-99, BL-104
 
+**Amended 2026-12-26 (guns and reload sounds), Proposed (BL-196, BL-198):** the first-person guns gain shape detail and the triangle limits become those of BL-198 (`gun` 900 to 6,000, `spare` 100 to 2,200, total at most 12,000, per class today's total plus 300 to 2,500; the floors of the pistols, `hands` plus `support`, meshes and draw calls are unchanged). In "Stock and right glove" the stock of the `shotgun` and `sniper` classes is `GUN_TOKENS.wood` of kind wood in first person (owner's answer of 2026-12-26, BL-196); |x| at most 0.026 and the glove rule hold.
+
 Amended 2026-12-15 (Proposed, BL-118): the `stamped` class (the AK-47, called the Jackdaw until 2026-12-17) is drawn in first person too; its offset is the rifle's, every per-class rule and test below runs for it, and its stock zone is `GUN_TOKENS.wood`, not polymer (the "Stock and right glove" rule otherwise holds: |x| at most 0.026, the right glove seen).
 Amended 2026-12-17 (Building, BL-118, BL-123, BL-124): the first-person `stamped` gun is the AK-47 built to the real key points of BL-118 (a written exception to the original-shapes rule, owner 2026-12-16/17), its stock zone is kind `wood` (BL-124) with `GUN_TOKENS.wood` and the butt plate is metal; the first-person triangle limits and the 3 meshes and 3 draw calls are unchanged (Amended 2026-12-19 (reload pass, review round 2): now 5 to 7 meshes and draw calls, BL-155); the reload motion of every class is BL-123.
 Amended 2026-12-17 (Building, second round; BL-130, BL-131; owner, "Desert Eagle, AWP"): the two classes `heavypistol` (the Desert Eagle) and `boltsniper` (the AWP) are drawn in first person too, 11 classes in all; every per-class rule and test below runs for them. Their `OFFSET` rows equal the pistol's (-0.06, 0.10, -0.10) and the sniper's (0.06, 0.10, -0.10); the first-person triangle limits of the two are in BL-130 and BL-131 and sit inside the shared limits (gun 900 to 3,800, spare 100 to 1,400, total at most 9,000); the `spare` mesh of the AWP holds the scope, the rail and the turrets, so `sightOf` follows the scope; the stock rule below applies to `boltsniper` (a rifle-like class: polymer, |x| at most 0.026, the right glove seen) and not to `heavypistol` (a pistol, no stock zone); the 3 meshes and 3 draw calls are unchanged (Amended 2026-12-19 (reload pass, review round 2): now 5 to 7 meshes and draw calls, BL-155).
@@ -361,6 +363,8 @@ Acceptance (`src/render/surface.test.ts`, new, no browser, and `look.browser.tes
 ### BL-107 Figure and gun detail normals, `bao` and frame cost
 P2 · Building (commits 7d3cfbb, 031c496, 5767519, d0e2102, 9cdfa17 on `feature/gameplay-pass`; round-3 code review 1 fixes 4e7ea69, 5c88f6a (the bao tests fail when the bake does nothing), ddbaf28, 28d1d28, 202b52e (figure-frame-cost script), a7c0fb9 and round-3 code review 2 fixes 7d5032d, 56666c0, 2d7d5d0; verify round 2 test c037016 (the bao floor 0.3 and strength 0.9 are pinned); owner decision 2026-12-09; text approved by the owner 2026-12-09, "Yes, as written (Recommended)"; direction "Round 2, covered face (Recommended)"; D1 to D5 below are owner decisions of 2026-12-09) · prototype report kept outside the repo; BL-13, BL-41, BL-98, BL-99, BL-100, BL-103, BL-104, BL-105
 
+**Amended 2026-12-26 (guns and reload sounds), Proposed (BL-197):** the first-person gun material also reads the colour and roughness maps of the world's own `blue_metal_plate` (`gunD`, `gunR`) for kinds metal and rail; no new file. The set of detail maps is nine.
+
 Amended 2026-12-17 (Building, BL-124): the figure detail set gains two files for the AK-47's wood (a diffuse and a normal map of `black_walnut_veneer_01` in `public/textures/guns/`, a third image folder with its own `CREDITS.md`) and a ninth material kind `wood`; `loadFigureDetail()` loads seven files, one failure among the five figure maps still resolves `null` (a failure of the wood pair alone only removes the wood grain, BL-124 as amended 2026-12-18), and every "five" below that counts the detail files reads seven (the five of this requirement are unchanged in behaviour). The 24 MiB ceiling for the figure maps and the 2,097,152 byte download ceiling stay as written; the wood files have their own ceilings in BL-124.
 The near soldiers and the first-person gun and hands MUST take fine surface bumps from five CC0 normal-map files, drawn by the figure shader of BL-104. This is **drawing only**. Colours, camo, team marks, `mk` kinds' look and everything in `src/sim/` stay as they are.
 
@@ -456,6 +460,8 @@ P2 · Building (code on `feature/gameplay-pass`, commit b786cc7; the weapon pivo
 
 All in `actors.ts`, from actor state and render-local memory; the 8 meshes per figure and the hit box are unchanged (BL-98's mesh budget stays). Pose formulas pinned by BL-88 and BL-98 change only where named below.
 
+Amended 2026-12-27 (BL-208; Proposed, owner words 2026-12-27): a dead figure is drawn without its gun, which lies on the ground as a dropped gun; the dead arms of S1 and S6 are unchanged.
+
 - **S1 Aim pose.** `armL`, `armR` and the gun are re-parented under one weapon pivot at the chest (they are separate today, `actors.ts:142-148`); the pivot follows `aimPitch` (target above or below, e.g. up a stairwell on Longshore's 3-floor buildings), comes up to the shoulder when firing or aiming and drops to low-ready otherwise, and kicks back on each shot from `lastShotTick` (`state.ts:87`; `aimPitch` already includes the sim's recoil, `weapons.ts:126-130`). The baked arms keep their grip because the three move rigidly together. **Numbers (all proposed):** low-ready is the pivot pitched down 0.35 rad (20 degrees) from the shoulder pose; the pivot is at the shoulder pose from a shot (or while aiming) until 1.0 s after the last `lastShotTick`, then eases to low-ready; each ease takes 0.15 s.
 - **S2 Strafe and back-pedal.** The legs turn toward the move direction (the angle between `vel` and `yaw`, up to 90 degrees) and backing up reverses the swing sign.
 - **S3 Stride and cadence (changes BL-88 / BL-98).** The stride is a function of speed: `stride(speed)`, 2.4 m at 4.5 m/s and 3.8 m at 6.5 m/s (**starting numbers, estimate: R-B 3.4**; was a constant 1.5 m). **Between and outside those two points (orchestrator fix, 2026-12-10, spec review round 1 of the realism pass):** linear interpolation, clamped to the end values outside them: `stride(v) = 2.4 + 0.7 (v - 4.5)` m for v from 4.5 to 6.5 (0.7 = (3.8 - 2.4) / (6.5 - 4.5), **computed**), 2.4 m below 4.5 and 3.8 m above 6.5 (**proposed**). With the sim's speeds (`MOVE` in `tuning.ts`, read): crouch 2.2 and ADS walk 2.7 m/s both clamp to 2.4 m (0.92 and 1.13 cycles/s; a crouching figure still shows no swing, BL-88, but the player's own footfall phase for sound and bob uses this stride, BL-112, BL-116), walk 4.5 gives 2.4 m, sprint 6.5 gives 3.8 m **(computed)**. Cadence = speed / stride: 1.88 cycles/s walking and 1.71 sprinting **(computed)**, was 3.0 and 4.3 **(computed: R-B 1.3)**; real running at 6.5 m/s is about 1.5 cycles/s **(estimate)**. Thigh and knee angles stay (walk thigh 0.61 rad, sprint 0.87 rad, knee formula, crouch pose unchanged). New: a small vertical bounce of the rig and a forward lean that grows from 0 at walk speed to BL-98's 0.17 rad at sprint speed **(read: `actors.ts:42`, `222`)**; numbers (proposed): the lean is linear in speed (0.085 rad at 5.5 m/s), the bounce peaks 0.5 cm above rest at 4.5 m/s rising linearly to 1.0 cm at 6.5 m/s, none when idle, one bounce per footfall (two per cycle). Footstep sound timing (BL-112) follows this stride.
@@ -484,6 +490,8 @@ Acceptance (every test line below is written, commits above):
 
 ### BL-124 Wood: a material kind and one CC0 wood scan for the AK-47
 P2 · Building (commits 817a8e5, 24b866d, cfebf92, c22fd5f) · Owner request / decision 2026-12-16/17 ("I insist to use close to real picture, it is not for commercial"; a real wood scan for the stock, grip and handguards of the AK-47, research.md section c) · BL-13, BL-102, BL-104, BL-105, BL-107, BL-118
+
+**Amended 2026-12-26 (guns and reload sounds), Proposed (BL-196, BL-197):** the first-person gun draws wood with the darker oiled finish and wear of BL-196; the soldiers' AK-47 is unchanged. `public/textures/guns/` keeps its two walnut files and ceilings (BL-197 adds none).
 
 The wooden parts of the AK-47 (BL-118: stock, pistol grip, lower and upper handguard) MUST be drawn with a real wood texture, in a new material kind, by the figure shader of BL-104 and BL-107. This is **drawing only**: no file under `src/sim/` changes, no hit box, no gun number.
 
@@ -568,3 +576,103 @@ Acceptance:
 - First-frame stall: if the build cannot meet 2,000 ms, rule 8 is Open with the measured value and cause (see rule 8); the numbers to compare with are in `reference/big-battle-measure-2026-12-18.md`.
 - Real GPU and the 2020 MacBook Air: not measured; owner check at PLAYTEST (BL-41).
 Not in this task: a real-GPU measurement, a skyline or backdrop for Ridgeline, soldiers that cast shadows, a lower triangle budget for near figures.
+
+### BL-196 Guns: richer wood on the AK-47, the shotguns and the Longwatch (first person)
+P1 · Proposed (the owner's words and the choice of wooden guns are Decided 2026-12-26; every number is a starting value) · BL-13, BL-100, BL-118, BL-124, BL-197, BL-198
+
+Owner, 2026-12-26: "Can we sophisticate the gun and make the wood and the metal more realistic?" and, to "which guns should have wood?", "AK, shotguns, sniper (Recommended)". So wood: AK-47, Breaker-12, XM1014, Longwatch. **Drawing only, first person only**: near and far geometry, colours and kinds are byte-identical; `src/sim/` is untouched.
+
+**Parts that change kind** (`src/render/gunparts.ts`; in first person `D`/`BL`, `P`/`FB` become `GUN_TOKENS.wood`, kind `wood`; in near and far they stay as they are):
+
+| Class (guns) | Function, tag | Boxes |
+|---|---|---|
+| shotgun (Breaker-12, XM1014; one model) | `shotgun`, `stock` | the stock loft (the first `c.b(0, 0, L([...], D, P))`) and the 5 checkering bands (`S(..., BL, FB)`) |
+| shotgun | `shotgun`, `wrist` | the swept grip `grip(..., D, false)` |
+| shotgun | `shotgun`, `forend` (the pump) | the forend loft and its 6 ribs (`K(..., B, P)`) |
+| sniper (Longwatch) | `sniper`, `stock` | the stock loft only |
+| stamped (AK-47) | `stamped`, `stock`, `grip`, `handguard` | unchanged kind (already wood): only the finish changes |
+
+Butt pads, cheek pads, brass shells, the Longwatch's grip and forend and every metal part keep their kind. The AWP has no wood.
+
+**Finish** (`GUN_LOOK.wood` in `src/render/surface.ts`, applied only when the gun uniform `uGun` of BL-197 is 1; **amended 2026-12-26 after looking at the pictures**: at grain 1.3 the wood still read as even thin stripes): albedo = token x max(1 + 1.8 x (texel / mean - 1), 0.15) x 0.8 x max(1 + 0.9 x (2 x noise - 1), 0.45), the noise being `bfbm(object position x (55, 80, 9))`, broad dark and light bands along the gun; roughness 0.3 (was 0.55: an oiled shine); a glint of 0.07 (BL-197); metalness 0; edge wear by BL-197's edge factor: colour x 1.6 and roughness 0.7 where worn. The grain keeps BL-124's scan, scale and axes.
+
+Acceptance:
+- `viewgun.test.ts › in first person the shotgun's stock, wrist, forend and bands and the Longwatch's stock are GUN_TOKENS.wood of kind wood, every wood vertex has that token, and no other vertex of the two classes is kind wood (BL-196)`
+- `viewgun.test.ts › the first-person stock of the rifle-like classes is polymer and slim ...` (amended: for shotgun and sniper the stock zone may also carry `GUN_TOKENS.wood`, and the butt rim and screws of BL-198 may be metal of `GUN_TOKENS.body` or `dark`)
+- `guns.test.ts › the wood parts of the AK-47 have kind wood ... and no other class has a wood-kind vertex` (unchanged: near and far)
+- `surface.test.ts › GUN_LOOK holds the gun numbers, the patched shader has uGun, tGunD and tGunR, uGun is 0 on a new figureMaterial, and every gun rule is behind uGun (BL-196, BL-197)`
+- Not a test: the owner's look.
+
+### BL-197 Guns: gun metal that shines, wears and shows its grain (first person)
+P1 · Proposed (the owner's words are Decided 2026-12-26; the set and every number are starting values) · BL-13, BL-104, BL-105, BL-107, BL-124
+
+Why (before pictures, `tmp/guns/before/`): metal has no colour or roughness map, its bump is 0.4 tiles/m (one tile 2.5 m, invisible on a 0.7 m gun), dark tokens give no reflection on flat faces, and edge wear does not show.
+
+**One scan: `blue_metal_plate`** (Poly Haven, CC0; **amended 2026-12-26, was `metal_plate_02`**): the world's own diffuse, `arm` (green = roughness) and normal maps, already in the game, so no new file, credit row or graphics memory. Chosen by rendering three sets on the gun (`tmp/guns/after/cand-*`): `metal_plate_02` reads as blotchy riveted plates with joint lines; `worn_shutter` is corrugated and turns the gun into ribs; `blue_metal_plate` has no joint between 0.32 and 0.76 of its u axis, thin scratches and uneven shine. Only that strip is sampled, along the gun and mirrored (no seam), the mirror lines shifted off the gun's centre line (on it, a mirrored scratch read as a mark). Colour is brightness only: the plate's blue never reaches the gun.
+
+**Gate: the gun, not the kind alone.** Soldiers' guns are kind metal too and share the program. A new uniform `uGun` (`material.userData.uGun`, 0 by default) is 1 only on the first-person gun material (`viewgun.ts`, the material of `gun`, `spare`, `mag`, `part`, `part2`; never the hands, figures, third-person guns, crates or animals). Everything below, and BL-196's finish, is inside `uGun > 0`.
+
+**Shader** (`GUN_LOOK` in `surface.ts`; samplers `tGunD` (sRGB), `tGunR` and, for the normal, `tMet`, triplanar from the object position like the wood; kinds metal and rail unless said):
+
+| Item | Starting value |
+|---|---|
+| Sampling (amended 2026-12-26, frame cost) | colour and roughness: one isotropic fetch each at the pixel's mip level, on the face's own axis (no triplanar blend); six anisotropic fetches made the frame 1.97 times as long (Kestrel). Amended 2026-12-26 (review): the mip level follows the geometric mean of the two screen derivatives, not the smaller one, which shimmered on slanted faces |
+| Tile scale of the maps (amended 2026-12-26) | 2.5 tiles per metre (one tile 0.4 m); u = the joint-free strip 0.32 to 0.76, mirrored |
+| Colour (amended 2026-12-26) | token, 0.6 of the way to its own grey, x ratio^1.8 x lift 1.6 (the lift falls to 1.0 on the light handle steel); ratio = the scan's brightness / its mean, clamped 0.45 to 1.6. Polymer: token x 1.55 x (1 + 0.6 x edge), no map. Amended 2026-12-26 (review): a strongly coloured token (saturation in linear rgb above `keepColour` 0.75: brass only, on the side-saddle shells, belt links, stripper clip and loading shell) keeps its colour: no 0.6 to grey, no worn-edge colour mix, no grey edge of BL-104; brightness, lift, roughness and metalness as the other metal |
+| Roughness | 0.38 x ratio^1.8 of the roughness map (same clamp), clamped 0.22 to 0.70 |
+| Metalness | 0.7 (figures keep 0.55) |
+| Normal | `blue_metal_plate`'s normal map (the sampler `tMet`) at strength 1.0, on the same strip and scale |
+| Shine that moves with view | `envMapIntensity` 1.2 on the gun material (figures 0.45), plus a glint 0.25 (wood 0.07) x pow(max(dot(r, L), 0), 24), r the reflected view ray in world space, L = normalize(0.4, 0.74, 0.54); no time uniform |
+| Edge factor | smoothstep(0.03, 0.25, 1 - max(abs(object normal))) x smoothstep(0.35, 0.75, bn(object position x 60)): the rounded and chamfered faces, broken by noise |
+| Worn edge | colour mix to bare steel 0x8a8a86 by 0.6 x edge, roughness 0.3 where worn |
+
+The charging handle keeps `HANDLE_STEEL` (BL-151 readability). Token constants do not change, so the look tests of BL-102 hold.
+
+**The butt end** is no longer a flat black rectangle: the butt detail of BL-198.
+
+**Loading.** (Amended 2026-12-26.) `FIGURE_FILES` gains `gunD` and `gunR`, the world's files (one `Texture` for the world and the gun), loaded as an optional group of their own with the 2,000 ms limit of the wood pair; on failure one `console.warn` and flat 1 x 1 stand-ins (ratio 1): the game loads and the gun keeps lift, shine and wear. With the whole set missing the game loads as today.
+
+Acceptance:
+- (amended 2026-12-26) `surface.test.ts › GUN_LOOK holds the gun numbers, the patched shader has uGun, tGunD and tGunR, uGun is 0 on a new figureMaterial, and every gun rule is behind uGun (BL-196, BL-197)` and the amended uniform-list line (adds `gunWorn`, `tGunD`, `tGunR`, `uGun`)
+- (amended 2026-12-26) `surface.test.ts › brass keeps its colour on the first-person gun: a token more saturated than GUN_LOOK.keepColour gets no neutral, no worn grey and no grey edge, and only brass of the metal tokens is that saturated (BL-197)` and `› the gun metal's mip level is the geometric mean of the two derivatives, not the smaller one, which shimmered at a slant (BL-197)`
+- (amended 2026-12-26) `viewgun.test.ts › a first-person gun has one trigger: the box trigger of the near and far gun is left out where the curved one is drawn (BL-198)`
+- `viewgun.test.ts › uGun is 1 and envMapIntensity 1.2 on the gun meshes' material only; the hands material has 0 and 0.45`
+- (amended 2026-12-26) `textures.test.ts › loadFigureDetail({ loader: stub }) gives the 9 textures ...`: a failed or slow gun metal group leaves the set without `gunD` and `gunR`; the world and the figure loaders share the plate's three textures. The file table, `content.test.ts` and the guns folder are unchanged.
+- `look.browser.test.ts › the first-person Kestrel pixels change when uGun is set and a third-person soldier's gun pixels do not`, and no new program is compiled after the precompile
+- Not a test: the owner's look; the real GPU is not measured.
+
+### BL-198 Guns: shape detail on the first-person gun, its triangle limits and its frame cost
+P1 · Proposed (the owner's words are Decided 2026-12-26; every number is a starting value) · BL-13, BL-100, BL-118, BL-130, BL-131, BL-151, BL-155
+
+More detail, built in code, **first person only** (tier 2 or `c.fp`); near and far guns are byte-identical. No new mesh, no new material, no model file, original design, no marks. Camera side is the gun's left (x below 0) and top: ports and levers are put there. Each detail part carries `userData.detail = <name>`; `GUN_DETAILS: Record<GunClass, string[]>` (exported by `gunparts.ts`) lists the names of this table. "Rounded" means receiver corner radius at least 2.5 mm with 3 segments; "pins" are bolt heads with a slot.
+
+| Class | Detail names and content |
+|---|---|
+| rifle | `edges` rounded receiver; `port` ejection port with lip; `pins` 6; `grooves` 2 along the receiver; `sights` rear ring and front ears; `guard` rounded guard, curved trigger; `magazine` 5 ribs along the curve and a floor lip; `butt` |
+| stamped | `cover` 4 dust-cover ribs; `pins` 10 rivets; `lever` selector on the left; `sights` rear notch, hooded front post; `magazine` 3 ribs a side on the curve; `slits` compensator; `butt` 2 screws and rim |
+| marksman | `edges`, `port`, `pins` 4, `turrets` knurls, `rings` screws, `guard`, `magazine` ribs, `butt` |
+| sniper | `edges`, `bolt` shroud rings, `pins` 4, `turrets`, `lens` rims, `flutes` 6, `guard`, `butt` |
+| boltsniper | `port`, `pins` 8, `rail` 12 slots, `magazine` ribs, `flutes` 6, `slits` brake, `guard`, `butt` |
+| smg | `edges`, `port`, `pins` 4, `grooves` shroud rings, `sights` ring, `guard`, `magazine` side ribs, `butt` |
+| shotgun | `port` loading gate frame, `pins` 4, `sights` round bead and rear notch, `grooves` 8 on the forend, `band` barrel clamp with screw, `guard`, `butt` |
+| lmg | `cover` ribs and hinge pins, `rivets` 8, `box` stamped ribs and latch, `sights` ring, `band` barrel, `guard`, `butt` |
+| launcher | `rivets` on the four bands, `sights` apertures, `guard`, `endcap` concentric rings and 8 screws on the rear disc |
+| pistol | `port` on top left, `grooves` slide top, `sights` notch and post, `pins` takedown pin and release lever, `guard` rounded, curved trigger, `grip` stippling grooves |
+| heavypistol | `grooves` 8 slide serrations, `port`, `pins` grip screws, `sights` notch, `guard` curved trigger |
+
+`butt` (every class with a stock): the rear face gets a metal rim, at least 4 ribs or grooves in the pad and 2 screws, so it is not one flat dark face. It may stand out at most 2.5 mm behind z 0, inside |x| 0.026. A detail on a moving part takes that part's mover tag. The distance, in-view, stock, glove and floating-part rules of BL-100 and BL-151 hold.
+
+**Limits.** Meshes and draw calls unchanged (BL-155: 4 to 7 at rest). Triangles per class, first person with hands (replaces "baseline plus 130"): at least today's total plus 300 and at most today's total plus 2,500. Today: rifle 7,592; smg 5,338; shotgun 4,834; marksman 6,002; sniper 5,548; lmg 5,574; launcher 4,124; pistol 3,726; stamped 4,408; heavypistol 3,904; boltsniper 4,876. Also total at most 12,000, `gun` 900 to 6,000, `spare` 100 to 2,200, `hands` plus `support` 2,000 to 3,000. Only one first-person gun is drawn.
+
+**Frame cost.** New `scripts/gun-frame-cost.mjs` (headless, software GL, 1280 x 720, the player alone, Kestrel and then AK-47 held at rest, median of 12 frames, 3 runs) run on the commit before the gun work and after it, same machine, same session: the ratio after / before of each gun is **at most 1.15**. A ratio only; no real GPU is measured. Over the limit: drop triangles first, then the glint. **Measured 2026-12-26** (software GL, against commit 6c6db0a, 3 runs): Kestrel 1.14 (95 to 108 ms), AK-47 1.11 (84 to 94 ms). Triangles added per class: 552 (pistol) to 2,476 (launcher).
+
+Acceptance:
+- `viewgun.test.ts › for each of the 11 classes every name of GUN_DETAILS is on at least one first-person part and on no near or far part`
+- `viewgun.test.ts › for each of the 11 classes the group's triangles are at least today's total plus 300 and at most plus 2,500, total at most 12,000, gun 900 to 6,000, spare 100 to 2,200` (replaces the baseline-plus-130 line at about :76 to :114 and its pinned sums for the heavypistol, boltsniper and pistol)
+- `viewgun.test.ts › mover contents (BL-155) ...` (all triangle counts and boxes re-pinned from the build)
+- `viewgun.test.ts › the heavypistol (BL-130) ...` (900 to 4,000) and `... the boltsniper (BL-131) ...` (`gun` 900 to 4,500, `spare` 700 to 2,200)
+- `viewgun.test.ts › draw calls at rest per class` (unchanged, about :396) and `› every first-person gun lies inside the view on a 3.9:1 window` (unchanged)
+- `viewgun.test.ts › the butt end of every class with a stock has metal vertices and at least 4 distinct rib heights within 2.5 mm of z 0`
+- `guns.test.ts › near and far guns are unchanged: the hash of positions, colours and kinds of each of the 11 classes at both levels equals the value taken before this work`
+- `gunparts` floating-part check of `guns.test.ts` at level fp (unchanged, must pass)
+- (amended 2026-12-26) The "parts too small for geometry" tests of BL-118, BL-130 and BL-131 skip the parts named by `userData.detail`: this requirement draws screws, grooves and slits in first person.

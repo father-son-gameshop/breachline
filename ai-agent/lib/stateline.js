@@ -17,6 +17,7 @@ export function stateLine(v) {
       ...v.bots.map((b) => ({ id: b.id, team: b.team, pos: roundPos(b.pos), alive: b.alive, hp: Math.round(b.hp), armour: Math.round(b.armour), ...ammoOf(b), state: b.state, guardSlot: b.guardSlot ?? null, hold: (v.brains?.bots?.[b.id]?.holdUntil ?? 0) > v.tick })),
     ],
     points: v.points,
+    ...(v.round ? { round: { n: v.round.n, freeze: v.round.freeze > 0, wins: v.round.wins } } : {}), // BL-214, BL-215
     pickups: (v.pickups ?? []).length,
     // BL-140, BL-147, BL-148, C14: the animals the page reports ([] on a map without); the robot's decisions never read them, the log does (`targetId`: the soldier the Raker locked)
     animals: (v.animals ?? []).map((a) => ({ id: a.id, kind: a.kind, pos: roundPos(a.pos), hp: Math.round(a.hp), targetId: a.targetId ?? null })),

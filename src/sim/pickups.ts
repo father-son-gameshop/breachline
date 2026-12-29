@@ -16,8 +16,8 @@ export function stepRefill(state: SimState, events: SimEvent[]): void {
     if ((s === p.slot ? p.mag : p.mags[s]!) > 0 || p.reserve[s]! > 0) p.refill[s] = 0
     else if (p.refill[s] === 0) p.refill[s] = ticks(AMMO.refillSeconds)
     else if (--p.refill[s] === 0) {
-      if (s === p.slot) p.mag = magFor(p, gun)
-      else p.mags[s] = magFor(p, gun)
+      if (s === p.slot) p.mag = magFor(p, gun, s)
+      else p.mags[s] = magFor(p, gun, s)
       p.reserve[s] = GUNS[gun]!.reserve
       events.push({ type: 'refill', tick: state.tick, actorId: p.id, weapon: gun })
     }

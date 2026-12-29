@@ -205,7 +205,7 @@ interface View {
 export interface ActorViews {
   group: THREE.Group
   /** Advances each figure's swing phase by `dtSec` (default 0) and poses every figure from `state`. */
-  update(state: SimState, dtSec?: number, events?: SimEvent[]): void
+  update(state: SimState, dtSec?: number, events?: SimEvent[], hide?: number | null): void
   /** Swing phase of an actor in cycles (0 for an actor never seen walking). */
   swingPhase(id: number): number
   /** The weapon pivot of an actor's figure (BL-115 S1), or undefined for an actor never seen. */
@@ -325,12 +325,12 @@ function legTurn(a: Actor): { yaw: number; sign: 1 | -1 } {
  * lowest actor id); a figure inside the set leaves it only when another is nearer than it by 1 m, and a figure outside enters a free place at once or
  * swaps with the farthest member when it is nearer by 1 m. Dead figures are not counted. The blob shadows go to the `AIM.blob.count` nearest living grounded figures.
  */
-function rank(state: SimState, views: Map<number, View>, nearMax: number, wantBlobs: boolean, far: number): { levels: Map<number, Lod>; blobIds: Set<number>; dist: Map<number, number> } {
+function rank(state: SimState, views: Map<number, View>, nearMax: number, wantBlobs: boolean, far: number, eye: Vec3): { levels: Map<number, Lod>; blobIds: Set<number>; dist: Map<number, number> } {
   const dist = new Map<number, number>()
   const levels = new Map<number, Lod>()
   const near: Actor[] = []
   for (const a of state.bots) {
-    const d = Math.hypot(a.pos[0] - state.player.pos[0], a.pos[1] - state.player.pos[1], a.pos[2] - state.player.pos[2])
+    const d = Math.hypot(a.pos[0] - eye[0], a.pos[1] - eye[1], a.pos[2] - eye[2])
     dist.set(a.id, d)
     const v = views.get(a.id)
     const prev: Lod | null = v && v.wasAlive ? v.lod : null // null: pick fresh by the start rule
@@ -395,7 +395,7 @@ export function createActorViews(envMap: THREE.Texture | null = null, detail: Fi
       env = map
       for (const v of views.values()) v.material.envMap = map
     },
-    update(state, dtSec = 0, events = []) {
+    update(state, dtSec = 0, events = [], hide = null) {
       // BL-115 S5, S6: the hit flinch and the fall away from the shooter or the blast, from this frame's events and the state at its end
       const blasts = new Map<number, Vec3>()
       if (MOTION.enabled) for (const ev of events) if (ev.type === 'explosion' && ev.pos) blasts.set(ev.tick, ev.pos)
@@ -417,7 +417,7 @@ export function createActorViews(envMap: THREE.Texture | null = null, detail: Fi
         }
       }
       const far = viewDistance(state.mapId)
-      const { levels, blobIds, dist } = rank(state, views, options.nearMax ?? (NEAR_CAP_MAPS.includes(state.mapId) ? NEAR_MAX : Infinity), MOTION.enabled && blobs !== null, far)
+      const { levels, blobIds, dist } = rank(state, views, options.nearMax ?? (NEAR_CAP_MAPS.includes(state.mapId) ? NEAR_MAX : Infinity), MOTION.enabled && blobs !== null, far, state.bots.find((b) => b.id === hide)?.pos ?? state.player.pos) // a spectator looks from the watched teammate
       let blobCount = 0
       for (const a of state.bots) {
         let v = views.get(a.id)
@@ -502,6 +502,7 @@ export function createActorViews(envMap: THREE.Texture | null = null, detail: Fi
         const gunClass = gunClassOf(a.weapon)
         const gun = v.gun
         const gunLod = gunLodOf(v.lod)
+        gun.visible = a.alive // BL-208: a dead soldier's gun lies on the ground
         if (gun.userData.gunClass !== gunClass || gun.userData.gunLod !== gunLod) { // only when the class or the level changed
           const mount = GUN_MOUNT[gunClass]
           gun.userData.gunClass = gunClass
@@ -512,6 +513,7 @@ export function createActorViews(envMap: THREE.Texture | null = null, detail: Fi
           Object.assign(v.parts.gun, { first: 0, count: gun.geometry.getAttribute('position').count })
           v.parts.gun.pivot.set(...mount.pos)
         }
+        if (a.id === hide) v.root.visible = false // BL-217: the camera is in his head; posed all the same, so his muzzle stays where it is
       }
       if (blobs) {
         blobs.count = blobCount

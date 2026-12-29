@@ -10,7 +10,7 @@ const REACTION_DECISIONS = 3
 const TURN_PER_DECISION = 25
 const AIM_ERROR_YAW = 4
 const AIM_ERROR_PITCH = 3
-const BUTTONS = ['fire', 'ads', 'sprintToggle', 'crouch', 'jump', 'reload', 'weapon1', 'weapon2', 'weapon3']
+const BUTTONS = ['fire', 'ads', 'sprintToggle', 'crouch', 'jump', 'reload', 'weapon1', 'weapon2', 'weapon3', 'interact']
 
 const flat = (a, b) => Math.hypot(a[0] - b[0], a[2] - b[2])
 const wrap = (a) => Math.atan2(Math.sin(a), Math.cos(a))
@@ -38,6 +38,7 @@ export function newMemory(seed) {
     crateTicks: 0,
     crateStuck: 0,
     skipCrates: [], // ids of crates given up on for the rest of this life
+    interactPressed: false, // E was pressed at the last decision (BL-208: never two in a row)
   }
 }
 
@@ -104,13 +105,29 @@ function crateGoal(p, view, mem) {
 }
 
 /**
+ * BL-208 robot rule: press E for one decision when the reserve of the gun in hand is at most a quarter of its starting reserve and the gun E would
+ * take (the nearest within 1.2 m, a tie to the lowest id) has more rounds than the gun in hand. It does not walk to a gun.
+ */
+function wantsGun(p, view, mem) {
+  let best = null
+  let bestD = 1.2 + 1e-9
+  for (const g of view.guns ?? []) {
+    const d = Math.hypot(g.pos[0] - p.pos[0], g.pos[1] - p.pos[1], g.pos[2] - p.pos[2])
+    if (best ? d < bestD : d <= bestD) [best, bestD] = [g, d]
+  }
+  const reserve = (p.reserve ?? [])[p.slot]
+  mem.interactPressed = !mem.interactPressed && !(p.switchLock > 0) && best !== null && reserve <= 0.25 * RESERVE[p.weapon] && best.mag + best.reserve > p.mag + reserve
+  return mem.interactPressed
+}
+
+/**
  * BL-122 robot rule: reload when the magazine of the gun in hand is empty or at most a quarter of its effective size (in a fight too), and the
  * reserve of that slot is above 0 and no reload is under way. The Extended mag (+50 percent, slot 1 only) is part of the effective size.
  * The sim reloads on a press edge only and ignores a press during the 24-tick switch lock, so the robot does not press then, and after a press that
  * started no reload it lets go of the key for one decision (`mem.reloadPressed`) so the next press is a new edge.
  */
 function wantsReload(p, mem, inView) {
-  const size = p.attachment === 'extmag' && p.slot === 0 ? Math.floor(MAG[p.weapon] * 1.5) : MAG[p.weapon]
+  const size = p.attachment === 'extmag' && p.slot === 0 && (!p.ownLoadout || p.ownLoadout.primary === p.weapon) ? Math.floor(MAG[p.weapon] * 1.5) : MAG[p.weapon]
   // a per-shell gun in a fight is reloaded only when empty: a started reload is cut short by the next shot (BL-53), so the robot fired and interrupted itself
   const low = !p.reloading && (p.reserve ?? [])[p.slot] > 0 && (p.mag === 0 || (p.mag <= size / 4 && !(inView && PER_SHELL.includes(p.weapon))))
   if (!low || p.switchLock > 0) {
@@ -132,16 +149,24 @@ export function decide(view, mem, nav) {
   const buttons = Object.fromEntries(BUTTONS.map((b) => [b, false]))
   const input = { moveX: 0, moveZ: 0, yaw: p.yaw, pitch: p.pitch, buttons }
   const names = []
-  if (!p.alive) return { input, names }
+  if (!p.alive || view.round?.freeze > 0) return { input, names } // BL-215: held in the freeze; no trail, so no false 'stuck'
   names.push(p.weapon)
   if (p.sprinting) names.push('sprint')
   if (p.stance === 'slide') names.push('slide')
   if (p.stance === 'crouch') names.push('crouch')
   if (p.ads) names.push('ads')
 
+  // BL-208: comes before the dry switch and the reload, and that decision presses no weapon key and no R
+  const take = wantsGun(p, view, mem)
+  if (take) {
+    buttons.interact = true
+    mem.reloadPressed = false
+    names.push('interact')
+  }
+
   // BL-75: a dry gun (magazine and reserve both 0) is put away before anything else, for another slot that still has rounds (a loaded magazine first)
   const spare = [0, 1, 2].filter((s) => s !== p.slot && ((p.mags ?? [])[s] > 0 || (p.reserve ?? [])[s] > 0))
-  if (p.mag === 0 && (p.reserve ?? [])[p.slot] === 0 && spare.length > 0 && !(p.switchLock > 0)) {
+  if (!take && p.mag === 0 && (p.reserve ?? [])[p.slot] === 0 && spare.length > 0 && !(p.switchLock > 0)) {
     buttons[`weapon${(spare.find((s) => p.mags?.[s] > 0) ?? spare[0]) + 1}`] = true
     names.push('switch')
   }
@@ -167,7 +192,7 @@ export function decide(view, mem, nav) {
     input.pitch = p.pitch + Math.max(-lim, Math.min(lim, dPitch))
     const onTarget = Math.abs(dYaw) <= lim && Math.abs(dPitch) <= lim
     const reacted = mem.n - mem.acquiredAt >= REACTION_DECISIONS
-    if (wantsReload(p, mem, true)) {
+    if (!take && wantsReload(p, mem, true)) {
       buttons.reload = true
       names.push('reload')
     } else if (p.mag === 0) {
@@ -194,7 +219,7 @@ export function decide(view, mem, nav) {
 
   mem.target = null
   // No enemy in sight: reload if low, then walk the waypoint graph, sprinting, jumping and sliding now and then.
-  if (wantsReload(p, mem, false)) {
+  if (!take && wantsReload(p, mem, false)) {
     buttons.reload = true
     names.push('reload')
   }

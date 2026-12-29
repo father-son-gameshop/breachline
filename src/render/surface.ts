@@ -14,6 +14,8 @@ export type MkName = keyof typeof MK
 
 /** The `uDetail` uniform of a figure material (made by `figureMaterial`, 0 or 1): the one place that reads it out of `userData`. */
 export const detailUniform = (m: THREE.Material): { value: number } => m.userData.uDetail as { value: number }
+/** The `uGun` uniform: 1 on the first-person gun material only (BL-197), 0 on every other figure material. */
+export const gunUniform = (m: THREE.Material): { value: number } => m.userData.uGun as { value: number }
 
 /** The four camo tones of each team (sRGB hex): Meridian grey-green, Ashfall arid tan (the first two moved to keep the carrier readable, BL-98). */
 export const CAMO_TOKENS: Record<Team, [number, number, number, number]> = {
@@ -32,6 +34,37 @@ export const MK_LOOK: Record<MkName, { roughness: number; metalness: number }> =
   rail: { roughness: 0.45, metalness: 0.55 },
   leather: { roughness: 0.78, metalness: 0 },
   wood: { roughness: 0.55, metalness: 0 }, // a satin lacquer (BL-124); no roughness map is used
+}
+
+/**
+ * The first-person gun only (BL-196, BL-197), behind the uniform `uGun`: gun metal from the colour and roughness of the `blue_metal_plate` scan (brightness
+ * only, so the gun keeps its token colour), worn bright edges, a glint that moves with the view, and oiled walnut. `strip` is the part of the scan's u axis
+ * that has no plate joint; it runs along the gun and is mirrored, so it has no seam either.
+ */
+export const GUN_LOOK = {
+  perMetre: 2.5,
+  strip: { from: 0.32, width: 0.44 },
+  /** How far the colour follows the scan's brightness, and the lift of a dark token (a light steel token is not lifted). */
+  colour: 1,
+  /** The brightness and roughness ratios are raised to this power, so the scan's wear reads at arm's length; `neutral` takes the blue out of the dark tokens. */
+  contrast: 1.8,
+  neutral: 0.6,
+  lift: 1.6,
+  polyLift: 1.55,
+  roughness: 0.38,
+  roughMin: 0.22,
+  roughMax: 0.7,
+  metalness: 0.7,
+  envMapIntensity: 1.2,
+  glint: 0.25,
+  glintPower: 24,
+  wornColour: 0x8a8a86,
+  wornMix: 0.6,
+  wornRoughness: 0.3,
+  /** A token more saturated than this (linear rgb, 0 to 1) keeps its colour: brass gets no `neutral`, no worn grey and no grey edge. */
+  keepColour: 0.75,
+  /** `figure` is the strength of the broad dark and light bands drawn along the gun over the scan's fine grain; `glint` is the oil's shine. */
+  wood: { grain: 1.8, darken: 0.8, figure: 0.9, glint: 0.07, roughness: 0.3, wornColour: 1.6, wornRoughness: 0.7 },
 }
 
 /** One row of molle webbing every 38 mm in y. (Rail teeth are geometry on the guns, BL-99: the shader draws none.) */
@@ -59,6 +92,7 @@ float bfbm(vec3 p) { return 0.55 * bn(p) + 0.3 * bn(p * 2.03 + 7.1) + 0.15 * bn(
 
 const FRAG_EXTRA = /* glsl */ `
 uniform vec3 camo0; uniform vec3 camo1; uniform vec3 camo2; uniform vec3 camo3;
+uniform vec3 gunWorn;
 vec3 blPerturb(vec3 surf_pos, vec3 surf_norm, vec2 dHdxy, float fd) {
   vec3 vSigmaX = normalize(dFdx(surf_pos)); vec3 vSigmaY = normalize(dFdy(surf_pos));
   vec3 R1 = cross(vSigmaY, surf_norm); vec3 R2 = cross(surf_norm, vSigmaX);
@@ -122,10 +156,35 @@ export function detailKindGlsl(packOfKind: Record<MkName, FigurePack | null> = F
 const WOOD_MEAN_LOD = 10
 const W = FIGURE_DETAIL.woodAxes
 /** The image axes of a wood projection in place of the plain ones: `wd` is true on kind wood. */
-const axes = (v: string, plain: string, wood: string): string => `(wd ? ${v}.${wood} : ${v}.${plain})`
+const axes = (v: string, plain: string, wood: string): string => `(ga ? ${v}.${wood} : ${v}.${plain})`
 const DETAIL_FRAG = /* glsl */ `
 uniform sampler2D tFab; uniform sampler2D tWeb; uniform sampler2D tLea; uniform sampler2D tPoly; uniform sampler2D tMet; uniform sampler2D tWood; uniform sampler2D tWoodD; uniform float uDetail;
+uniform sampler2D tGunD; uniform sampler2D tGunR; uniform float uGun;
 ${detailKindGlsl()}
+bool blIsMetal(float k) { return k > 3.5 && k < 4.5 || k > 6.5 && k < 7.5; }
+float blLum(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
+float blSat(vec3 c) { float hi = max(max(c.r, c.g), c.b); return (hi - min(min(c.r, c.g), c.b)) / max(hi, 0.0001); }
+// the joint-free strip of the metal scan along u, mirrored: the derivatives flip with it, so the tangent frame stays right
+void blStrip(inout vec2 u, inout vec2 ux, inout vec2 uy) {
+  float t = fract(u.x * ${lit(0.5 / GUN_LOOK.strip.width)} + 0.27); // the offset keeps the mirror lines off the gun's centre line
+  float sg = t < 0.5 ? -1.0 : 1.0;
+  u.x = ${lit(GUN_LOOK.strip.from)} + ${lit(GUN_LOOK.strip.width)} * abs(t * 2.0 - 1.0);
+  ux.x *= sg; uy.x *= sg;
+}
+// one isotropic fetch at the mip level of the pixel: an anisotropic textureGrad per map and projection cost twice the frame (BL-198)
+vec2 blGunTexel(vec2 u, vec2 ux, vec2 uy) {
+  blStrip(u, ux, uy);
+  float lod = 0.5 * log2(max(sqrt(dot(ux, ux) * dot(uy, uy)) * ${lit(1 << (2 * WOOD_MEAN_LOD))}, 1.0));
+  return vec2(blLum(textureLod(tGunD, u, lod).rgb), textureLod(tGunR, u, lod).g);
+}
+/** The brightness and the roughness of the metal scan at this point, each divided by the mean of its map (1.0 with the flat stand-ins). The face's own axis alone: no blend. */
+vec2 blGunMaps() {
+  vec3 q = vBlO * ${lit(GUN_LOOK.perMetre)}; vec3 qx = dFdx(q); vec3 qy = dFdy(q);
+  vec3 w = abs(vBlN);
+  vec2 s = w.x > w.y && w.x > w.z ? blGunTexel(q.${W.x}, qx.${W.x}, qy.${W.x}) : w.y > w.z ? blGunTexel(q.${W.y}, qx.${W.y}, qy.${W.y}) : blGunTexel(q.${W.z}, qx.${W.z}, qy.${W.z});
+  vec2 mean = vec2(blLum(textureLod(tGunD, vec2(0.5), ${lit(WOOD_MEAN_LOD)}).rgb), textureLod(tGunR, vec2(0.5), ${lit(WOOD_MEAN_LOD)}).g);
+  return clamp(s / max(mean, vec2(0.004)), vec2(0.45), vec2(1.6));
+}
 vec3 blWoodAlbedo(float k) {
   vec3 q = vBlO * ${lit(PER.wood)}; vec3 qx = dFdx(q); vec3 qy = dFdy(q);
   if (k < 8.5 || k > 9.5) return vec3(1.0);
@@ -143,7 +202,8 @@ vec3 blTbn(vec3 p0, vec3 p1, vec3 N, vec2 st0, vec2 st1, vec3 mapN) {
   return normalize(mat3(T * sc, B * sc, N) * mapN);
 }
 vec3 blDetailNormal(vec3 N, float k, vec3 viewPos) {
-  float s = blScale(k);
+  bool gm = uGun > 0.0 && blIsMetal(k); // gun metal: the same plate at 4 tiles a metre, along the gun (BL-197)
+  float s = gm ? ${lit(GUN_LOOK.perMetre)} : blScale(k);
   // every derivative first: s differs per pixel (the lens has no pack), and a derivative after a divergent return is undefined
   vec3 q = vBlO * s; vec3 qx = dFdx(q); vec3 qy = dFdy(q);
   vec3 p0 = dFdx(viewPos); vec3 p1 = dFdy(viewPos);
@@ -151,10 +211,11 @@ vec3 blDetailNormal(vec3 N, float k, vec3 viewPos) {
   vec3 w = pow(abs(normalize(vBlN)), vec3(6.0)); w /= (w.x + w.y + w.z);
   bool wd = k > 8.5 && k < 9.5; // wood: its own image axes, grain along the gun (BL-124)
   float amp = uDetail * (k > 2.5 && k < 3.5 ? ${lit(FIGURE_DETAIL.strength.poly)} : wd ? ${lit(FIGURE_DETAIL.strength.wood)} : ${lit(FIGURE_DETAIL.strength.other)});
+  bool ga = wd || gm;
   vec3 dn = vec3(0.0);
-  if (w.x > 0.02) { vec2 u = ${axes('q', 'zy', W.x)}; vec2 ux = ${axes('qx', 'zy', W.x)}; vec2 uy = ${axes('qy', 'zy', W.x)}; vec3 m = blSampleK(k, u, ux, uy); m.xy *= amp; dn += w.x * (blTbn(p0, p1, N, ux, uy, m) - N); }
-  if (w.y > 0.02) { vec2 u = ${axes('q', 'xz', W.y)}; vec2 ux = ${axes('qx', 'xz', W.y)}; vec2 uy = ${axes('qy', 'xz', W.y)}; vec3 m = blSampleK(k, u, ux, uy); m.xy *= amp; dn += w.y * (blTbn(p0, p1, N, ux, uy, m) - N); }
-  if (w.z > 0.02) { vec2 u = ${axes('q', 'xy', W.z)}; vec2 ux = ${axes('qx', 'xy', W.z)}; vec2 uy = ${axes('qy', 'xy', W.z)}; vec3 m = blSampleK(k, u, ux, uy); m.xy *= amp; dn += w.z * (blTbn(p0, p1, N, ux, uy, m) - N); }
+  if (w.x > 0.02) { vec2 u = ${axes('q', 'zy', W.x)}; vec2 ux = ${axes('qx', 'zy', W.x)}; vec2 uy = ${axes('qy', 'zy', W.x)}; if (gm) blStrip(u, ux, uy); vec3 m = blSampleK(k, u, ux, uy); m.xy *= amp; dn += w.x * (blTbn(p0, p1, N, ux, uy, m) - N); }
+  if (w.y > 0.02) { vec2 u = ${axes('q', 'xz', W.y)}; vec2 ux = ${axes('qx', 'xz', W.y)}; vec2 uy = ${axes('qy', 'xz', W.y)}; if (gm) blStrip(u, ux, uy); vec3 m = blSampleK(k, u, ux, uy); m.xy *= amp; dn += w.y * (blTbn(p0, p1, N, ux, uy, m) - N); }
+  if (w.z > 0.02) { vec2 u = ${axes('q', 'xy', W.z)}; vec2 ux = ${axes('qx', 'xy', W.z)}; vec2 uy = ${axes('qy', 'xy', W.z)}; if (gm) blStrip(u, ux, uy); vec3 m = blSampleK(k, u, ux, uy); m.xy *= amp; dn += w.z * (blTbn(p0, p1, N, ux, uy, m) - N); }
   return normalize(N + dn);
 }
 `
@@ -163,7 +224,7 @@ vec3 blDetailNormal(vec3 N, float k, vec3 viewPos) {
 const EDGE_WEAR = /* glsl */ `
 {
   float ew = smoothstep(0.035, 0.14, length(fwidth(vNormal)));
-  if (blK > 3.5 && blK < 4.5 || blK > 6.5 && blK < 7.5) diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.5, 0.5, 0.48), 0.4 * ew);
+  if (!blKeep && (blK > 3.5 && blK < 4.5 || blK > 6.5 && blK < 7.5)) diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.5, 0.5, 0.48), 0.4 * ew);
   else if (blK > 2.5 && blK < 3.5) diffuseColor.rgb *= 1.0 + 0.45 * ew;
 }
 `
@@ -182,13 +243,41 @@ if (blK < 0.5) {
   cc = mix(cc, camo3, smoothstep(0.66, 0.69, bfbm(vBlO * 30.0 + 5.0)));
   diffuseColor.rgb *= cc;
 }
-if (uDetail > 0.0) diffuseColor.rgb *= blWoodAlbedo(blK); // kind wood only (BL-124); 1.0 on every other kind
+bool blGm = uGun > 0.0 && blIsMetal(blK);
+vec2 blGunS = vec2(1.0);
+bool blKeep = blGm && blSat(diffuseColor.rgb) > ${lit(GUN_LOOK.keepColour)}; // brass stays gold (read before the gun rules change the colour)
+float blWorn = 0.0;
+if (uGun > 0.0) {
+  blGunS = blGunMaps();
+  // worn edges: the rounded and chamfered faces (not facing one axis), broken up by noise
+  blWorn = smoothstep(0.03, 0.25, 1.0 - max(max(abs(vBlN.x), abs(vBlN.y)), abs(vBlN.z))) * smoothstep(0.35, 0.75, bn(vBlO * 60.0));
+}
+if (uDetail > 0.0) {
+  vec3 wa = blWoodAlbedo(blK); // kind wood only (BL-124); 1.0 on every other kind
+  if (uGun > 0.0 && blK > 8.5 && blK < 9.5) wa = max(1.0 + ${lit(GUN_LOOK.wood.grain)} * (wa - 1.0), 0.15) * ${lit(GUN_LOOK.wood.darken)} * max(1.0 + ${lit(GUN_LOOK.wood.figure)} * (2.0 * bfbm(vBlO * vec3(55.0, 80.0, 9.0)) - 1.0), 0.45) * (1.0 + ${lit(GUN_LOOK.wood.wornColour - 1)} * blWorn);
+  diffuseColor.rgb *= wa;
+}
+if (blGm) {
+  float lift = mix(${lit(GUN_LOOK.lift)}, 1.0, smoothstep(0.1, 0.3, blLum(diffuseColor.rgb)));
+  blGunS = pow(blGunS, vec2(${lit(GUN_LOOK.contrast)}));
+  diffuseColor.rgb = mix(diffuseColor.rgb, vec3(blLum(diffuseColor.rgb)), blKeep ? 0.0 : ${lit(GUN_LOOK.neutral)});
+  diffuseColor.rgb *= mix(1.0, blGunS.x, ${lit(GUN_LOOK.colour)}) * lift;
+  diffuseColor.rgb = mix(diffuseColor.rgb, gunWorn, blKeep ? 0.0 : ${lit(GUN_LOOK.wornMix)} * blWorn);
+} else if (uGun > 0.0 && blK > 2.5 && blK < 3.5) diffuseColor.rgb *= ${lit(GUN_LOOK.polyLift)} * (1.0 + 0.6 * blWorn);
 diffuseColor.rgb *= mix(0.86, 1.06, bn(vBlO * 9.0)); // dirt and fade
 if (blK > 2.5 && blK < 4.5) diffuseColor.rgb *= 1.0 + 0.35 * smoothstep(0.82, 0.97, bn(vBlO * 70.0)); // scuffed edges
 ${EDGE_WEAR}`
 
-const ROUGH = /* glsl */ `roughnessFactor = ${pick((n) => MK_LOOK[n].roughness)};`
-const METAL = /* glsl */ `metalnessFactor = ${pick((n) => MK_LOOK[n].metalness)};`
+const ROUGH = /* glsl */ `roughnessFactor = ${pick((n) => MK_LOOK[n].roughness)};
+if (blGm) roughnessFactor = mix(clamp(${lit(GUN_LOOK.roughness)} * blGunS.y, ${lit(GUN_LOOK.roughMin)}, ${lit(GUN_LOOK.roughMax)}), ${lit(GUN_LOOK.wornRoughness)}, blWorn);
+else if (uGun > 0.0 && blK > 8.5) roughnessFactor = mix(${lit(GUN_LOOK.wood.roughness)}, ${lit(GUN_LOOK.wood.wornRoughness)}, blWorn);`
+const METAL = /* glsl */ `metalnessFactor = ${pick((n) => MK_LOOK[n].metalness)};
+if (blGm) metalnessFactor = ${lit(GUN_LOOK.metalness)};`
+// the glint: a highlight where the reflected view ray meets a fixed direction of the world, so it travels over the metal as the player turns
+const GLINT = /* glsl */ `if (blGm || uGun > 0.0 && blK > 8.5) {
+  vec3 rw = inverseTransformDirection(reflect(-normalize(vViewPosition), normal), viewMatrix);
+  reflectedLight.indirectSpecular += vec3((blGm ? ${lit(GUN_LOOK.glint)} : ${lit(GUN_LOOK.wood.glint)}) * pow(max(dot(rw, normalize(vec3(0.4, 0.74, 0.54))), 0.0), ${lit(GUN_LOOK.glintPower)}) * vBao);
+}`
 
 /** Stands in for a missing detail map (a failed load, or the flag off): a 1 x 1 flat normal (0.5, 0.5, 1), so the five samplers are always bound and the program is the same. */
 let flatNormal: THREE.DataTexture | null = null
@@ -216,7 +305,11 @@ function patch(material: THREE.MeshStandardMaterial, team: Team, detail: FigureD
     shader.uniforms.tMet = { value: detail?.met ?? flat() }
     shader.uniforms.tWood = { value: detail?.wood ?? flat() }
     shader.uniforms.tWoodD = { value: detail?.woodDiff ?? flat() }
+    shader.uniforms.tGunD = { value: detail?.gunD ?? flat() }
+    shader.uniforms.tGunR = { value: detail?.gunR ?? flat() }
     shader.uniforms.uDetail = detailUniform(material) // created with the material, so it can be set before the first compile
+    shader.uniforms.uGun = gunUniform(material)
+    shader.uniforms.gunWorn = { value: new THREE.Color(GUN_LOOK.wornColour) }
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', `${chunk.common}\nattribute float mk;\nattribute float bao;\nattribute vec3 blShift;\n${SHADER_COMMON}`)
       .replace('#include <begin_vertex>', `${chunk.begin_vertex}\nvBlO = position + blShift; vBlK = mk; vBao = bao; vBlN = normal;`)
@@ -229,7 +322,7 @@ function patch(material: THREE.MeshStandardMaterial, team: Team, detail: FigureD
         '#include <normal_fragment_maps>',
         `${chunk.normal_fragment_maps}\n{ float hh = blHeight(vBlO, floor(vBlK + 0.5)); normal = blPerturb(-vViewPosition, normal, vec2(dFdx(hh), dFdy(hh)), faceDirection); }\nif (uDetail > 0.0) normal = blDetailNormal(normal, floor(vBlK + 0.5), -vViewPosition);`,
       )
-      .replace('#include <aomap_fragment>', `${chunk.aomap_fragment}\n${OCCLUSION}`)
+      .replace('#include <aomap_fragment>', `${chunk.aomap_fragment}\n${OCCLUSION}\n${GLINT}`)
   }
   material.customProgramCacheKey = () => 'bl-figure' // one program for every figure of either team and every gun mesh
 }
@@ -242,6 +335,7 @@ function patch(material: THREE.MeshStandardMaterial, team: Team, detail: FigureD
 export function figureMaterial(team: Team, envMap: THREE.Texture | null, detail: FigureDetail | null = null): THREE.MeshStandardMaterial {
   const m = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9, metalness: 0, envMap, envMapIntensity: 0.45 })
   m.userData.uDetail = { value: 0 }
+  m.userData.uGun = { value: 0 }
   patch(m, team, detail)
   return m
 }

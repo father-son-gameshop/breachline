@@ -382,12 +382,12 @@ describe('WORLD and the loader (BL-105)', () => {
     const failWood = (url: string): Promise<THREE.Texture> => (url.includes('wood_planks_grey_nor_gl') ? Promise.reject(new Error('404')) : answering(second)(url))
     expect(await loadWorldTextures({ loader: failWood })).toBeNull()
     expect(disposed).not.toContain(plate)
-    expect(disposed).toHaveLength(26) // 27 files answered (the sky among them), the plate was already in the table and held
+    expect(disposed).toHaveLength(24) // 27 files answered (the sky among them), the plate's three (the gun metal is its diffuse and arm) were already in the table and held
     const third: string[] = []
     const world = (await loadWorldTextures({ loader: answering(third) }))!
-    expect(third).toHaveLength(27) // all but the plate
+    expect(third).toHaveLength(25) // all but the plate's three
     expect(third).not.toContain(plate)
-    expect(world.metal.nor).toBe(figures.met)
+    expect([world.metal.nor, world.metal.diff, world.metal.arm]).toEqual([figures.met, figures.gunD, figures.gunR])
 
     // a timeout: the files that answered and are not held are disposed, the ones that never answered leave the table
     resetTextureCache()
@@ -433,10 +433,10 @@ describe('WORLD and the loader (BL-105)', () => {
     resetTextureCache()
     const fig = recording()
     expect(await loadFigureDetail({ loader: fig.loader })).not.toBeNull()
-    expect(fig.urls).toHaveLength(7)
+    expect(fig.urls).toHaveLength(9)
     expect(fig.urls.filter((u) => u.startsWith('textures/figures/'))).toHaveLength(4)
     expect(fig.urls.filter((u) => u.startsWith('textures/guns/'))).toHaveLength(2)
-    expect(fig.urls.filter((u) => u.startsWith('textures/world/'))).toEqual(['textures/world/blue_metal_plate/blue_metal_plate_nor_gl_1k.jpg'])
+    expect(fig.urls.filter((u) => u.startsWith('textures/world/'))).toEqual(['nor_gl', 'diff', 'arm'].map((m) => `textures/world/blue_metal_plate/blue_metal_plate_${m}_1k.jpg`)) // the normal map and the gun metal's colour and roughness (BL-197)
     for (const url of fig.urls) {
       expect(url.startsWith('/'), url).toBe(false)
       expect(url.includes('public/'), url).toBe(false)
@@ -463,7 +463,7 @@ describe('WORLD and the loader (BL-105)', () => {
       await vi.advanceTimersByTimeAsync(1900)
       expect(set, 'still waiting at 1.9 s').toBeUndefined()
       await vi.advanceTimersByTimeAsync(200)
-      expect(Object.keys(set!), 'resolved by 2.1 s without the wood').toEqual(['fab', 'web', 'lea', 'poly', 'met'])
+      expect(Object.keys(set!), 'resolved by 2.1 s without the wood').toEqual(['fab', 'web', 'lea', 'poly', 'met', 'gunD', 'gunR'])
       expect(warn).toHaveBeenCalledTimes(1)
     } finally {
       vi.useRealTimers()
@@ -477,19 +477,19 @@ describe('WORLD and the loader (BL-105)', () => {
     expect(Object.keys(FIGURE_DETAIL.packOfKind).sort()).toEqual(Object.keys(MK).sort())
   })
 
-  it('loadFigureDetail({ loader: stub }) gives the 7 textures (the diffuse map of the wood in SRGBColorSpace, the other six NoColorSpace; RepeatWrapping, mipmaps, anisotropy 8) and resolves null with one console.warn when one file fails or a never-resolving stub passes the limit (timeoutMs 20); it never throws; and with a shared stub loader, loadWorldTextures and loadFigureDetail called one after the other (after one resetTextureCache()) ask the loader for the file blue_metal_plate_nor_gl_1k.jpg once and hand back the same Texture object', async () => {
+  it('loadFigureDetail({ loader: stub }) gives the 9 textures (the diffuse maps of the wood and the gun metal in SRGBColorSpace, the other seven NoColorSpace; RepeatWrapping, mipmaps, anisotropy 8) and resolves null with one console.warn when one file fails or a never-resolving stub passes the limit (timeoutMs 20); it never throws; and with a shared stub loader, loadWorldTextures and loadFigureDetail called one after the other (after one resetTextureCache()) ask the loader for the file blue_metal_plate_nor_gl_1k.jpg once and hand back the same Texture object', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
     const ok = recording()
     const set = (await loadFigureDetail({ loader: ok.loader }))!
-    expect(Object.keys(set)).toEqual(['fab', 'web', 'lea', 'poly', 'met', 'wood', 'woodDiff'])
+    expect(Object.keys(set)).toEqual(['fab', 'web', 'lea', 'poly', 'met', 'wood', 'woodDiff', 'gunD', 'gunR'])
     for (const [key, t] of Object.entries(set)) {
-      expect(t.colorSpace, key).toBe(key === 'woodDiff' ? THREE.SRGBColorSpace : THREE.NoColorSpace)
+      expect(t.colorSpace, key).toBe(key === 'woodDiff' || key === 'gunD' ? THREE.SRGBColorSpace : THREE.NoColorSpace)
       expect([t.wrapS, t.wrapT]).toEqual([THREE.RepeatWrapping, THREE.RepeatWrapping])
       expect(t.generateMipmaps).toBe(true)
       expect(t.minFilter).toBe(THREE.LinearMipmapLinearFilter)
       expect(t.anisotropy).toBe(8)
     }
-    expect(new Set(Object.values(set)).size).toBe(7)
+    expect(new Set(Object.values(set)).size).toBe(9)
     expect(warn).not.toHaveBeenCalled()
 
     // one file fails: null and exactly one warning, no throw
@@ -504,20 +504,27 @@ describe('WORLD and the loader (BL-105)', () => {
       warn.mockClear()
       const failWood = (url: string): Promise<THREE.Texture> => (url.includes('black_walnut') && url.includes(bad) ? Promise.reject(new Error('404')) : recording().loader(url))
       const partial = (await loadFigureDetail({ loader: failWood }))!
-      expect(Object.keys(partial), bad).toEqual(['fab', 'web', 'lea', 'poly', 'met'])
+      expect(Object.keys(partial), bad).toEqual(['fab', 'web', 'lea', 'poly', 'met', 'gunD', 'gunR'])
       expect(warn, bad).toHaveBeenCalledTimes(1)
     }
     resetTextureCache()
     warn.mockClear()
     const slowWood = (url: string): Promise<THREE.Texture> => (url.includes('black_walnut') ? new Promise<THREE.Texture>(() => undefined) : recording().loader(url))
-    expect(Object.keys((await loadFigureDetail({ loader: slowWood, timeoutMs: 20 }))!)).toEqual(['fab', 'web', 'lea', 'poly', 'met'])
+    expect(Object.keys((await loadFigureDetail({ loader: slowWood, timeoutMs: 20 }))!)).toEqual(['fab', 'web', 'lea', 'poly', 'met', 'gunD', 'gunR'])
     expect(warn).toHaveBeenCalledTimes(1)
 
-    // nothing ever answers: null after the limit, one warning for each of the two sets
+    // a failed or slow gun metal group (BL-197) leaves the set without gunD and gunR
+    resetTextureCache()
+    warn.mockClear()
+    const failGun = (url: string): Promise<THREE.Texture> => (url.includes('blue_metal_plate_arm') ? Promise.reject(new Error('404')) : recording().loader(url))
+    expect(Object.keys((await loadFigureDetail({ loader: failGun }))!)).toEqual(['fab', 'web', 'lea', 'poly', 'met', 'wood', 'woodDiff'])
+    expect(warn).toHaveBeenCalledTimes(1)
+
+    // nothing ever answers: null after the limit, one warning for each of the three sets
     resetTextureCache()
     warn.mockClear()
     expect(await loadFigureDetail({ loader: () => new Promise<THREE.Texture>(() => undefined), timeoutMs: 20 })).toBeNull()
-    expect(warn).toHaveBeenCalledTimes(2)
+    expect(warn).toHaveBeenCalledTimes(3)
 
     // both loaders, one shared stub: the metal plate normal map is asked for once and is the same Texture in both sets
     resetTextureCache()
@@ -596,5 +603,5 @@ describe('the audio files (BL-112)', () => {
     expect(sum).toBe(270_463)
   })
   // waits for the owner's Kenney zip: the 45 clips, their official sizes and sha256 are pinned here when the files are dropped in
-  it.todo("public/audio holds exactly the 54 files, every size and sha256 matches the table pinned in the test (the credits carry none), the sum is 627,873 bytes unless the official Kenney sizes differ (then the new sum) (waits for the owner's Kenney zip)")
+  it.todo("public/audio holds exactly the 64 files, every size and sha256 matches the table pinned in the test (the credits carry none), the sum is 627,873 bytes plus the ten new recordings' bytes unless the official Kenney sizes differ (then the new sum) (waits for the owner's Kenney zip and the ten BL-199 downloads)")
 })

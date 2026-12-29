@@ -487,3 +487,9 @@ describe('five bodyguards (BL-141 (d), (e), BL-142)', () => {
     expect(line.actors.map((a) => [a.id, a.state, a.guardSlot])).toEqual([[1, 'PLAYER', undefined], [3, 'ORBIT', 5], [4, 'ROAM', null]])
   })
 })
+
+it('a bot held by a round freeze is not stuck (BL-215); the same stillness in a live round is', () => {
+  const lines = (freeze) => Array.from({ length: 12 }, (_, i) => ({ type: 'state', tick: i * 60, player: { id: 1, pos: [0, 0, 0] }, round: { freeze }, actors: [{ id: 2, pos: [5, 0, 5], alive: true, state: 'ROAM' }] }))
+  expect(stuckActors(lines(true))).toEqual([])
+  expect(stuckActors(lines(false))).toEqual([2])
+})

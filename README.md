@@ -4,7 +4,7 @@ A fast military first-person shooter that runs in a browser tab: you and your sq
 original maps. Built with TypeScript, [three.js](https://threejs.org/) and Vite. Original world, names, maps and look.
 
 - **Modes:** Team Deathmatch (10:00, most kills wins) and Control (three capture points).
-- **Maps:** Ridgeline (default; the big map: five bodyguards, animals, 20 v 20 with enterable buildings), Longshore (a 120 x 90 m port, 8 v 8), Saltworks (6 v 6) and Foundry (a 140 x 100 m factory of rooms and corridors under one roof, five bodyguards, 20 v 20, no long shot); the other three load with `?map=longshore`, `?map=saltworks` and `?map=foundry`.
+- **Maps:** Sandgate (default; a 90 x 80 m desert town, 5 v 5, two sites, a long lane, a middle, a short lane and tunnels, on three floor heights joined by steps), Ridgeline (the big map: five bodyguards, animals, 20 v 20 with enterable buildings), Longshore (a 120 x 90 m port, 8 v 8), Saltworks (6 v 6) and Foundry (a 140 x 100 m factory of rooms and corridors under one roof, five bodyguards, 20 v 20, no long shot); the other four load with `?map=ridgeline`, `?map=longshore`, `?map=saltworks` and `?map=foundry`.
 - **Guns:** eight classes (assault rifle, SMG, shotgun, marksman rifle, sniper, LMG, launcher, pistol), each with its own
   model in first person and on the soldiers.
 - **Bots:** they take cover, use the upper floors, miss sometimes and are never aimbots; one bodyguard stays near you.
@@ -39,6 +39,8 @@ A production build: `npm run build`, then `npm run preview` (http://localhost:51
 | R | Reload |
 | 1 / 2 / 3 | First gun / second gun / pistol |
 | G | Grenade |
+| H | Smoke grenade |
+| E | Pick up a fallen soldier's gun (BL-207) |
 | 4 / 5 / 6 | Use a streak reward |
 | Tab | Scoreboard |
 | Esc | Pause and settings |
