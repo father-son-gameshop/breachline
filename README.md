@@ -1,5 +1,9 @@
 # Breachline
 
+*A game from [Father & Son Game Shop](https://github.com/father-son-gameshop).*
+
+![A round on Sandgate: first-person view with the pistol, crates, minimap and health bars](docs/images/sandgate.png)
+
 A fast military first-person shooter that runs in a browser tab: you and your squad of bots against a bot team, on three
 original maps. Built with TypeScript, [three.js](https://threejs.org/) and Vite. Original world, names, maps and look.
 
